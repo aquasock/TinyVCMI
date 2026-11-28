@@ -35,6 +35,7 @@
 
 #include "files.h"
 #include "tinyvcmi.h"
+#include "tv_profile.h"
 #include "tv_card.h"
 #include "uart.h"
 
@@ -213,9 +214,13 @@ static int request(const char *op, const uint32_t *nums, int n,
 		   uint32_t *count)
 {
 	const int has_body = strcmp(op, "STAT") != 0;
+	const int kind = op[0] == 'S' ? TV_CARD_OP_STAT : op[0] == 'R' ? TV_CARD_OP_READ : TV_CARD_OP_LIST;
 
 	uint64_t t0 = tv_cycles64();
 
+	/* The profiler (profile.c) writes nothing between the request's
+	   first byte and the reply's last. */
+	tv_rt_quiet = 1;
 	fflush(stdout);
 	fflush(stderr);
 	tv_wait_tx_idle();
@@ -252,9 +257,16 @@ static int request(const char *op, const uint32_t *nums, int n,
 			continue;
 		stats.bytes += (uint32_t)got;
 		stats.cycles += tv_cycles64() - t0;
+		stats.op_count[kind]++;
+		stats.op_bytes[kind] += (uint32_t)got;
+		stats.op_cycles[kind] += tv_cycles64() - t0;
+		tv_rt_quiet = 0;
 		return status;
 	}
 	stats.cycles += tv_cycles64() - t0;
+	stats.op_count[kind]++;
+	stats.op_cycles[kind] += tv_cycles64() - t0;
+	tv_rt_quiet = 0;
 	return -EIO;
 }
 

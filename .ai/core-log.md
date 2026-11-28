@@ -1812,3 +1812,63 @@ Remove the menu's flicker by the user's choice between two pages flipped at vert
 - User Test: FAIL
 
 ---
+
+## 52 COMMIT Unreleased 2026-11-28T16:07:32-07:00
+
+#### Coming From:
+
+Unreleased 53380e1
+
+#### Purpose:
+
+Profile VCMI on the A25 to learn whether the AE350 can run the game well, and put the A25's floating-point unit to work, as the user asked before double buffering.
+
+#### Outcome:
+
+The A25 can run VCMI's game logic; what holds the game back is card I/O and drawing, not the CPU's arithmetic. The new `firmware/apps/cpu_probe` showed the A25's FPU works (F and D, bit-equal to soft-float, 2.4 to 31.6 times faster), the hard macro's PLMT timer at `0xE6000000` counts at 75 MHz and raises interrupts the A25 takes (AE350-005 revised), and its performance counters count. On that timer the new sampling profiler (`firmware/rt/profile.c`, `profile_entry.S`, `tv_profile.h`) counts each interrupted pc and ra at 1 kHz and writes them in paced windows with the card layer's per-operation counts and the SDL driver's frame count; `tools/profile_report.py` reads them against the ELF and link map. `firmware/apps/profile_test` measured a 70/30 split as 69.3/30.7 with every sample delivered, after a first version lost bytes from unpaced dumps. `firmware/apps/vcmi` now takes `VCMI_ARGS`, `PROFILE_HZ` and `PROFILE_MS`. A soft-float run spent 86.4% of its first 843 s, the load and a minute of menu, waiting on the card, 11.3% in SDL drawing, 0.01% in soft-float, and the menu 98.8% in SDL's colour-key blits; startup reads about 106 MB in 64 KiB READs of about 300 ms each. The threaded toolchain was rebuilt for `rv32imfdc` with the `ilp32` convention, as were the libraries and VCMI (`-fno-math-errno`), and `rt.mk` builds threaded programs so (`RT_FPU`). The first FPU run trapped on an illegal `fdiv.d`, its rounding mode reserved. `fpu_thread_test` and the probe found an A25 fault (AE350-013): an `fscsr`, `fsrm` or `fsflags` fed by a register loaded one or two instructions before writes the load's address instead, and the runtime's new thread switch did exactly that. It now loads `fcsr` twelve instructions before writing it; `crt0` turns the FPU on and clears `fcsr`, which survives into the next program; and the new `tools/fcsr_hazard_scan.py`, run by `rt.mk` at every FPU link, found that pair nowhere else in VCMI's image. The next run sat on the map's loading screen: the `tinyvcmi` driver's present never waited, so VCMI's main loop, with vsync on by default, presented about 4,200 frames a second and, the threads being cooperative, starved the server thread building the game. The present now waits for the next vertical blank, yielding, and gives up after 50 ms, which none of 600 `sdl_test` frames or VCMI's presents did. A profiled `sdl_test` that exited without stopping the profiler left the timer armed, and the boot ROM then reported every tick as a fatal trap, so `tv_rt_reboot` disables interrupts and parks the timer and `crt0` clears `mie`. With those, VCMI started `Arrogance` with four Nullkiller2 players in spectator mode (MiSTer-VCMI's spectator patches 0001 and 0002 applied unchanged and credited). The AI's first turns were 95% card wait, about 120 MB more read from `H3sprite.lod`, while Nullkiller2, FuzzyLite and BattleAI together took under 0.2%; Nullkiller2's first-turn analysis took 4,492 ms, within MiSTer's 4 to 8 s. The battle screen then held 16.0 fps, 75% of it SDL blitting and 57% `Blit1to4`. That battle's result window waited for a click, so the adventure map in motion was not measured. TOOL-079 and AE350-013 were added to `.ai/core-reference.md`, AE350-005 and TOOL-076 revised in place. `docs/vcmi-port-plan.md` gains the measurements and gets back the heading `## What the AE350 runtime needs`, which entry 51's edit had replaced by mistake. `THIRD_PARTY.md` credits the spectator patches, and the README describes the profiler. On seed 8 of `build/ae350/e1` under TinyTang `c46548b`, `deps_test`, `card_test`, `thread_test`, `fpu_thread_test` and `sdl_test` passed with the final runtime. The board is left in 2-wire mode with the A25 at its boot ROM's `LOAD` after `cpu_probe`. The user watched the runs on HDMI and did not test this cycle. `.ai/core.md` was not changed. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled log entry was altered, validated the new and revised records against the reference schema with every YAML block parsing and 120 unique record IDs, and checked this entry's six sections, ordering, prose, Status values, numbering and the active log's 52 of 100 entries.
+
+#### Next Steps:
+
+Present the measurements to the user and agree the next cycle. Card I/O is the first-order cost: per-file read accounting in `card.c`, a card cache far larger than its 4 MiB in the 950 MB free, reading less at startup, and the link at 5 Mbaud as TinyMaps runs it. Drawing is the second: double buffering, which the user chose for the button flicker, and cheaper blits, for example 8-bit images converted to 32 bits once rather than at every blit. Measure the adventure map in motion with `--spectate-skip-battle-result` or with input. Entry 51's menu flicker, the fence decision (AE350-012), read path stages 3 and 4, entry 36's closure and video-liveness findings, entry 31's lost DDR3 read, the static columns and entry 29's waiting items stand.
+
+#### Files Modified:
+
+- README.md
+- THIRD_PARTY.md
+- docs/vcmi-port-plan.md
+- firmware/apps/cpu_probe/Makefile
+- firmware/apps/cpu_probe/fpu_hw.c
+- firmware/apps/cpu_probe/fpu_kernels.c
+- firmware/apps/cpu_probe/main.c
+- firmware/apps/cpu_probe/probe.S
+- firmware/apps/fpu_thread_test/Makefile
+- firmware/apps/fpu_thread_test/main.c
+- firmware/apps/profile_test/Makefile
+- firmware/apps/profile_test/main.c
+- firmware/apps/sdl_test/main.c
+- firmware/apps/vcmi/Makefile
+- firmware/apps/vcmi/main.cpp
+- firmware/rt/card.c
+- firmware/rt/crt0.S
+- firmware/rt/include/tv_card.h
+- firmware/rt/include/tv_profile.h
+- firmware/rt/profile.c
+- firmware/rt/profile_entry.S
+- firmware/rt/pthread.c
+- firmware/rt/rt.mk
+- firmware/rt/thread_switch.S
+- firmware/sdl/SDL_tinyvcmivideo.c
+- firmware/vcmi/vcmi-1.7.5-ae350.patch
+- tools/build_toolchain_threads.sh
+- tools/build_vcmi_deps.sh
+- tools/cmake/ae350-threads.cmake
+- tools/fcsr_hazard_scan.py
+- tools/profile_report.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

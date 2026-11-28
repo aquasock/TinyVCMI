@@ -42,7 +42,14 @@ struct tv_card_stats {
 	uint32_t requests, bytes, retries;
 	uint32_t cache_hits, cache_misses;
 	uint64_t cycles;	/* spent waiting on the service */
+	/* by operation, TV_CARD_OP_STAT, _READ and _LIST: requests made,
+	   reply bytes and cycles from first try to reply */
+	uint32_t op_count[3], op_bytes[3];
+	uint64_t op_cycles[3];
 };
+#define TV_CARD_OP_STAT 0
+#define TV_CARD_OP_READ 1
+#define TV_CARD_OP_LIST 2
 void tv_card_get_stats(struct tv_card_stats *stats);
 
 #endif

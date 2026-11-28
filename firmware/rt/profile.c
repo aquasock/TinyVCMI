@@ -1,0 +1,202 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ *
+ * The sampling profiler (tv_profile.h).  The PLMT's mtimecmp0 raises the
+ * machine timer interrupt hz times a second (core-log entry 52 measured the
+ * PLMT at 75 MHz and the A25 taking the interrupt); tv_profile_isr counts the
+ * pair (mepc, ra) in an open-addressed table, and every dump_ms, when the
+ * card layer is not mid-request, writes the table to the UART and clears it.
+ * The interrupt is off while it runs, so it never nests, and it uses no
+ * floating-point register, so it needs no FP state saved.  atomic.c's
+ * read-modify-writes mask interrupts as before, which is what keeps them
+ * atomic with this interrupt on.
+ */
+#include <stdint.h>
+#include <stdlib.h>
+
+#include "tinyvcmi.h"
+#include "tv_card.h"
+#include "tv_profile.h"
+#include "uart.h"
+
+#define PLMT_BASE 0xe6000000u
+#define MTIME_LO  (*(volatile uint32_t *)(PLMT_BASE + 0x0))
+#define MTIME_HI  (*(volatile uint32_t *)(PLMT_BASE + 0x4))
+#define MCMP_LO   (*(volatile uint32_t *)(PLMT_BASE + 0x8))
+#define MCMP_HI   (*(volatile uint32_t *)(PLMT_BASE + 0xc))
+#define MTIME_HZ  75000000u	/* bus_clk, the SoC's RTC_CLK */
+
+#define TABLE_BITS 17
+#define TABLE_SIZE (1u << TABLE_BITS)
+#define PROBES     32
+#define PAIRS_PER_LINE  10
+#define LINE_GAP_CYCLES (TV_CORE_HZ / 2000u)	/* 0.5 ms */
+
+struct entry {
+	uint32_t pc, ra, count;
+};
+
+volatile int tv_rt_quiet;
+extern volatile unsigned long tv_video_frames __attribute__((weak));
+extern volatile unsigned long tv_video_vsync_timeouts __attribute__((weak));
+uint32_t tv_prof_ra;
+
+void tv_profile_vector(void);
+void tv_rt_trap_entry(void);
+void tv_profile_isr(void) __attribute__((interrupt("machine")));
+
+static struct entry *table;
+static uint32_t period, ticks_per_dump, ticks, window, samples, dropped;
+static uint64_t start_mtime, next_cmp;
+
+static uint64_t mtime(void)
+{
+	uint32_t hi, lo;
+	do {
+		hi = MTIME_HI;
+		lo = MTIME_LO;
+	} while (hi != MTIME_HI);
+	return ((uint64_t)hi << 32) | lo;
+}
+
+static void set_cmp(uint64_t at)
+{
+	MCMP_HI = 0xffffffffu;	/* never fires while half-written */
+	MCMP_LO = (uint32_t)at;
+	MCMP_HI = (uint32_t)(at >> 32);
+}
+
+static void count(uint32_t pc, uint32_t ra)
+{
+	uint32_t h = ((pc >> 1) * 0x9e3779b1u ^ ra * 0x85ebca6bu) >> (32 - TABLE_BITS);
+	for (int i = 0; i < PROBES; i++, h = (h + 1) & (TABLE_SIZE - 1)) {
+		struct entry *e = &table[h];
+		if (e->count && (e->pc != pc || e->ra != ra))
+			continue;
+		e->pc = pc;
+		e->ra = ra;
+		e->count++;
+		samples++;
+		return;
+	}
+	dropped++;
+}
+
+/* Ends a dump line and leaves TinyTang time to forward it. */
+static void end_line(void)
+{
+	tv_put_str("\r\n");
+	tv_wait_tx_idle();
+	uint64_t until = tv_cycles64() + LINE_GAP_CYCLES;
+	while (tv_cycles64() < until)
+		;
+}
+
+static void dump(void)
+{
+	uint32_t ms = (uint32_t)((mtime() - start_mtime) / (MTIME_HZ / 1000u));
+	tv_put_str("\r\nTinyVCMI PROF BEGIN w=");
+	tv_put_dec(window);
+	tv_put_str(" ms=");
+	tv_put_dec(ms);
+	tv_put_str(" samples=");
+	tv_put_dec(samples);
+	tv_put_str(" dropped=");
+	tv_put_dec(dropped);
+	tv_put_str(" hz=");
+	tv_put_dec(MTIME_HZ / period);
+	/* the card layer's totals so far, per operation: count/ms/bytes */
+	struct tv_card_stats cs;
+	tv_card_get_stats(&cs);
+	static const char *const ops[3] = { " stat=", " read=", " list=" };
+	for (int k = 0; k < 3; k++) {
+		tv_put_str(ops[k]);
+		tv_put_dec(cs.op_count[k]);
+		tv_put_char('/');
+		tv_put_dec((uint32_t)(cs.op_cycles[k] / (TV_CORE_HZ / 1000u)));
+		tv_put_char('/');
+		tv_put_dec(cs.op_bytes[k]);
+	}
+	tv_put_str(" retries=");
+	tv_put_dec(cs.retries);
+	/* frames the SDL driver has presented, when it is linked */
+	tv_put_str(" frames=");
+	tv_put_dec(&tv_video_frames ? (uint32_t)tv_video_frames : 0);
+	tv_put_str(" vsync_timeouts=");
+	tv_put_dec(&tv_video_vsync_timeouts ? (uint32_t)tv_video_vsync_timeouts : 0);
+	tv_put_str("\r\n");
+	int on_line = 0;
+	for (uint32_t i = 0; i < TABLE_SIZE; i++) {
+		struct entry *e = &table[i];
+		if (!e->count)
+			continue;
+		tv_put_str(on_line ? " " : "TVP ");
+		tv_put_hex(e->pc);
+		tv_put_char(':');
+		tv_put_hex(e->ra);
+		tv_put_char(':');
+		tv_put_hex(e->count);
+		e->count = 0;
+		if (++on_line == PAIRS_PER_LINE) {
+			end_line();
+			on_line = 0;
+		}
+	}
+	if (on_line)
+		end_line();
+	tv_put_str("TinyVCMI PROF END w=");
+	tv_put_dec(window);
+	tv_put_str("\r\n");
+	/* the line has left, so whatever the program was sending goes out
+	   whole */
+	tv_wait_tx_idle();
+	window++;
+	samples = dropped = 0;
+	ticks = 0;
+}
+
+void tv_profile_isr(void)
+{
+	uint32_t pc;
+	__asm__ volatile("csrr %0, mepc" : "=r"(pc));
+	count(pc, tv_prof_ra);
+	ticks++;
+	if (ticks >= ticks_per_dump && !tv_rt_quiet) {
+		dump();
+		next_cmp = mtime();	/* the dump's time is not sampled */
+	}
+	next_cmp += period;
+	set_cmp(next_cmp);
+}
+
+int tv_profile_start(uint32_t hz, uint32_t dump_ms)
+{
+	if (!hz || hz > 10000)
+		return -1;
+	table = calloc(TABLE_SIZE, sizeof *table);
+	if (!table)
+		return -1;
+	period = MTIME_HZ / hz;
+	ticks_per_dump = (uint32_t)((uint64_t)hz * dump_ms / 1000u);
+	if (!ticks_per_dump)
+		ticks_per_dump = 1;
+	start_mtime = mtime();
+	next_cmp = start_mtime + period;
+	set_cmp(next_cmp);
+	__asm__ volatile("csrw mtvec, %0" :: "r"(tv_profile_vector));
+	__asm__ volatile("csrs mie, %0" :: "r"(1u << 7));	/* MTIE */
+	__asm__ volatile("csrs mstatus, %0" :: "r"(1u << 3));	/* MIE */
+	return 0;
+}
+
+void tv_profile_stop(void)
+{
+	if (!table)
+		return;
+	__asm__ volatile("csrc mstatus, %0" :: "r"(1u << 3));
+	__asm__ volatile("csrc mie, %0" :: "r"(1u << 7));
+	MCMP_HI = 0xffffffffu;
+	__asm__ volatile("csrw mtvec, %0" :: "r"(tv_rt_trap_entry));
+	dump();
+	free(table);
+	table = NULL;
+}

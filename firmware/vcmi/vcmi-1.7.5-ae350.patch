@@ -33,6 +33,22 @@ index ade9050..55563cc 100644
  #else
  #  error "This platform isn't supported"
  #endif
+diff --git a/client/CPlayerInterface.cpp b/client/CPlayerInterface.cpp
+index 81f2505..fffe9ba 100644
+--- a/client/CPlayerInterface.cpp
++++ b/client/CPlayerInterface.cpp
+@@ -1362,6 +1362,11 @@ void CPlayerInterface::objectPropertyChanged(const SetObjectProperty * sop)
+ 
+ void CPlayerInterface::initializeHeroTownList()
+ {
++	// TinyVCMI: MiSTer-VCMI's patches/0001-spectator-skip-hero-town-list.patch, unchanged.
++	// The spectator interface has no player; its callback has an empty player id.
++	if(!playerID.isValidPlayer())
++		return;
++
+ 	if(localState->getWanderingHeroes().empty())
+ 	{
+ 		for(auto & hero : cb->getHeroesInfo())
 diff --git a/client/CServerHandler.cpp b/client/CServerHandler.cpp
 index 3a6928a..d3b9447 100644
 --- a/client/CServerHandler.cpp
@@ -59,6 +75,25 @@ index d0edf9a..6008ba9 100644
  // Enable support for running vcmiserver as separate process. Unavailable on mobile systems
  #define ENABLE_SERVER_PROCESS
  #endif
+diff --git a/client/renderSDL/ScalableImage.cpp b/client/renderSDL/ScalableImage.cpp
+index 8eb3b03..3724013 100644
+--- a/client/renderSDL/ScalableImage.cpp
++++ b/client/renderSDL/ScalableImage.cpp
+@@ -397,8 +397,13 @@ void ScalableImageInstance::setEffectColor(const ColorRGBA & color)
+ 		image->prepareEffectImage();
+ }
+ 
+-void ScalableImageInstance::playerColored(const PlayerColor & player)
++void ScalableImageInstance::playerColored(const PlayerColor & requested)
+ {
++	// TinyVCMI: MiSTer-VCMI's patches/0002-spectator-no-player-color-index.patch, unchanged.
++	// Only the 8 players and neutral have a colored variant (index 1 + num); the spectator
++	// pseudo-player would index out of range, so treat it as "no player color".
++	const PlayerColor player = (requested.isValidPlayer() || requested == PlayerColor::NEUTRAL) ? requested : PlayerColor::CANNOT_DETERMINE;
++
+ 	parameters.player = player;
+ 
+ 	if (parameters.palette)
 diff --git a/client/renderSDL/ScreenHandler.cpp b/client/renderSDL/ScreenHandler.cpp
 index 09819e1..34f146f 100644
 --- a/client/renderSDL/ScreenHandler.cpp

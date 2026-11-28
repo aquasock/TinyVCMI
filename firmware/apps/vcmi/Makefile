@@ -12,6 +12,15 @@ APP        := vcmi
 SOURCES    := main.cpp
 RT_THREADS := 1
 
+# VCMI's command line, and the sampling profiler (firmware/rt/profile.c):
+#   make VCMI_ARGS="--testmap Maps/x.h3m --onlyAI" PROFILE_HZ=1000 PROFILE_MS=60000
+# PROFILE_HZ 0 leaves it off.  Changing either rebuilds main.cpp.
+VCMI_ARGS  ?= --nointro
+PROFILE_HZ ?= 0
+PROFILE_MS ?= 60000
+CPPFLAGS   += -DTV_VCMI_ARGS='"$(VCMI_ARGS)"' -DTV_PROFILE_HZ=$(PROFILE_HZ) \
+              -DTV_PROFILE_MS=$(PROFILE_MS)
+
 app_dir := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 TOP     := $(abspath $(app_dir)/../../..)
 VB      := $(TOP)/build/vcmi/build
@@ -37,3 +46,11 @@ LDLIBS := -Wl,--start-group $(VCMI_LIBS) -Wl,--end-group $(DEP_LIBS)
 include ../../rt/rt.mk
 
 $(BUILD)/$(APP).elf: $(VCMI_LIBS) $(DEP_LIBS)
+
+# main.cpp is rebuilt when the command line or profiler settings change.
+OPTS_STAMP := $(BUILD)/obj/options-$(shell echo '$(VCMI_ARGS) $(PROFILE_HZ) $(PROFILE_MS)' | md5sum | cut -c1-12)
+$(OPTS_STAMP):
+	@mkdir -p $(dir $@)
+	@rm -f $(BUILD)/obj/options-*
+	@touch $@
+$(call objects,main.cpp): $(OPTS_STAMP)

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
 # Build GCC 15.2.0 for the AE350 with POSIX threads: the compiler, libgcc and
-# libstdc++, for rv32imc_zicsr_zifencei / ilp32 only, on newlib 4.5.
+# libstdc++, for rv32imfdc_zicsr_zifencei (the A25 with its FPU) / ilp32
+# only, on newlib 4.5.
 #
 #   build_toolchain_threads.sh [OUT_DIR]     default build/toolchain
 #
@@ -37,7 +38,10 @@ url="https://ftp.gnu.org/gnu/gcc/gcc-$ver/gcc-$ver.tar.xz"
 digest=438fd996826b0c82485a29da03a72d71d6e3541a83ec702df4271f6fe025d24e
 xpack=${RISCV_XPACK:-$HOME/tools/xpack-riscv-none-elf-gcc-15.2.0-1}
 target=riscv-none-elf
-march=rv32imc_zicsr_zifencei
+# The A25's FPU (F and D; core-log entry 52) with the soft-float calling
+# convention: libgcc, its unwinder and libstdc++ use the FP registers, and
+# newlib's soft-float rv32imc C library still links.  MARCH overrides.
+march=${MARCH:-rv32imfdc_zicsr_zifencei}
 mabi=ilp32
 jobs=${JOBS:-16}
 prefix=$out/gcc-posix
@@ -183,6 +187,10 @@ export PATH=$xpack/bin:$PATH
 bld=$out/build-gcc
 mkdir -p "$bld" || exit 1
 cd "$bld" || exit 1
+# A build configured for another architecture is configured again.
+if [[ -f Makefile ]] && ! grep -q -- "with-arch=$march\b" config.status 2>/dev/null; then
+    cd "$out" && rm -rf "$bld" && mkdir -p "$bld" && cd "$bld" || exit 1
+fi
 if [[ ! -f Makefile ]]; then
     "$src/configure" \
         --target=$target --prefix="$prefix" \

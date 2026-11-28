@@ -174,6 +174,10 @@ acknowledged a page flip (entry 35).
   itself; `make -C firmware/apps/vcmi` links the program, and
   `tools/tang_ae350run.py build/firmware/apps/vcmi/vcmi.elf` runs it in
   2-wire mode. `tests/host/run.sh` runs the runtime's host tests.
+- `make -C firmware/apps/vcmi PROFILE_HZ=1000` builds VCMI with the sampling
+  profiler on, and `tools/profile_report.py <run log> <elf>` reads the
+  profile a run prints; `VCMI_ARGS` sets VCMI's command line, for example
+  `--testmap Maps/Arrogance --spectate`.
 
 Two offline checks need no board: `tools/build_openflow_smoke.sh` builds a
 minimal design through the whole open toolchain, and

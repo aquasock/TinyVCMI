@@ -174,7 +174,10 @@ and design lessons taken from sibling projects are recorded in
   `client/renderSDL/ScreenHandler.cpp`'s screen buffers (drawing straight into
   the software renderer's texture, no per-frame copy or full clear) are
   MiSTer-VCMI's `patches/0003-software-renderer-draw-into-texture.patch`
-  (GPL-3.0, the user's own project), applied unchanged and marked as such.
+  (GPL-3.0, the user's own project), applied unchanged and marked as such,
+  as are its `0001-spectator-skip-hero-town-list.patch` and
+  `0002-spectator-no-player-color-index.patch`, which keep the spectator
+  interface from indexing a player it does not have.
 - **Obligations:** a distributed image must come with VCMI's source and the
   patch, as the GPL requires; the patch and the files it names are in this
   repository, and the release is public.

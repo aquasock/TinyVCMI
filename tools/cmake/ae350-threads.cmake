@@ -3,7 +3,7 @@
 # CMake toolchain for libraries and programs that run on the AE350 with C++
 # threads: the threaded GCC 15.2.0 that tools/build_toolchain_threads.sh
 # builds (build/toolchain/gcc-posix), rv32imc without the A extension
-# (AE350-011), newlib, no OS.  The same flags rt.mk gives a program built with
+# (AE350-011) and with its FPU, newlib, no OS.  The same flags rt.mk gives a program built with
 # RT_THREADS := 1, so a library built here links into one.
 #
 #   cmake -DCMAKE_TOOLCHAIN_FILE=tools/cmake/ae350-threads.cmake ...
@@ -41,7 +41,11 @@ set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
 # AE350's platform header (firmware/rt/include/tinyvcmi_boost_platform.hpp).
 # _FORTIFY_SOURCE is undefined: its checked functions live in libssp, which
 # this toolchain does not build.
-set(TV_FLAGS "-march=rv32imc_zicsr_zifencei -mabi=ilp32 -ffunction-sections -fdata-sections -isystem ${TV_ROOT}/firmware/rt/include -include ${TV_ROOT}/firmware/rt/include/tinyvcmi_target.h -U_FORTIFY_SOURCE")
+# The A25's FPU, F and D, with the soft-float ilp32 calling convention, as
+# rt.mk builds threaded programs (core-log entry 52); -fno-math-errno lets
+# sqrt and the rounding functions compile to their instructions, nothing
+# VCMI or its libraries link reading errno after a maths call.
+set(TV_FLAGS "-march=rv32imfdc_zicsr_zifencei -mabi=ilp32 -fno-math-errno -ffunction-sections -fdata-sections -isystem ${TV_ROOT}/firmware/rt/include -include ${TV_ROOT}/firmware/rt/include/tinyvcmi_target.h -U_FORTIFY_SOURCE")
 # Every __atomic operation on this one-hart A25 is firmware/rt/atomic.c's
 # read-modify-write with interrupts masked: no lock, and nothing can come
 # between its read and its write.  GCC, seeing no A extension, reports the
@@ -55,6 +59,6 @@ foreach(t BOOL CHAR CHAR16_T CHAR32_T WCHAR_T SHORT INT LONG LLONG POINTER)
 endforeach()
 set(CMAKE_C_FLAGS_INIT "${TV_FLAGS}")
 set(CMAKE_CXX_FLAGS_INIT "${TV_FLAGS}")
-set(CMAKE_ASM_FLAGS_INIT "-march=rv32imc_zicsr_zifencei -mabi=ilp32")
+set(CMAKE_ASM_FLAGS_INIT "-march=rv32imfdc_zicsr_zifencei -mabi=ilp32")
 set(CMAKE_C_FLAGS_RELEASE_INIT "-O2 -g")
 set(CMAKE_CXX_FLAGS_RELEASE_INIT "-O2 -g")

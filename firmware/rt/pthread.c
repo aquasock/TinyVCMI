@@ -42,6 +42,9 @@
 #include "tinyvcmi.h"
 #include "uart.h"
 
+/* A thread's saved context (thread_switch.S): ra, sp, s0..s11, then, with
+ * the FPU, fs0..fs11 from byte 56 and fcsr at byte 152. */
+#define TV_CTX_WORDS    40
 #define DEFAULT_STACK   (8u * 1024u * 1024u)
 #define MIN_STACK       (16u * 1024u)
 #define GUARD_WORDS     64
@@ -57,7 +60,7 @@ void tv_thread_yield(void);
 /* ------------------------------------------------------------- threads */
 
 struct tv_thread {
-	uint32_t ctx[14];		/* ra, sp, s0..s11: tv_thread_switch */
+	uint32_t ctx[TV_CTX_WORDS] __attribute__((aligned(8)));	/* tv_thread_switch */
 	struct tv_thread *next, *prev;	/* the ring of threads that can run */
 	void *(*fn)(void *);
 	void *arg, *ret;
@@ -133,7 +136,7 @@ static void run_key_destructors(struct tv_thread *t);
  * thread to finish ends the program, as POSIX has it. */
 static void __attribute__((noreturn)) finish(struct tv_thread *t, void *ret)
 {
-	uint32_t scratch[14];
+	uint32_t scratch[TV_CTX_WORDS] __attribute__((aligned(8)));
 
 	run_key_destructors(t);
 	check_guard(t);

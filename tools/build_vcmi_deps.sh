@@ -101,7 +101,7 @@ step_squish() {
     local gxx=$root/build/toolchain/gcc-posix/bin/riscv-none-elf-g++
     local ar=$HOME/tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/riscv-none-elf-ar
     for f in "$d"/*.cpp; do
-        "$gxx" -march=rv32imc_zicsr_zifencei -mabi=ilp32 -O2 -g \
+        "$gxx" -march=rv32imfdc_zicsr_zifencei -mabi=ilp32 -fno-math-errno -O2 -g \
             -ffunction-sections -fdata-sections -c "$f" \
             -o "$o/$(basename "${f%.cpp}").o" || return 1
     done

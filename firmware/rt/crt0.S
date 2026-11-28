@@ -16,6 +16,13 @@ _start:
 	la	t0, tv_rt_trap_entry
 	csrw	mtvec, t0
 	csrw	mscratch, zero	/* no trap report started */
+	csrw	mie, zero	/* no interrupt source until a program enables one */
+	li	t0, 1 << 13
+	csrs	mstatus, t0	/* FS = Initial: the A25's FPU on (cpu_probe, entry 52) */
+	/* fcsr survives the boot ROM from the last program, so a reserved
+	   rounding mode it left would make the first dynamically rounded
+	   instruction illegal: clear it, from x0 (entry 52). */
+	csrw	fcsr, zero
 	li	t0, 3
 	csrs	0x7ca, t0	/* mcache_ctl: I- and D-cache on */
 	fence.i
@@ -37,7 +44,7 @@ _start:
 	/* Report a trap on the UART and go back to the boot ROM:
 	 *
 	 *   BAD TRAP C=<mcause> P=<mepc> V=<mtval> RA=<ra> SP=<sp> GP=<gp>
-	 *       MS=<mstatus>
+	 *       MS=<mstatus> FC=<fcsr>
 	 *
 	 * on one line. The report makes no memory access but the UART's
 	 * registers: every character is an immediate and the hex digits are
@@ -113,6 +120,9 @@ tv_rt_trap_entry:
 	field	s3, 'G', 'P'
 	csrr	s7, mstatus
 	field	s7, 'M', 'S'
+	/* fcsr, its rounding mode in bits 7:5; crt0 turned the FPU on */
+	csrr	s7, fcsr
+	field	s7, 'F', 'C'
 	putc	'\r'
 	putc	'\n'
 4:	lw	t0, 4(t3)	/* TV_UART_TX_IDLE: the line has left the pin */
@@ -149,6 +159,16 @@ hex32:
 	.globl	tv_rt_reboot
 	.type	tv_rt_reboot, @function
 tv_rt_reboot:
+	/* No interrupt may follow into the boot ROM, whose handler takes any
+	   trap as fatal: a program that left the profiler's timer armed sent
+	   the ROM a machine timer interrupt every period (entry 52).  The
+	   timer compare goes to its maximum, high word first. */
+	csrci	mstatus, 8	/* MIE */
+	csrw	mie, zero
+	li	t0, 0xe6000000	/* PLMT */
+	li	t1, -1
+	sw	t1, 12(t0)
+	sw	t1, 8(t0)
 	li	t0, 6
 	csrw	0x7cc, t0	/* mcctlcommand: write back and invalidate L1D */
 	li	t0, 3

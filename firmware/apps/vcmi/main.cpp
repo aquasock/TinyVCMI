@@ -4,10 +4,16 @@
 // firmware/vcmi/vcmi-1.7.5-ae350.patch) runs on a thread of its own with a
 // large stack in the DDR3, since the boot stack is small and VCMI's loading
 // recurses deeply through JSON and the map loaders; this thread waits for it
-// and reports how it ended.
+// and reports how it ended.  Its command line is TV_VCMI_ARGS and, with
+// TV_PROFILE_HZ set, the sampling profiler runs from the start (Makefile).
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <pthread.h>
+#include <string>
+#include <vector>
+
+#include "tv_profile.h"
 
 int tinyvcmi_client_main(int argc, char *argv[]);
 
@@ -16,10 +22,23 @@ static int exit_code = -1;
 
 static void *client(void *)
 {
-	static char arg0[] = "vcmiclient", nointro[] = "--nointro";
-	static char *argv[] = {arg0, nointro, nullptr};
+	static std::vector<std::string> words;
+	static std::vector<char *> argv;
+	words.push_back("vcmiclient");
+	std::string args = TV_VCMI_ARGS;
+	for (size_t at = 0; at < args.size();) {
+		size_t end = args.find(' ', at);
+		if (end == std::string::npos)
+			end = args.size();
+		if (end > at)
+			words.push_back(args.substr(at, end - at));
+		at = end + 1;
+	}
+	for (auto &w : words)
+		argv.push_back(w.data());
+	argv.push_back(nullptr);
 	try {
-		exit_code = tinyvcmi_client_main(2, argv);
+		exit_code = tinyvcmi_client_main((int)words.size(), argv.data());
 	} catch (const std::exception &e) {
 		std::printf("TinyVCMI VCMI threw: %s\n", e.what());
 	} catch (...) {
@@ -30,7 +49,12 @@ static void *client(void *)
 
 int main()
 {
-	std::printf("TinyVCMI VCMI 1.7.5\n");
+	std::printf("TinyVCMI VCMI 1.7.5, args \"%s\"\n", TV_VCMI_ARGS);
+	if (TV_PROFILE_HZ) {
+		int rc = tv_profile_start(TV_PROFILE_HZ, TV_PROFILE_MS);
+		std::printf("TinyVCMI profiler %s: %d Hz, a window every %d ms\n", rc ? "FAILED" : "on",
+			    TV_PROFILE_HZ, TV_PROFILE_MS);
+	}
 	std::fflush(stdout);
 	pthread_attr_t attr;
 	pthread_t thread;
@@ -41,6 +65,8 @@ int main()
 		return 2;
 	}
 	pthread_join(thread, nullptr);
+	if (TV_PROFILE_HZ)
+		tv_profile_stop();
 	std::printf("TinyVCMI VCMI ended, code %d\n", exit_code);
 	return exit_code;
 }

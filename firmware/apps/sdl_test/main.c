@@ -418,6 +418,12 @@ int main(void)
 	SDL_DestroyWindow(win);
 	SDL_Quit();
 
+	{
+		/* the tinyvcmi driver's present waits for a vertical blank,
+		   giving up after 50 ms (firmware/sdl/SDL_tinyvcmivideo.c) */
+		extern volatile unsigned long tv_video_vsync_timeouts;
+		printf("vsync waits that gave up: %lu\n", tv_video_vsync_timeouts);
+	}
 	printf(rc == 0 ? "TinyVCMI G1 PASS\n" : "TinyVCMI G1 FAIL\n");
 	return rc;
 }

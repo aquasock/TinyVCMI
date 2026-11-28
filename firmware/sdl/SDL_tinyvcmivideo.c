@@ -137,15 +137,50 @@ int TINYVCMI_CreateWindowFramebuffer(_THIS, SDL_Window *window, Uint32 *format,
     return 0;
 }
 
+/* Frames presented since start, which the runtime's profiler reports with
+   each window (firmware/rt/profile.c). */
+volatile unsigned long tv_video_frames;
+
+/* The runtime's cooperative scheduler, when the program has threads
+   (firmware/rt/pthread.c); a program without them has no other thread to
+   run while this one waits. */
+extern int sched_yield(void) __attribute__((weak));
+static uint32_t last_vblank;
+
+/* Presents whose wait for a vertical blank gave up after VSYNC_LIMIT_US. */
+volatile unsigned long tv_video_vsync_timeouts;
+#define VSYNC_LIMIT_US 50000u
+
 int TINYVCMI_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
                                      const SDL_Rect *rects, int numrects)
 {
+    tv_video_frames++;
     (void)_this;
     (void)rects;
     (void)numrects;
     if (!window->surface || window->surface->pixels != page) {
         return SDL_SetError("TinyVCMI: window surface is not the page");
     }
+
+    /* Vsync: at most one frame a vertical blank.  VCMI's frame limiter
+       sleeps only with vsync off, and its default has it on, trusting the
+       present to wait; this present returned at once, so its main loop
+       presented about 4,200 frames a second and, the threads being
+       cooperative, never let the server thread build the game (core-log
+       entry 52).  The wait yields, so the other threads run meanwhile. */
+    if (shown) {
+        uint64_t give_up = tv_cycles64() + (uint64_t)VSYNC_LIMIT_US * (TV_CORE_HZ / 1000000u);
+        while (TV_VID_FRAMES == last_vblank) {
+            if (tv_cycles64() > give_up) {
+                tv_video_vsync_timeouts++;
+                break;
+            }
+            if (sched_yield) {
+                sched_yield();
+            }
+        }
+    }
+    last_vblank = TV_VID_FRAMES;
 
     /* The pixels must be in the DDR3 before the raster reads them. */
     tv_dcache_wbinval();

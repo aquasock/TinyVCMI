@@ -168,6 +168,52 @@ And the runtime gained `mkdir`, `rename`, `unlink`, `ftruncate`, `getcwd`,
 `readlink` and `times`, the calls VCMI and Boost.Filesystem make.
 
 
+## How VCMI runs on the A25, measured
+
+Entry 52 profiled the engine on the board with the runtime's sampling
+profiler (`firmware/rt/profile.c`: the PLMT machine timer at 1 kHz, each
+interrupted pc and ra counted and dumped every 30 or 60 s;
+`tools/profile_report.py` names functions, libraries and callers), with the
+card layer's request counts in every window. The A25 itself is in the class
+MiSTer-VCMI's ARM core is: Gowin rates it at 3.22 CoreMark/MHz, about 2,400 at
+750 MHz, and its FPU (F and D) is now used.
+
+- **Loading is card-bound.** Of the first 843 s of a soft-float run, to and
+  through the main menu, 86.4% was waiting on the card, 11.3% SDL drawing and
+  under 1% VCMI's own code; soft-float was 0.01%. Startup reads about 106 MB
+  in 64 KiB `READ`s at about 170 KB/s (about 300 ms each); a `STAT` costs
+  14 to 18 ms. Starting a map reads about 40 MB more.
+- **The AI's turns are card-bound too.** During the first AI turns on
+  `Arrogance`, 95% of the time was waiting on the card while VCMI loaded
+  sprites from `H3sprite.lod` as heroes, monsters and a battle first
+  appeared, another 120 MB; Nullkiller2, FuzzyLite and BattleAI together
+  took under 0.2%. Nullkiller2's first-turn analysis took 4.5 s, against
+  MiSTer's 4 to 8 s for an early turn. The card cache is 4 MiB, so much of
+  that may be data read before and evicted; the board has 950 MB free.
+- **Drawing is the CPU's real load.** The menu repaints itself whole every
+  frame, and 98.8% of its time is SDL's colour-key blits; the battle screen
+  runs at 16 fps, 75% of it SDL blitting, 57% `Blit1to4` alone (VCMI's 8-bit
+  palette images converted to 32 bits on every blit, every frame).
+- **Soft-float was not a cost.** It was 0.01% of the load and the menu, and
+  the hardware FPU (2.4 to 31.6 times faster per kernel, results equal)
+  removes it everywhere else.
+
+So the A25 can run the game's logic, and what stands between it and a
+playable game is card I/O (a larger cache, reading less, the link at
+5 Mbaud as TinyMaps runs it) and drawing (fewer and cheaper blits, double
+buffering). The adventure map's own frame rate during movement is not yet
+measured: in the spectated game the first battle's result window waited
+for a click, which needs `--spectate-skip-battle-result` or input.
+
+Three faults this found are fixed and recorded: the A25's load-to-FP-CSR
+hazard (AE350-013), which corrupted the rounding mode at every thread
+switch; the driver's present, which did not wait for vertical blank, so
+VCMI's main loop (vsync on, by default) never slept and, the threads being
+cooperative, starved the server thread building the game; and the timer
+left armed when a profiled program exited, which made the boot ROM trap.
+
+## What the AE350 runtime needs
+
 1. **Threads.** Built (entry 49): `firmware/rt/pthread.c` is a cooperative
    POSIX thread layer (threads on 1 MiB DDR3 stacks, plain, recursive and
    error-checking mutexes, condition variables, reader-writer locks, keys,

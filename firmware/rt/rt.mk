@@ -47,7 +47,16 @@ OBJDUMP   := $(CROSS)objdump
 RT_HAS_A  := $(findstring a,$(firstword $(subst _, ,$(patsubst rv32%,%,$(RT_MARCH)))))
 
 OPT       ?= -O2
+# Threaded programs use the A25's FPU (F and D, cpu_probe, core-log entry 52)
+# with the soft-float calling convention, ilp32, so newlib's soft-float C
+# library links unchanged; the threaded toolchain's libgcc and libstdc++ are
+# built the same way.  RT_FPU := 0 builds one soft-float.
+RT_FPU    ?= $(RT_THREADS)
+ifeq ($(RT_FPU),1)
+RT_MARCH  ?= rv32imfdc_zicsr_zifencei
+else
 RT_MARCH  ?= rv32imc_zicsr_zifencei
+endif
 ARCHFLAGS := -march=$(RT_MARCH) -mabi=ilp32
 CPPFLAGS  += -I$(RT_DIR)/include -I$(ROOT)/firmware/include -I$(ROOT)/firmware/common -MMD -MP
 COMMON    := $(ARCHFLAGS) $(OPT) -g -ffunction-sections -fdata-sections \
@@ -70,6 +79,7 @@ LDLIBS    += -Wl,--start-group -lstdc++ -lsupc++ -lm -lc -lgcc -Wl,--end-group
 
 RT_SOURCES := $(RT_DIR)/crt0.S $(RT_DIR)/syscalls.c $(RT_DIR)/atomic.c \
               $(RT_DIR)/card.c $(RT_DIR)/ramfs.c $(RT_DIR)/posix.c \
+              $(RT_DIR)/profile.c $(RT_DIR)/profile_entry.S \
               $(ROOT)/firmware/common/uart.c
 ifeq ($(RT_THREADS),1)
 RT_SOURCES += $(RT_DIR)/pthread.c $(RT_DIR)/thread_switch.S
@@ -102,6 +112,11 @@ ifeq ($(RT_HAS_A),)
 	    echo "$@: AMO, LR or SC in an image built for $(RT_MARCH)" >&2; \
 	    $(OBJDUMP) -d $@ | grep -E '\s(amo[a-z]+|lr|sc)\.[wd]' | head -5 >&2; \
 	    rm -f $@; exit 1; fi
+endif
+ifeq ($(RT_FPU),1)
+	@python3 $(ROOT)/tools/fcsr_hazard_scan.py $@ > $@.fcsr || \
+	    { cat $@.fcsr >&2; echo "$@: an FP CSR write fed by a load (A25, core-log entry 52)" >&2; \
+	      rm -f $@; exit 1; }
 endif
 	$(SIZE) $@
 
