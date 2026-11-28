@@ -97,6 +97,30 @@ PY
     rm -rf "$out/build-gcc/$target/libstdc++-v3"
 fi
 
+# --- 32-bit integer types --------------------------------------------------
+# GCC gives every newlib target int32_t and uint32_t as long, where glibc's
+# ILP32 targets (riscv32 and arm Linux, on which VCMI runs) use int.  VCMI
+# assumes int: its identifiers static_assert an int32_t underlying type, and
+# it binds int32_t to int references and mixes the two in std::min and max.
+# The two are the same size and pass the same way on rv32, so newlib's C
+# library, built with long, links unchanged; only C++ overloads and name
+# mangling see the difference, and the compiler, libgcc and libstdc++ are all
+# built here with int.  A build made before this is made again from scratch.
+nst=$src/gcc/config/newlib-stdint.h
+marker="TinyVCMI: 32-bit ints as on glibc"
+if ! grep -qF "$marker" "$nst"; then
+    python3 - "$nst" "$marker" <<'PY2' || exit 1
+import sys
+path, marker = sys.argv[1], sys.argv[2]
+s = open(path).read()
+old = "#ifndef STDINT_LONG32\n"
+assert s.count(old) == 1, "newlib-stdint.h has changed"
+s = s.replace(old, "/* " + marker + " (tools/build_toolchain_threads.sh). */\n#define STDINT_LONG32 0\n" + old)
+open(path, "w").write(s)
+PY2
+    rm -rf "$out/build-gcc"
+fi
+
 # --- the sysroot: the xPack's newlib for rv32imc/ilp32 --------------------
 # A sysroot made before its features block named the clocks is made again,
 # and the C++ library built on it with it.

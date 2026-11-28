@@ -121,7 +121,52 @@ the C++ library that the atomics are always lock-free and which platform this
 is. SDL2, SDL2_ttf and SDL2_image, built by the xPack toolchain, link into a
 threaded program unchanged (`sdl_test` built with `RT_THREADS` passes G1).
 
-## What the AE350 runtime needs
+## The engine, built
+
+VCMI 1.7.5 at `6901839` builds for the AE350 with MiSTer-VCMI's option set
+and static libraries (`tools/build_vcmi.sh`, entry 51) and links into one
+program, `firmware/apps/vcmi`: 17.6 MB of text and 0.3 MB of data, ending at
+`0x41184c10`, well inside ae350run's DDR3 window, loaded from the card in
+about two minutes at 2 Mbaud. TinyVCMI's changes to VCMI are one patch,
+`firmware/vcmi/vcmi-1.7.5-ae350.patch`, each change marked TinyVCMI:
+
+- **The platform.** `Global.h` knows the AE350 (`VCMI_TINYVCMI`, a
+  `VCMI_UNIX`), threads keep their names only for the log, and the client
+  always runs its server in-process, there being no processes.
+- **Directories.** The game, `config` and `Mods` are read from
+  `/card/data`; settings, logs, saves and caches are written to `/ram`, the
+  runtime's in-memory tree (`firmware/rt/ramfs.c`), and are gone at
+  power-off. Saving to the card is a later cycle.
+- **Text.** Boost.Locale is replaced by `firmware/vcmi/tinyvcmi_text.h`,
+  which converts the six single-byte Windows code pages VCMI names with
+  tables `tools/gen_codepages.py` generates from Python's codecs; the
+  multi-byte pages of the Chinese, Japanese and Korean data are not
+  provided.
+- **The event loop.** Boost.Asio is replaced by
+  `firmware/vcmi/tinyvcmi_network.cpp`: VCMI's internal connection and
+  timers on a queue each network thread runs, waiting on the cooperative
+  scheduler when idle; TCP and LAN discovery report that they are absent.
+- **SDL.** The client initialises SDL's video alone, the only subsystem
+  this SDL has; audio fails to open and VCMI runs silent.
+- **`main`.** The client's entry point is built into a library and called
+  by `firmware/apps/vcmi` on a thread with a 16 MiB stack.
+- **The screen.** VCMI draws straight into the software renderer's texture,
+  which the `tinyvcmi` driver lays over the shown page, as MiSTer-VCMI's
+  patch 0003 has it; without that, each frame's `SDL_RenderClear` blanked
+  the page.
+
+On the board (entry 51) the engine loads in about 12 minutes, 10.5 of them
+in its content handler, and shows its main menu on HDMI with the background
+steady and the five buttons flickering, since the menu repaints them every
+frame into the page being shown. There is no input or sound yet.
+
+Three toolchain and runtime changes came with it. The threaded GCC now has
+`int32_t` as `int`, as glibc's ILP32 targets do, which VCMI's identifiers
+assume (`tools/build_toolchain_threads.sh`). Threads get 8 MiB stacks by
+default, as on Linux, with a guard that stops the program on an overflow.
+And the runtime gained `mkdir`, `rename`, `unlink`, `ftruncate`, `getcwd`,
+`readlink` and `times`, the calls VCMI and Boost.Filesystem make.
+
 
 1. **Threads.** Built (entry 49): `firmware/rt/pthread.c` is a cooperative
    POSIX thread layer (threads on 1 MiB DDR3 stacks, plain, recursive and
@@ -451,5 +496,13 @@ before it has a result.
   Recommended: keep the engine at 1280x720. A full-screen fill now runs at
   27.8 fps with the raster on, and a smaller canvas buys only its pixel ratio,
   2.6 times at 800x600; decide it from the engine's measured frame time.
+- Flicker of what VCMI repaints in place (entry 51): the driver draws into
+  the page the raster shows, so the main menu's buttons, repainted every
+  frame over the background, flicker. Either two pages flipped at vertical
+  blank with the composed frame copied into the back page each frame
+  (correct for every screen, about 140 ms a frame at today's copy cost), or
+  VCMI patched screen by screen to repaint only what changes (keeps the
+  speed, leaves other screens to find). Recommended: two pages, measured,
+  since the adventure map repaints in place too.
 - Audio: deferred in this plan; say now if it is not deferrable.
 - A frame-rate floor for acceptance, so "visibly running" has a number.

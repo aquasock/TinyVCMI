@@ -138,6 +138,47 @@ and design lessons taken from sibling projects are recorded in
 - **Modifications:** none. Built as MiSTer-VCMI builds it: the stb backend
   for PNG and JPEG, CMake's default formats, AVIF, JXL, TIFF and WebP off.
 
+## SDL2_mixer 2.8.1
+
+- **Use:** linked because VCMI's client calls it; audio is deferred, SDL is
+  built with its audio subsystem disabled, so `Mix_OpenAudio` fails and VCMI
+  runs silent.
+- **Licence:** zlib.
+- **Not committed:** fetched by `tools/build_sdl2_addons.sh` from
+  <https://github.com/libsdl-org/SDL_mixer>, release `release-2.8.1`, the
+  tarball's SHA-256 pinned (equal to MiSTer-VCMI's copy), and built under
+  `build/sdl/`.
+- **Modifications:** none. Built with the WAV, AIFF and VOC loaders and
+  `mp3utils.c` for WAV files' ID3 tags; no music decoder is compiled.
+
+## VCMI 1.7.5
+
+- **Use:** the game engine this project ports: its library, client, in-process
+  server and AIs (EmptyAI, StupidAI, BattleAI, Nullkiller, Nullkiller2), with
+  its FuzzyLite submodule, linked into `firmware/apps/vcmi`.
+- **Licence:** VCMI is GPL-2.0-or-later, which this project's GPL-3.0 takes;
+  FuzzyLite 7 is GPL-3.0.
+- **Not committed:** `tools/build_vcmi.sh` clones
+  <https://github.com/vcmi/vcmi> at tag `1.7.5`, commit
+  `6901839ae9760dfcd1d5ff2c4aa4ef6968fee752` (checked), with its submodules,
+  into `build/vcmi/src`.
+- **Modifications:** one patch, `firmware/vcmi/vcmi-1.7.5-ae350.patch`,
+  each change in it marked TinyVCMI: the AE350 as a platform (`Global.h`),
+  its directories, no server process, no thread names, no Boost.Locale
+  (`firmware/vcmi/tinyvcmi_text.h` converts the code pages, with tables
+  `tools/gen_codepages.py` generates) and no Boost.Asio
+  (`firmware/vcmi/tinyvcmi_network.cpp`, whose internal connection and
+  server follow VCMI's `lib/network` code and say so), SDL initialised for
+  video alone, and the client's `main` built into a library and renamed so
+  `firmware/apps/vcmi` can call it. Its three changes to
+  `client/renderSDL/ScreenHandler.cpp`'s screen buffers (drawing straight into
+  the software renderer's texture, no per-frame copy or full clear) are
+  MiSTer-VCMI's `patches/0003-software-renderer-draw-into-texture.patch`
+  (GPL-3.0, the user's own project), applied unchanged and marked as such.
+- **Obligations:** a distributed image must come with VCMI's source and the
+  patch, as the GPL requires; the patch and the files it names are in this
+  repository, and the release is public.
+
 ## Noto Sans Medium (test data, not distributed)
 
 `tools/build_sdl2_addons.sh` fetches `NotoSans-Medium.ttf` from VCMI at

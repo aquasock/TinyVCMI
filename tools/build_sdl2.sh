@@ -102,6 +102,9 @@ srcs=$( { ls $sdl/src/*.c
           ls $sdl/src/render/*.c $sdl/src/render/software/*.c 2>/dev/null
           ls $sdl/src/video/yuv2rgb/*.c $sdl/src/video/dummy/*.c 2>/dev/null
           ls $sdl/src/thread/generic/*.c 2>/dev/null
+          # With joysticks, haptics and sensors disabled SDL still lists
+          # their dummy drivers, which VCMI's SDL_InitSubSystem reaches.
+          ls $sdl/src/{joystick,haptic,sensor}/dummy/*.c 2>/dev/null
         } | grep -v 'src/libm/' | grep -v 'dynapi/' | sort -u )
 [[ -n $srcs ]] || { echo "no sources found" >&2; exit 1; }
 

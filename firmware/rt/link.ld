@@ -89,5 +89,7 @@ SECTIONS
 	.debug_frame 0 : { *(.debug_frame) }
 	.debug_ranges 0 : { *(.debug_ranges) }
 	.debug_loc 0 : { *(.debug_loc) }
+	/* Boost's gdb pretty-printer scripts, for a debugger reading the ELF */
+	.debug_gdb_scripts 0 : { *(.debug_gdb_scripts) }
 	/DISCARD/ : { *(.note.GNU-stack) *(.gnu_debuglink) }
 }

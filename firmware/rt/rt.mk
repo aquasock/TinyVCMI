@@ -69,7 +69,8 @@ LDFLAGS   += $(ARCHFLAGS) -nostdlib -static -T $(RT_DIR)/link.ld \
 LDLIBS    += -Wl,--start-group -lstdc++ -lsupc++ -lm -lc -lgcc -Wl,--end-group
 
 RT_SOURCES := $(RT_DIR)/crt0.S $(RT_DIR)/syscalls.c $(RT_DIR)/atomic.c \
-              $(RT_DIR)/card.c $(RT_DIR)/posix.c $(ROOT)/firmware/common/uart.c
+              $(RT_DIR)/card.c $(RT_DIR)/ramfs.c $(RT_DIR)/posix.c \
+              $(ROOT)/firmware/common/uart.c
 ifeq ($(RT_THREADS),1)
 RT_SOURCES += $(RT_DIR)/pthread.c $(RT_DIR)/thread_switch.S
 # pthread_once's cleanup must run when a C++ once routine throws through it.

@@ -1753,3 +1753,62 @@ Build VCMI 1.7.5 itself at `6901839` with MiSTer's option set through `tools/cma
 - User Test: NOT RUN
 
 ---
+
+## 51 COMMIT Unreleased 2026-11-28T12:12:10-07:00
+
+#### Coming From:
+
+Unreleased b86197d
+
+#### Purpose:
+
+Build VCMI 1.7.5 itself for the AE350 with MiSTer's option set, link it into one program with the runtime and run it on the board, the last of the software cycles the user chose before the link at speed.
+
+#### Outcome:
+
+VCMI 1.7.5 runs on the A25 and draws its main menu on HDMI, which the user saw. The new `tools/build_vcmi.sh` clones VCMI at tag `1.7.5`, checks commit `6901839`, applies `firmware/vcmi/vcmi-1.7.5-ae350.patch` and builds the engine, client, in-process server and five AIs as static archives with MiSTer-VCMI's options; `firmware/apps/vcmi` links them with the runtime into an 881 MB ELF whose loadable image is 17.6 MB of text and 0.3 MB of data ending at `0x41184c10`, with no AMO, LR or SC. The first compile failed 599 sources, nearly all because GCC gives newlib targets `int32_t` as `long` where VCMI assumes `int` as on glibc; `tools/build_toolchain_threads.sh` now patches `newlib-stdint.h` so the threaded GCC, libgcc and libstdc++ use `int` (newlib's C library links unchanged, the two being the same size and calling convention), and the libraries of entry 50 were rebuilt with it. The patch gives VCMI the AE350 as a platform, reads the game, `config` and `Mods` from `/card/data` and writes to `/ram`, keeps the server in-process, initialises SDL video alone, renames the client's `main` for `firmware/apps/vcmi/main.cpp` to call on a 16 MiB thread, and replaces Boost.Locale with `firmware/vcmi/tinyvcmi_text.h`, whose tables for CP1250 to CP1254 and CP1257 `tools/gen_codepages.py` generates and which equals Python's codecs on every byte, and Boost.Asio with `firmware/vcmi/tinyvcmi_network.cpp`, an event loop carrying VCMI's internal connection and timers. The runtime gained `/ram`, an in-memory tree (`firmware/rt/ramfs.c`, sharing `firmware/rt/files.h` with the card layer), which passed 64 host checks under AddressSanitizer and UBSan in `tests/host/run.sh` with seven planted faults each failing, and `mkdir`, `rmdir`, `unlink`, `rename`, `ftruncate`, `truncate`, `fsync`, `getcwd`, `readlink`, `flockfile` and `_times`; SDL now compiles its dummy joystick, haptic and sensor drivers, SDL2_mixer 2.8.1 is built with WAV only, Boost's platform header declares `gettimeofday`, `link.ld` places Boost's `.debug_gdb_scripts`, and `tools/tang_ae350run.py` sends an ELF without debug sections (23 MB), after the whole ELF timed out the console and the board had to be power-cycled. On seed 8 of `build/ae350/e1`, trained `error 0`, lanes `1111`, 422 trials, `d 1 b 2`, under TinyTang `c46548b` in 2-wire mode, `thread_test`, `deps_test` and `card_test` passed with the new toolchain and runtime. The first VCMI run loaded its filesystem and mods from the card and stopped at `SDL not built with timer support`. The second, with video-only SDL, spun in the middle of the trap handler just after creating its renderer, the stall report showing nothing pending in the DDR3 path and a fetch at `0x4008f9f8` mid-handler; `firmware/apps/trap_probe` showed the handler reports an `ebreak` correctly, so this was a wild jump, and with `firmware/rt/pthread.c`'s default thread stack raised from 1 MiB to Linux's 8 MiB and a guard checked at every yield VCMI ran past it, no guard firing. It initialised its library in 626.8 s and everything in 726.9 s, and the user saw a flickering main menu: the texture lies over the shown page, so each frame's `SDL_RenderClear` blanked it. MiSTer-VCMI's `patches/0003-software-renderer-draw-into-texture.patch` (GPL-3.0, the user's project), applied unchanged, removed that; on the next run (729.5 s) the user reported the background perfect and only the five menu buttons flickering, which is VCMI's `CMenuScreen::show` repainting the whole menu every frame into the page being shown. Music fails to open, audio being deferred. TOOL-078 was added to `.ai/core-reference.md` and TOOL-076 revised in place; `THIRD_PARTY.md` records SDL2_mixer, VCMI and the MiSTer-VCMI patch, and `docs/vcmi-port-plan.md` and the README record the engine. The board is left in 2-wire mode with VCMI's menu on HDMI and ae350run returned to the shell after 300 s without output. `.ai/core.md` was not changed. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled log entry was altered, validated the new and revised records against the reference schema with every YAML block parsing and 118 unique record IDs, and checked this entry's six sections, ordering, prose, Status values, numbering and the active log's 51 of 100 entries.
+
+#### Next Steps:
+
+Remove the menu's flicker by the user's choice between two pages flipped at vertical blank with each frame's composed screen copied into the back page, correct for every screen at about 140 ms a frame at today's copy cost, and patching VCMI to repaint only what changes, which keeps the speed but leaves other screens to find; measure the frame time either way. Then input, decoding TinyTang's mouse and keyboard frames into SDL events in the `tinyvcmi` driver, so the menu can be used and a map started; then the 12-minute load, whose content handler takes 10.5 minutes and should be profiled before the link at speed (option A), which shortens only the two-minute image load. Saves are lost at power-off until `/ram` is written back to the card. The fence decision (AE350-012), read path stages 3 and 4, entry 36's closure and video-liveness findings, entry 31's lost DDR3 read, the static columns and entry 29's waiting items stand.
+
+#### Files Modified:
+
+- README.md
+- THIRD_PARTY.md
+- docs/vcmi-port-plan.md
+- firmware/apps/trap_probe/Makefile
+- firmware/apps/trap_probe/main.c
+- firmware/apps/vcmi/Makefile
+- firmware/apps/vcmi/main.cpp
+- firmware/rt/card.c
+- firmware/rt/files.h
+- firmware/rt/include/tinyvcmi_boost_platform.hpp
+- firmware/rt/link.ld
+- firmware/rt/posix.c
+- firmware/rt/pthread.c
+- firmware/rt/ramfs.c
+- firmware/rt/rt.mk
+- firmware/rt/syscalls.c
+- firmware/vcmi/tinyvcmi_codepages.h
+- firmware/vcmi/tinyvcmi_network.cpp
+- firmware/vcmi/tinyvcmi_text.h
+- firmware/vcmi/vcmi-1.7.5-ae350.patch
+- tests/host/include/dirent.h
+- tests/host/ramfs_test.c
+- tests/host/run.sh
+- tools/build_sdl2.sh
+- tools/build_sdl2_addons.sh
+- tools/build_toolchain_threads.sh
+- tools/build_vcmi.sh
+- tools/cmake/ae350-threads.cmake
+- tools/gen_codepages.py
+- tools/tang_ae350run.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: FAIL
+
+---

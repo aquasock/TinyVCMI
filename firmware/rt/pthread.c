@@ -14,9 +14,14 @@
  * it.  Nothing yields inside malloc or stdio, so newlib's unlocked heap and
  * streams are safe; errno is newlib's one global, shared by every thread.
  *
- * Threads run on stacks from the heap in the DDR3, DEFAULT_STACK unless the
- * attribute asks for another size; the program's first thread keeps the
- * block-RAM stack crt0 gave it.  A pthread_t, a mutex, a condition variable
+ * Threads run on stacks from the heap in the DDR3, DEFAULT_STACK (8 MiB, as
+ * glibc gives a thread on Linux, where VCMI's deep recursion is written for)
+ * unless the attribute asks for another size; the program's first thread
+ * keeps the block-RAM stack crt0 gave it.  There is no MMU to fault on an
+ * overflow, so the lowest GUARD_WORDS of every stack allocated here hold a
+ * pattern, checked whenever its thread yields or finishes; a broken guard
+ * stops the program with "TinyVCMI THREAD STACK OVERFLOW" rather than let it
+ * run on with the heap below the stack overwritten.  A pthread_t, a mutex, a condition variable
  * and a rwlock are each a pointer to their record, which fits the 32-bit
  * handle newlib defines; a handle still holding newlib's static initializer,
  * 0xFFFFFFFF (or zero), is given its record on first use.
@@ -35,9 +40,12 @@
 #include <unistd.h>
 
 #include "tinyvcmi.h"
+#include "uart.h"
 
-#define DEFAULT_STACK   (1024u * 1024u)
+#define DEFAULT_STACK   (8u * 1024u * 1024u)
 #define MIN_STACK       (16u * 1024u)
+#define GUARD_WORDS     64
+#define GUARD_WORD      0x5aa5c33cu
 #define KEYS_MAX        128
 #define DTOR_ROUNDS     4
 
@@ -54,6 +62,8 @@ struct tv_thread {
 	void *(*fn)(void *);
 	void *arg, *ret;
 	uint8_t *stack;			/* ours to free, or NULL */
+	uint32_t *guard;		/* its lowest words, or NULL */
+	size_t stack_size;
 	int done, detached;
 	struct tv_thread *zombie;	/* next finished, detached thread */
 	void *keys[KEYS_MAX];
@@ -62,6 +72,24 @@ struct tv_thread {
 static struct tv_thread first = { .next = &first, .prev = &first };
 static struct tv_thread *cur = &first;
 static struct tv_thread *zombies;	/* finished and detached: to free */
+
+/* Stops the program if t has run past the bottom of its stack. */
+static void check_guard(const struct tv_thread *t)
+{
+	if (!t->guard)
+		return;
+	for (int i = 0; i < GUARD_WORDS; i++)
+		if (t->guard[i] != GUARD_WORD) {
+			tv_put_str("\r\nTinyVCMI THREAD STACK OVERFLOW thread ");
+			tv_put_hex((uint32_t)(uintptr_t)t);
+			tv_put_str(" stack ");
+			tv_put_hex((uint32_t)(uintptr_t)t->stack);
+			tv_put_str(" size ");
+			tv_put_hex((uint32_t)t->stack_size);
+			tv_put_str("\r\n");
+			_exit(70);
+		}
+}
 
 static void release(struct tv_thread *t)
 {
@@ -86,6 +114,7 @@ void tv_thread_yield(void)
 	struct tv_thread *from = cur, *to = cur->next;
 
 	reap();
+	check_guard(from);
 	if (to == from)
 		return;
 	cur = to;
@@ -107,6 +136,7 @@ static void __attribute__((noreturn)) finish(struct tv_thread *t, void *ret)
 	uint32_t scratch[14];
 
 	run_key_destructors(t);
+	check_guard(t);
 	t->ret = ret;
 	t->done = 1;
 	if (t->next == t)
@@ -156,6 +186,12 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
 	t->fn = fn;
 	t->arg = arg;
 	t->stack = own;
+	t->stack_size = size;
+	if (own) {
+		t->guard = (uint32_t *)(((uintptr_t)own + 3) & ~(uintptr_t)3);
+		for (int i = 0; i < GUARD_WORDS; i++)
+			t->guard[i] = GUARD_WORD;
+	}
 	t->detached = attr && attr->detachstate == PTHREAD_CREATE_DETACHED;
 	t->ctx[0] = (uint32_t)(uintptr_t)tv_thread_start;
 	t->ctx[1] = (uint32_t)((uintptr_t)(stack + size) & ~(uintptr_t)15);

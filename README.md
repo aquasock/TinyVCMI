@@ -29,6 +29,11 @@ deliverable.
   file service, with a read cache in the DDR3 (`firmware/rt/card.c`,
   `firmware/apps/card_test`, run with `tools/tang_ae350run.py`); it needs
   TinyTang `44353b6` or later.
+- **VCMI 1.7.5 reaches its main menu on HDMI**, running on the A25 with its
+  in-process server and AIs (`firmware/apps/vcmi`, built by
+  `tools/build_vcmi.sh` with the port's patch in `firmware/vcmi/`). It
+  takes about 12 minutes to load, has no input or sound yet, and keeps
+  what it writes in memory (`/ram`) only.
 - Everything since v0.1.0 is unreleased. `.ai/core-log.md` carries the live
   state and the next steps; `docs/vcmi-port-plan.md` carries the plan for the
   engine itself.
@@ -163,7 +168,12 @@ acknowledged a page flip (entry 35).
   build with `make` against the runtime in `firmware/rt/`.
 - `tools/build_sdl2.sh` fetches the pinned SDL2 release and builds it for the
   AE350 with the patches in `firmware/sdl/`; `tools/build_sdl2_addons.sh`
-  then builds SDL2_ttf, with FreeType, and SDL2_image beside it.
+  then builds SDL2_ttf, with FreeType, SDL2_image and SDL2_mixer beside it.
+- `tools/build_toolchain_threads.sh` builds the threaded GCC VCMI needs,
+  `tools/build_vcmi_deps.sh` its libraries and `tools/build_vcmi.sh` VCMI
+  itself; `make -C firmware/apps/vcmi` links the program, and
+  `tools/tang_ae350run.py build/firmware/apps/vcmi/vcmi.elf` runs it in
+  2-wire mode. `tests/host/run.sh` runs the runtime's host tests.
 
 Two offline checks need no board: `tools/build_openflow_smoke.sh` builds a
 minimal design through the whole open toolchain, and

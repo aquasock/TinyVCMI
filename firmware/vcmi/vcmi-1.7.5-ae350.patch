@@ -1,0 +1,389 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2aee250..59be751 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -501,7 +501,13 @@ endif()
+ #        Finding packages                  #
+ ############################################
+ 
+-set(BOOST_COMPONENTS date_time filesystem locale program_options)
++# TinyVCMI: the AE350 port (github.com/aquasock/TinyVCMI) converts the H3
++# code pages itself (lib/texts/TextOperations.cpp) and has no Boost.Locale.
++option(TINYVCMI "Build for the TinyVCMI AE350 port" OFF)
++set(BOOST_COMPONENTS date_time filesystem program_options)
++if(NOT TINYVCMI)
++	list(APPEND BOOST_COMPONENTS locale)
++endif()
+ if(ENABLE_INNOEXTRACT)
+ 	list(APPEND BOOST_COMPONENTS iostreams)
+ endif()
+diff --git a/Global.h b/Global.h
+index ade9050..55563cc 100644
+--- a/Global.h
++++ b/Global.h
+@@ -67,6 +67,11 @@ static_assert(sizeof(bool) == 1, "Bool needs to be 1 byte in size.");
+ #  else
+ //#  warning "Unknown Apple target."?
+ #  endif
++#elif defined(TINYVCMI_AE350)
++// TinyVCMI: the Tang Console's AE350 RISC-V core, bare metal on newlib, with
++// POSIX files and threads from its runtime (github.com/aquasock/TinyVCMI).
++#  define VCMI_UNIX
++#  define VCMI_TINYVCMI
+ #else
+ #  error "This platform isn't supported"
+ #endif
+diff --git a/client/CServerHandler.cpp b/client/CServerHandler.cpp
+index 3a6928a..d3b9447 100644
+--- a/client/CServerHandler.cpp
++++ b/client/CServerHandler.cpp
+@@ -184,7 +184,7 @@ INetworkHandler & CServerHandler::getNetworkHandler()
+ void CServerHandler::startLocalServerAndConnect(bool connectToLobby)
+ {
+ 	logNetwork->trace("\tLocal server startup has been requested");
+-#ifdef VCMI_MOBILE
++#if defined(VCMI_MOBILE) || defined(VCMI_TINYVCMI)
+ 	// mobile apps can't spawn separate processes - only thread mode is available
+ 	serverRunner.reset(new ServerThreadRunner());
+ #else
+diff --git a/client/ServerRunner.h b/client/ServerRunner.h
+index d0edf9a..6008ba9 100644
+--- a/client/ServerRunner.h
++++ b/client/ServerRunner.h
+@@ -52,7 +52,7 @@ public:
+ 	~ServerThreadRunner();
+ };
+ 
+-#ifndef VCMI_MOBILE
++#if !defined(VCMI_MOBILE) && !defined(VCMI_TINYVCMI)
+ // Enable support for running vcmiserver as separate process. Unavailable on mobile systems
+ #define ENABLE_SERVER_PROCESS
+ #endif
+diff --git a/client/renderSDL/ScreenHandler.cpp b/client/renderSDL/ScreenHandler.cpp
+index 09819e1..34f146f 100644
+--- a/client/renderSDL/ScreenHandler.cpp
++++ b/client/renderSDL/ScreenHandler.cpp
+@@ -230,7 +230,13 @@ ScreenHandler::ScreenHandler()
+ 		SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "AVAudioSessionCategoryAmbient");
+ #endif
+ 
++#ifdef VCMI_TINYVCMI
++	// TinyVCMI: SDL has video only; VCMI adds no SDL timer, and audio and
++	// controllers are not built (firmware/sdl/SDL_config_tinyvcmi.h)
++	if(SDL_Init(SDL_INIT_VIDEO))
++#else
+ 	if(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER))
++#endif
+ 	{
+ 		logGlobal->error("Something was wrong: %s", SDL_GetError());
+ 		exit(-1);
+@@ -440,6 +446,34 @@ void ScreenHandler::initializeScreenBuffers()
+ 		throw std::runtime_error("Unable to create screen texture");
+ 	}
+ 
++	// The screen is opaque. An ARGB texture defaults to alpha blending, which would blend the (arbitrary)
++	// alpha of the screen surface against whatever is already in the render target and cost a per-pixel blend.
++	SDL_SetTextureBlendMode(screenTexture, SDL_BLENDMODE_NONE);
++
++	// TinyVCMI: this change and the two in updateScreenTexture and presentScreenTexture are
++	// MiSTer-VCMI's patches/0003-software-renderer-draw-into-texture.patch, unchanged. With the
++	// tinyvcmi SDL driver the texture is the shown page itself, so without them every frame's
++	// SDL_RenderClear blanked the page and the menu flickered.
++	// The software renderer keeps a streaming texture in plain memory, so draw straight into it
++	// and skip the per-frame SDL_UpdateTexture copy (a full-frame memcpy, ~5 ms on slow ARM boards).
++	SDL_RendererInfo rendererInfo;
++	if(SDL_GetRendererInfo(mainRenderer, &rendererInfo) == 0 && std::string(rendererInfo.name) == "software")
++	{
++		void * texturePixels = nullptr;
++		int texturePitch = 0;
++		if(SDL_LockTexture(screenTexture, nullptr, &texturePixels, &texturePitch) == 0)
++		{
++			SDL_UnlockTexture(screenTexture); // for this renderer the memory stays valid
++			SDL_Surface * direct = SDL_CreateRGBSurfaceFrom(texturePixels, logicalSize.x, logicalSize.y, 32, texturePitch, rmask, gmask, bmask, amask);
++			if(direct)
++			{
++				SDL_FreeSurface(screen);
++				screen = direct; // SDL_PREALLOC: this surface aliases the texture
++				SDL_SetSurfaceBlendMode(screen, SDL_BLENDMODE_NONE);
++			}
++		}
++	}
++
+ 	clearScreen();
+ }
+ 
+@@ -663,7 +697,8 @@ void ScreenHandler::updateScreenTexture()
+ {
+ 	if(colorScheme == ColorScheme::NONE)
+ 	{
+-		SDL_UpdateTexture(screenTexture, nullptr, screen->pixels, screen->pitch);
++		if(!(screen->flags & SDL_PREALLOC)) // otherwise the screen surface already is the texture's memory
++			SDL_UpdateTexture(screenTexture, nullptr, screen->pixels, screen->pitch);
+ 		return;
+ 	}
+ 
+@@ -678,8 +713,24 @@ void ScreenHandler::updateScreenTexture()
+ 
+ void ScreenHandler::presentScreenTexture()
+ {
+-	SDL_RenderClear(mainRenderer);
+-	SDL_RenderCopy(mainRenderer, screenTexture, nullptr, nullptr);
++	{
++		// With the screen surface aliasing the texture memory (see setupRenderer), the software renderer reads the
++		// screen here instead of in updateScreenTexture(). Other threads, for example the network thread handling
++		// hero movement, redraw parts of it (minimap, resource bar) while holding the interface mutex, so take the
++		// same mutex or the copy can capture a half-drawn element. The software renderer queues its commands, so
++		// flush before releasing the lock.
++		std::scoped_lock interfaceLock(ENGINE->interfaceMutex);
++
++		// The texture is copied over the whole output when the sizes match; clearing first would only
++		// add a full-frame memset.
++		int outputWidth = 0, outputHeight = 0;
++		SDL_GetRendererOutputSize(mainRenderer, &outputWidth, &outputHeight);
++		if(outputWidth != screen->w || outputHeight != screen->h)
++			SDL_RenderClear(mainRenderer);
++
++		SDL_RenderCopy(mainRenderer, screenTexture, nullptr, nullptr);
++		SDL_RenderFlush(mainRenderer);
++	}
+ 	ENGINE->cursor().render();
+ 	SDL_RenderPresent(mainRenderer);
+ }
+diff --git a/clientapp/CMakeLists.txt b/clientapp/CMakeLists.txt
+index 61caed1..b77ee17 100644
+--- a/clientapp/CMakeLists.txt
++++ b/clientapp/CMakeLists.txt
+@@ -32,6 +32,9 @@ if(ANDROID)
+ 	if(ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "x86_64")
+ 		target_link_options(vcmiclient PRIVATE -Wl,-Bsymbolic)
+ 	endif()
++elseif(TINYVCMI)
++	# TinyVCMI: firmware/apps/vcmi links the client into one image with its runtime
++	add_library(vcmiclient STATIC ${clientapp_SRCS} ${clientapp_HEADERS})
+ else()
+ 	add_executable(vcmiclient ${clientapp_SRCS} ${clientapp_HEADERS})
+ 	vcmi_create_exe_shim(vcmiclient)
+diff --git a/clientapp/EntryPoint.cpp b/clientapp/EntryPoint.cpp
+index 6adc6de..7a378a2 100644
+--- a/clientapp/EntryPoint.cpp
++++ b/clientapp/EntryPoint.cpp
+@@ -120,6 +120,9 @@ static void prog_help(const po::options_description &opts)
+ int wmain(int argc, wchar_t* argv[])
+ #elif defined(VCMI_MOBILE)
+ int SDL_main(int argc, char *argv[])
++#elif defined(VCMI_TINYVCMI)
++// TinyVCMI: called by firmware/apps/vcmi on a thread with a large stack
++int tinyvcmi_client_main(int argc, char * argv[])
+ #else
+ int main(int argc, char * argv[])
+ #endif
+@@ -130,7 +133,7 @@ int main(int argc, char * argv[])
+ 	setenv("LANG", "C", 1);
+ #endif
+ 
+-#if !defined(VCMI_MOBILE)
++#if !defined(VCMI_MOBILE) && !defined(VCMI_TINYVCMI)
+ 	// Correct working dir executable folder (not bundle folder) so we can use executable relative paths
+ 	boost::filesystem::current_path(boost::filesystem::system_complete(argv[0]).parent_path());
+ #endif
+diff --git a/lib/CMakeLists.txt b/lib/CMakeLists.txt
+index f7bfa6a..b4cb641 100644
+--- a/lib/CMakeLists.txt
++++ b/lib/CMakeLists.txt
+@@ -837,6 +837,18 @@ if (NOT ENABLE_MINIMAL_LIB)
+ 	list(APPEND lib_HEADERS ${lib_MAIN_HEADERS})
+ endif()
+ 
++# TinyVCMI: the board has no sockets; its own event loop carries the
++# internal connection and the timers in place of Boost.Asio.
++if(TINYVCMI)
++	list(REMOVE_ITEM lib_SRCS
++		network/NetworkConnection.cpp
++		network/NetworkDiscovery.cpp
++		network/NetworkHandler.cpp
++		network/NetworkServer.cpp
++	)
++	list(APPEND lib_SRCS ${TINYVCMI_DIR}/firmware/vcmi/tinyvcmi_network.cpp)
++endif()
++
+ assign_source_group(${lib_SRCS} ${lib_HEADERS})
+ 
+ if(ENABLE_STATIC_LIBS)
+@@ -848,8 +860,11 @@ endif()
+ set_target_properties(vcmi PROPERTIES COMPILE_DEFINITIONS "VCMI_DLL=1")
+ target_link_libraries(vcmi PUBLIC
+ 	minizip::minizip ZLIB::ZLIB
+-	${SYSTEM_LIBS} Boost::boost Boost::filesystem Boost::program_options Boost::locale Boost::date_time
++	${SYSTEM_LIBS} Boost::boost Boost::filesystem Boost::program_options Boost::date_time
+ )
++if(NOT TINYVCMI)
++	target_link_libraries(vcmi PUBLIC Boost::locale)
++endif()
+ 
+ if (NOT ENABLE_MINIMAL_LIB)
+ 	target_link_libraries(vcmi PUBLIC TBB::tbb)
+diff --git a/lib/CThreadHelper.cpp b/lib/CThreadHelper.cpp
+index 04dd4d8..9ea7dae 100644
+--- a/lib/CThreadHelper.cpp
++++ b/lib/CThreadHelper.cpp
+@@ -15,7 +15,7 @@
+ #elif defined(VCMI_HAIKU)
+ 	#include <OS.h>
+ #elif !defined(VCMI_APPLE) && !defined(VCMI_FREEBSD) && \
+-	!defined(VCMI_HURD) && !defined(VCMI_OPENBSD)
++	!defined(VCMI_HURD) && !defined(VCMI_OPENBSD) && !defined(VCMI_TINYVCMI)
+ 	#include <sys/prctl.h>
+ #endif
+ 
+@@ -91,6 +91,8 @@ void setThreadName(const std::string &name)
+ 	pthread_setname_np(pthread_self(), name.c_str());
+ #elif defined(VCMI_HAIKU)
+ 	rename_thread(find_thread(NULL), name.c_str());
++#elif defined(VCMI_TINYVCMI)
++	// the name is kept for logging only
+ #elif defined(VCMI_UNIX)
+ 	prctl(PR_SET_NAME, name.c_str(), 0, 0, 0);
+ #else
+diff --git a/lib/VCMIDirs.cpp b/lib/VCMIDirs.cpp
+index d80e3b9..b0b5ae9 100644
+--- a/lib/VCMIDirs.cpp
++++ b/lib/VCMIDirs.cpp
+@@ -439,6 +439,26 @@ void VCMIDirsAndroid::init()
+ 	IVCMIDirsUNIX::init();
+ }
+ 
++#elif defined(VCMI_TINYVCMI)
++// TinyVCMI: the game's data, config and Mods are read from the SD card through
++// the runtime's /card files; what VCMI writes (settings, logs, saves, the mod
++// cache) goes to the runtime's in-memory /ram files and is gone at power-off.
++class VCMIDirsTinyVCMI final : public IVCMIDirsUNIX
++{
++public:
++	bfs::path userDataPath() const override { return "/ram/data"; }
++	bfs::path userCachePath() const override { return "/ram/cache"; }
++	bfs::path userConfigPath() const override { return "/ram/config"; }
++
++	std::vector<bfs::path> dataPaths() const override { return { "/card/data" }; }
++
++	bfs::path libraryPath() const override { return "/"; }
++	bfs::path binaryPath() const override { return "/"; }
++
++	std::string libraryName(const std::string & basename) const override { return "lib" + basename + ".a"; }
++	bool developmentMode() const override { return false; }
++};
++
+ #elif defined(VCMI_PORTMASTER)
+ class VCMIDirsPM : public IVCMIDirsUNIX
+ {
+@@ -643,6 +663,8 @@ namespace VCMIDirs
+ 			static VCMIDirsWIN32 singleton;
+ 		#elif defined(VCMI_ANDROID)
+ 			static VCMIDirsAndroid singleton;
++		#elif defined(VCMI_TINYVCMI)
++			static VCMIDirsTinyVCMI singleton;
+ 		#elif defined(VCMI_PORTMASTER)
+ 			static VCMIDirsPM singleton;
+ 		#elif defined(VCMI_XDG)
+diff --git a/lib/network/NetworkDiscovery.h b/lib/network/NetworkDiscovery.h
+index f9b17ef..8f3db3e 100644
+--- a/lib/network/NetworkDiscovery.h
++++ b/lib/network/NetworkDiscovery.h
+@@ -10,6 +10,18 @@
+ 
+ #pragma once
+ 
++#ifdef VCMI_TINYVCMI
++// TinyVCMI: no network, no LAN discovery (firmware/vcmi/tinyvcmi_network.cpp)
++#include "NetworkInterface.h"
++
++VCMI_LIB_NAMESPACE_BEGIN
++class DLL_LINKAGE ServerDiscovery
++{
++public:
++	static std::vector<std::string> ipAddresses();
++};
++VCMI_LIB_NAMESPACE_END
++#else
+ #include "NetworkDefines.h"
+ 
+ VCMI_LIB_NAMESPACE_BEGIN
+@@ -50,3 +62,4 @@ private:
+ };
+ 
+ VCMI_LIB_NAMESPACE_END
++#endif
+diff --git a/lib/network/NetworkInterface.h b/lib/network/NetworkInterface.h
+index cf20d09..ba120bd 100644
+--- a/lib/network/NetworkInterface.h
++++ b/lib/network/NetworkInterface.h
+@@ -9,7 +9,9 @@
+  */
+ #pragma once
+ 
++#ifndef VCMI_TINYVCMI
+ #include <boost/asio.hpp>
++#endif
+ 
+ // Windows headers included by boost/asio.hpp may define these macros which conflict with engine code
+ #ifdef _WIN32
+@@ -23,7 +25,10 @@
+ 
+ VCMI_LIB_NAMESPACE_BEGIN
+ 
+-#if BOOST_VERSION >= 106600
++#if defined(VCMI_TINYVCMI)
++// TinyVCMI: no sockets; an event loop of its own (firmware/vcmi/tinyvcmi_network.cpp)
++class NetworkContext;
++#elif BOOST_VERSION >= 106600
+ using NetworkContext = boost::asio::io_context;
+ #else
+ using NetworkContext = boost::asio::io_service;
+diff --git a/lib/texts/TextOperations.cpp b/lib/texts/TextOperations.cpp
+index 15ba831..55fe71b 100644
+--- a/lib/texts/TextOperations.cpp
++++ b/lib/texts/TextOperations.cpp
+@@ -17,7 +17,11 @@
+ 
+ #include <vstd/DateUtils.h>
+ 
++#ifdef TINYVCMI_AE350
++#include "tinyvcmi_text.h"
++#else
+ #include <boost/locale/encoding.hpp>
++#endif
+ 
+ VCMI_LIB_NAMESPACE_BEGIN
+ 
+@@ -162,6 +166,9 @@ uint32_t TextOperations::getUnicodeCodepoint(char data, const std::string & enco
+ 
+ std::string TextOperations::toUnicode(const std::string &text, const std::string &encoding)
+ {
++#ifdef TINYVCMI_AE350
++	return tinyvcmi::toUtf8(text, encoding);
++#else
+ 	try {
+ 		return boost::locale::conv::to_utf<char>(text, encoding);
+ 	}
+@@ -169,10 +176,14 @@ std::string TextOperations::toUnicode(const std::string &text, const std::string
+ 	{
+ 		throw std::runtime_error("Failed to convert text '" + text + "' from encoding " + encoding );
+ 	}
++#endif
+ }
+ 
+ std::string TextOperations::fromUnicode(const std::string &text, const std::string &encoding)
+ {
++#ifdef TINYVCMI_AE350
++	return tinyvcmi::fromUtf8(text, encoding);
++#else
+ 	try {
+ 		return boost::locale::conv::from_utf<char>(text, encoding);
+ 	}
+@@ -180,6 +191,7 @@ std::string TextOperations::fromUnicode(const std::string &text, const std::stri
+ 	{
+ 		throw std::runtime_error("Failed to convert text '" + text + "' to encoding " + encoding );
+ 	}
++#endif
+ }
+ 
+ void TextOperations::trimRightUnicode(std::string & text, const size_t amount)

@@ -27,7 +27,9 @@ set(CMAKE_OBJCOPY "${TV_XPACK}objcopy" CACHE FILEPATH "")
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 
 set(CMAKE_SYSROOT "${TV_ROOT}/build/toolchain/sysroot")
-set(CMAKE_FIND_ROOT_PATH "${CMAKE_SYSROOT}" "${CMAKE_INSTALL_PREFIX}")
+# Packages are found in the sysroot, in what is being installed into, and in
+# the libraries tools/build_vcmi_deps.sh installs into build/deps/prefix.
+set(CMAKE_FIND_ROOT_PATH "${CMAKE_SYSROOT}" "${CMAKE_INSTALL_PREFIX}" "${TV_ROOT}/build/deps/prefix")
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)

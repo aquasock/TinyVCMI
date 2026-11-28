@@ -33,6 +33,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "files.h"
 #include "tinyvcmi.h"
 #include "tv_card.h"
 #include "uart.h"
@@ -305,7 +306,7 @@ int tv_card_list(const char *path, uint32_t index, void *buf, uint32_t room,
 
 #define BLOCK      TV_CARD_READ_MAX
 #define SLOTS      64u		/* 4 MiB of the DDR3 */
-#define PATH_MAX_  192
+#define PATH_MAX_  TV_PATH_MAX
 
 struct file {
 	char path[PATH_MAX_];
@@ -516,14 +517,7 @@ int tv_rt_file_stat(const char *name, struct stat *st)
 
 /* ----------------------------------------------------------- directories */
 
-#include <dirent.h>
-
-struct tv_dir {
-	char path[PATH_MAX_];
-	uint32_t index, total, at, length;
-	uint8_t page[4096];
-	struct dirent entry;
-};
+/* struct tv_dir is files.h's, shared with ramfs.c's /ram listings. */
 
 DIR *tv_rt_opendir(const char *name)
 {

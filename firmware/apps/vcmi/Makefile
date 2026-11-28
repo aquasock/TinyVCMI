@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# VCMI 1.7.5's client, with its in-process server and AIs, as one AE350
+# program: the archives tools/build_vcmi.sh builds, the libraries
+# tools/build_vcmi_deps.sh and the SDL scripts build, and the runtime with
+# its cooperative threads.  main.cpp runs VCMI's own main on a thread with a
+# large stack.  Reads the game from the card and writes to /ram, so it runs
+# under ae350run in 2-wire mode:
+# tools/tang_ae350run.py build/firmware/apps/vcmi/vcmi.elf
+
+APP        := vcmi
+SOURCES    := main.cpp
+RT_THREADS := 1
+
+app_dir := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+TOP     := $(abspath $(app_dir)/../../..)
+VB      := $(TOP)/build/vcmi/build
+DEPS    := $(TOP)/build/deps/prefix
+SDL_DIR := $(TOP)/build/sdl
+
+# VCMI's archives use each other (the engine creates the AIs, which use the
+# engine), so they are one group; then what they use, each library before
+# what it uses.
+VCMI_LIBS := $(VB)/bin/libvcmiclient.a $(VB)/bin/libvcmiclientcommon.a \
+             $(VB)/bin/libvcmiservercommon.a $(VB)/bin/libvcmi.a \
+             $(VB)/bin/AI/libEmptyAI.a $(VB)/bin/AI/libStupidAI.a \
+             $(VB)/bin/AI/libBattleAI.a $(VB)/bin/AI/libNullkiller.a \
+             $(VB)/bin/AI/libNullkiller2.a $(VB)/AI/FuzzyLite/bin/libfuzzylite-static.a
+DEP_LIBS  := $(SDL_DIR)/libSDL2_ttf.a $(SDL_DIR)/libSDL2_image.a \
+             $(SDL_DIR)/libSDL2_mixer.a $(SDL_DIR)/libSDL2.a \
+             $(DEPS)/lib/libminizip.a $(DEPS)/lib/libz.a $(DEPS)/lib/libsquish.a \
+             $(DEPS)/lib/libboost_filesystem.a $(DEPS)/lib/libboost_atomic.a \
+             $(DEPS)/lib/libboost_program_options.a $(DEPS)/lib/libboost_date_time.a \
+             $(DEPS)/lib/libboost_container.a $(DEPS)/lib/libtbb.a
+LDLIBS := -Wl,--start-group $(VCMI_LIBS) -Wl,--end-group $(DEP_LIBS)
+
+include ../../rt/rt.mk
+
+$(BUILD)/$(APP).elf: $(VCMI_LIBS) $(DEP_LIBS)

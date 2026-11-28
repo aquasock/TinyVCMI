@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
-# Build SDL2_ttf 2.24.0, with its vendored FreeType 2.13.2, and SDL2_image
-# 2.8.12 for the AE350: rv32imc, bare metal, newlib, no OS.
+# Build SDL2_ttf 2.24.0, with its vendored FreeType 2.13.2, SDL2_image
+# 2.8.12 and SDL2_mixer 2.8.1 for the AE350: rv32imc, bare metal, newlib, no
+# OS.
 #
 #   build_sdl2_addons.sh [OUT_DIR]   default build/sdl, after build_sdl2.sh
 #   SDL_MARCH=<arch> ...             as build_sdl2.sh (default rv32imc)
@@ -9,7 +10,10 @@
 # VCMI 1.7.5 needs both (VCMI-005): SDL_ttf for its TrueType fonts
 # (config/fonts.json, the Noto fonts in Mods/vcmi), SDL_image for
 # IMG_Load_RW of every image that is not an H3 PCX and IMG_SavePNG for
-# screenshots.  The options follow MiSTer-VCMI's build of the same releases
+# screenshots.  SDL2_mixer is built because VCMI's client links it; audio
+# is deferred (docs/vcmi-port-plan.md), SDL is built with its audio
+# subsystem disabled, so Mix_OpenAudio fails and VCMI carries on silent, and
+# the mixer is built with WAV only and none of its music decoders.  The options follow MiSTer-VCMI's build of the same releases
 # (scripts/build-deps.sh): SDL_ttf with the vendored FreeType and no
 # HarfBuzz; SDL_image with the stb backend, so PNG and JPEG need no libpng
 # or libjpeg, and without AVIF, JXL, TIFF and WebP.  FreeType's module list
@@ -27,12 +31,15 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 out=${1:-$root/build/sdl}
 ttf_ver=2.24.0
 img_ver=2.8.12
+mix_ver=2.8.1
 sdl=SDL2-2.32.10
 ttf_url="https://github.com/libsdl-org/SDL_ttf/releases/download/release-$ttf_ver/SDL2_ttf-$ttf_ver.tar.gz"
 img_url="https://github.com/libsdl-org/SDL_image/releases/download/release-$img_ver/SDL2_image-$img_ver.tar.gz"
+mix_url="https://github.com/libsdl-org/SDL_mixer/releases/download/release-$mix_ver/SDL2_mixer-$mix_ver.tar.gz"
 font_url="https://raw.githubusercontent.com/vcmi/vcmi/6901839ae9760dfcd1d5ff2c4aa4ef6968fee752/Mods/vcmi/Content/Data/NotoSans-Medium.ttf"
 ttf_digest=0b2bf1e7b6568adbdbc9bb924643f79d9dedafe061fa1ed687d1d9ac4e453bfd
 img_digest=393f5efb50536ec13ca4f4affb69cc9966d3c3f969e6c5e701faddf9f9785381
+mix_digest=cb760211b056bfe44f4a1e180cc7cb201137e4d1572f2002cc1be728efd22660
 font_digest=deacd1a2242fdd248ca7625e0fb96fb5ecea86500af20be431647d8d9bbd3388
 source "$root/tools/openflow_env.sh" >/dev/null 2>&1 || true
 cross=${RISCV_BIN:-$HOME/tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin}/riscv-none-elf-
@@ -55,9 +62,11 @@ fetch() {    # url file digest
 }
 fetch "$ttf_url" "SDL2_ttf-$ttf_ver.tar.gz" "$ttf_digest"
 fetch "$img_url" "SDL2_image-$img_ver.tar.gz" "$img_digest"
+fetch "$mix_url" "SDL2_mixer-$mix_ver.tar.gz" "$mix_digest"
 fetch "$font_url" fonts/NotoSans-Medium.ttf "$font_digest"
 [[ -d SDL2_ttf-$ttf_ver ]] || tar xzf "SDL2_ttf-$ttf_ver.tar.gz" || exit 1
 [[ -d SDL2_image-$img_ver ]] || tar xzf "SDL2_image-$img_ver.tar.gz" || exit 1
+[[ -d SDL2_mixer-$mix_ver ]] || tar xzf "SDL2_mixer-$mix_ver.tar.gz" || exit 1
 
 march=${SDL_MARCH:-rv32imc_zicsr_zifencei}
 port=$root/firmware/sdl
@@ -79,7 +88,7 @@ ft=SDL2_ttf-$ttf_ver/external/freetype
 ft_flags="-DFT2_BUILD_LIBRARY -I$port/freetype -I$ft/include
           -DFT_CONFIG_MODULES_H=<ftmodule_tinyvcmi.h>
           -DFT_CONFIG_OPTIONS_H=<ftoption_tinyvcmi.h>"
-rm -rf obj_ttf obj_img && mkdir -p obj_ttf obj_img
+rm -rf obj_ttf obj_img obj_mix && mkdir -p obj_ttf obj_img obj_mix
 for f in base/ftsystem base/ftinit base/ftdebug base/ftbase base/ftbbox \
          base/ftbitmap base/ftglyph base/ftstroke base/ftsynth base/ftgasp \
          base/ftmm base/ftfstype autofit/autofit truetype/truetype sfnt/sfnt \
@@ -104,9 +113,22 @@ for f in "$img"/src/IMG*.c; do
     compile "obj_img/$(basename "$f" .c).o" "$f" $sdl_inc $img_flags
 done
 
+# SDL_mixer: the mixer, its effects and the WAV, AIFF and VOC loaders, with
+# mp3utils.c for the ID3 tags a WAV file may carry; every music decoder is
+# left undefined, so its file compiles to nothing.
+mix=SDL2_mixer-$mix_ver
+mix_flags="-DMUSIC_WAV -I$mix/include -I$mix/src -I$mix/src/codecs"
+for f in "$mix"/src/*.c "$mix"/src/codecs/load_*.c "$mix"/src/codecs/music_wav.c \
+         "$mix"/src/codecs/mp3utils.c; do
+    # shellcheck disable=SC2086
+    compile "obj_mix/$(basename "$f" .c).o" "$f" $sdl_inc $mix_flags
+done
+
 [[ $fail == 0 ]] || { echo "SDL2 add-ons build failed" >&2; exit 1; }
-rm -f libSDL2_ttf.a libSDL2_image.a
+rm -f libSDL2_ttf.a libSDL2_image.a libSDL2_mixer.a
 $ar rcs libSDL2_ttf.a obj_ttf/*.o || exit 1
 $ar rcs libSDL2_image.a obj_img/*.o || exit 1
+$ar rcs libSDL2_mixer.a obj_mix/*.o || exit 1
 echo "libSDL2_ttf.a $(stat -c%s libSDL2_ttf.a) bytes, $(ls obj_ttf/*.o | wc -l) objects"
 echo "libSDL2_image.a $(stat -c%s libSDL2_image.a) bytes, $(ls obj_img/*.o | wc -l) objects"
+echo "libSDL2_mixer.a $(stat -c%s libSDL2_mixer.a) bytes, $(ls obj_mix/*.o | wc -l) objects"

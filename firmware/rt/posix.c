@@ -91,3 +91,57 @@ void __stack_chk_fail(void)
 	tv_put_str("TinyVCMI STACK SMASHED\r\n");
 	abort();
 }
+
+#include <string.h>
+#include <sys/times.h>
+#include <unistd.h>
+
+#include "tinyvcmi.h"
+
+char *getcwd(char *buf, size_t size)
+{
+	if (!buf || size < 2) {
+		errno = buf ? ERANGE : EINVAL;
+		return NULL;
+	}
+	strcpy(buf, "/");
+	return buf;
+}
+
+ssize_t readlink(const char *path, char *buf, size_t size)
+{
+	struct stat st;
+	(void)buf;
+	(void)size;
+	if (stat(path, &st) != 0)
+		return -1;
+	errno = EINVAL;	/* nothing is a link */
+	return -1;
+}
+
+/* stdio's per-file locks: threads here are cooperative and no stdio call
+ * yields (the UART is written by polling), so a call is never interleaved
+ * with another and there is nothing to lock. */
+void flockfile(FILE *f)
+{
+	(void)f;
+}
+
+void funlockfile(FILE *f)
+{
+	(void)f;
+}
+
+/* clock() and times(): the core's cycle count, all of it user time, in
+ * newlib's ticks (CLOCKS_PER_SEC). */
+clock_t _times(struct tms *t)
+{
+	clock_t ticks = (clock_t)(tv_cycles64() / (TV_CORE_HZ / CLOCKS_PER_SEC));
+	if (t) {
+		t->tms_utime = ticks;
+		t->tms_stime = 0;
+		t->tms_cutime = 0;
+		t->tms_cstime = 0;
+	}
+	return ticks;
+}
