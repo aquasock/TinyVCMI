@@ -3,10 +3,25 @@
 
 #include "tinyvcmi.h"
 
+#ifdef TV_UART_PACE_NS
+/* Bytes to the BL616 start at least TV_UART_PACE_NS apart.  Its UART keeps
+ * 32 received bytes, which at 5 Mbaud back to back is 64 us: any stall of
+ * its receive interrupt longer than that loses bytes and damages a file
+ * request (PROT-006).  Spaced out, the FIFO covers 32 * TV_UART_PACE_NS.
+ * Bulk data flows the other way, so the program loses no throughput. */
+#define PACE_CYCLES ((uint32_t)((uint64_t)TV_CORE_HZ * TV_UART_PACE_NS / 1000000000u))
+static uint32_t last_start;
+#endif
+
 void tv_put_char(char c)
 {
 	while (!(TV_UART_STATUS & TV_UART_TX_READY))
 		;
+#ifdef TV_UART_PACE_NS
+	while (tv_cycles() - last_start < PACE_CYCLES)
+		;
+	last_start = tv_cycles();
+#endif
 	TV_UART_DATA = (uint8_t)c;
 }
 

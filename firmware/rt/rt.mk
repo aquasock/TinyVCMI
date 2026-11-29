@@ -62,6 +62,12 @@ CPPFLAGS  += -I$(RT_DIR)/include -I$(ROOT)/firmware/include -I$(ROOT)/firmware/c
 COMMON    := $(ARCHFLAGS) $(OPT) -g -ffunction-sections -fdata-sections \
              -Wall -Wextra -Werror
 CFLAGS    += $(COMMON) -std=gnu11
+# Space the bytes a program sends to the BL616 (firmware/common/uart.c).
+# 10 us a byte lets its 32-byte receive FIFO cover a 320 us stall at 5 Mbaud.
+RT_UART_PACE_NS ?= 10000
+ifneq ($(RT_UART_PACE_NS),0)
+CPPFLAGS  += -DTV_UART_PACE_NS=$(RT_UART_PACE_NS)u
+endif
 CXXFLAGS  += $(COMMON) -std=gnu++20
 ASFLAGS   += $(ARCHFLAGS) -g
 

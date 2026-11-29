@@ -1976,3 +1976,40 @@ The 5 Mbaud rate is built and proven on the wire but must not be made the defaul
 - User Test: NOT RUN
 
 ---
+
+## 56 COMMIT Unreleased 2026-11-28T23:13:00-07:00
+
+#### Coming From:
+
+Unreleased ef517bc
+
+#### Purpose:
+
+Make the link at 5 Mbaud carry VCMI's file and input requests without loss, after a handoff from an agent that ran out of context mid-cycle, and get the user driving VCMI with the keyboard and mouse.
+
+#### Outcome:
+
+The user drove VCMI on HDMI with the mouse and keyboard, started a scenario and played on the adventure map, reporting that everything worked, that the map looks right and the frame rate good while the hero stands still, and that it lags while drawing a moving hero, the open drawing and double-buffering work. The cause was lost request lines, not the engine. After entry 55's commit an unlogged agent session, recovered from `build/runs`, had run VCMI at 5 Mbaud, where its first `FILE INPUT` request arrived damaged, and had written a probe of VCMI's request pattern, which lost 5 of 805 requests to UART1 receive-FIFO overflows on the BL616. It then tried three BL616 changes, reading the FIFO register directly, interrupting at one byte instead of eight and the handler in TCM, flashed as `c448406-dirty.862255e`; each made it worse, 14 to 29 overflows with no run completing, so the receive interrupt is stalled by other BL616 work and the handler's own cost is not the cause. That experiment is kept as `build/runs/e56/tinytang-isr-experiment.patch` and reverted, and TinyTang was rebuilt clean byte for byte to entry 54's image (SHA-256 `23097ca9aedcde5fbc519042c7520682149f2684d977832608763b9c7da71f68`), installed with `tinytang_flash.py`, and after a relay power cycle into 2-wire mode `platform` reported `c448406-dirty.131fec9` with no reset kept. Entry 55's Next Steps names `44353b6` as the firmware of its 2 Mbaud comparison where the board ran `c448406`, and its reading of the input fault as an engine-side defect is superseded here. The probe is now `firmware/apps/transport_probe`; under the clean firmware it lost 6 of 806 requests with 6 overflows counted. `firmware/common/uart.c` now starts each byte a runtime program sends at least `TV_UART_PACE_NS` after the last, which `firmware/rt/rt.mk` sets to 10 us for every runtime program, so the BL616's 32-byte FIFO covers a 320 us stall instead of 64 us; the boot ROM, built without it, is unchanged, and throughput is not affected since bulk data flows from the BL616. Paced, three probe runs completed 800 requests each with no retry and no overflow. The image was `build/ae350/u2/s2` (`ctrl.bin` SHA-256 `0b9b4534bf58d779a707e714f8fbe31da8384631ba15dd6cd118ea17cc99249c`, the card's `tinyvcmi5.bin`), which trained `error 0`, lanes `1111`, 422 trials, `d 1 b 2`, 7 CALIB pulses a lane, and ran 49 passes of the memory test and a 30 s soak at hand-over with no lane error. Bringing it up showed the order a 5 Mbaud image needs: the training check and hand-over answer at 2 Mbaud, and UART1 is moved with `fpgabaud -raw 5000000` only after hand-over, after which the boot ROM's banner arrives clean. `tools/ddr3_write_probe.py` had failed every time with `no reply to command 0x01`, which was its first request typed into the shell before `fpgapipe` opened, a fixed 0.6 s wait having been too short; it now waits for the pipe's banner. The new `tools/tang_vcmi_up.sh` performs the whole bring-up but has not yet been run on the board. VCMI relinked with the pacing (`vcmi.elf` SHA-256 `89889e47fda39ec796b030c7185f9463bfcfa4376ae739d37612d9c960395c6e`, `--nointro`, no profiler) logged `Initialization` 8,999 ms and `Data loading` 7,444 ms against 24,828 and 11,412 unpaced at 5 Mbaud and 8,986 and 9,655 at 2 Mbaud, `Initializing VCMI_Lib` 58.1 s and the whole start 101.2 s against 128 to 136 s unpaced, with no damaged request in the run. PROT-004 and PROT-006 were revised in place with revision notes, and the README and `docs/vcmi-port-plan.md` record the milestone. The board is left in 2-wire mode running the user's VCMI game, the card's `tinyvcmi.bin` still the 2 Mbaud seed 8 of `build/ae350/e1`. `.ai/core.md` was not changed. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled log entry was altered, validated the revised records with every YAML block parsing and 122 unique record IDs and their fast-index lines agreeing, and checked this entry's six sections, ordering, prose, Status values, numbering and the active log's 56 of 100 entries.
+
+#### Next Steps:
+
+Drawing is the cost now that the game is playable: the adventure map while a hero moves, where MiSTer-VCMI's patches 0004 and 0005 for the map view are proven on the same release, flicker removed by redrawing less or by flipping two pages rather than by whole-frame copies, which entry 54 measured at 124 to 140 ms, and 8-bit images converted to 32 bits once rather than at every blit; profile a moving hero first. Run `tools/tang_vcmi_up.sh` on the board, and with the user's agreement make the 5 Mbaud image the card's default `tinyvcmi.bin`. The user may also want this hardware-proven milestone released as v0.2.0 under `.ai/core.md`'s Versioning rules. The battle window that reopens at every creature's turn, the scenario-setup freeze, sound, saves kept only in `/ram`, the 30 KiB average card read, what stalls the BL616's receive interrupt, the red speckle, the fence decision (AE350-012), read path stages 3 and 4, entry 36's closure and video-liveness findings, entry 31's lost DDR3 read and entry 29's waiting items stand.
+
+#### Files Modified:
+
+- README.md
+- docs/vcmi-port-plan.md
+- firmware/apps/transport_probe/Makefile
+- firmware/apps/transport_probe/main.c
+- firmware/common/uart.c
+- firmware/rt/rt.mk
+- tools/ddr3_write_probe.py
+- tools/tang_vcmi_up.sh
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

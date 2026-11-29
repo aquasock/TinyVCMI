@@ -131,9 +131,20 @@ class Core:
     def __init__(self, port: str, baud: int = 115200):
         self.ser = serial.Serial(port, baud, timeout=0.2, write_timeout=10)
         self.ser.reset_input_buffer()
-        if "ttyACM" in port:
+        if "ttyACM" in port or "TinyTang" in port:
+            # Wait for fpgapipe's banner: a request sent before the pipe is
+            # open is typed into the shell instead (a fixed 0.6 s was not
+            # always enough).
             self.ser.write(b"\r\nfpgapipe\r\n")
-            time.sleep(0.6)
+            seen = b""
+            deadline = time.time() + 5.0
+            while time.time() < deadline:
+                seen += self.ser.read(256)
+                if b"fpgapipe: open at" in seen and seen.endswith(b"\r\n"):
+                    break
+            else:
+                raise RuntimeError(f"fpgapipe did not open: {seen[-200:]!r}")
+            time.sleep(0.05)
         self.ser.reset_input_buffer()
 
     def close(self):

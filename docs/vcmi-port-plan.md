@@ -462,6 +462,18 @@ either way. Two properties of the devices matter after that. The mouse is
 relative and arrives at the poll rate, so the engine integrates it; the
 keyboard is edge-triggered, so key repeat is the engine's job.
 
+As built (entries 54 and 56) neither way was taken: the input reaches the
+A25 through TinyTang's card file service. A program's `FILE INPUT` request
+(PROT-005) returns the desk task's pointer movement and wheel summed since the
+last request, the buttons and the keyboard's boot report; the SDL driver
+(`firmware/sdl/SDL_tinyvcmivideo.c`) asks at most every 20 ms, turns the
+differences into SDL events and repeats held keys, and VCMI draws its own
+software cursor. It first worked in VCMI once the A25 spaced the bytes it
+sends (entry 56): at 5 Mbaud unspaced, about one request in 130 was damaged
+in the BL616's receive FIFO and each cost a 4 s wait, which starved the pump.
+On 2026-11-28 the user drove the menu with the mouse and keyboard and started
+a scenario on the adventure map.
+
 ## Performance, and the gates that bound it
 
 The honest comparison is MiSTer: a dual Cortex-A9 with NEON at 800x600 reaching

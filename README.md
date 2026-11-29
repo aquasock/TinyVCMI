@@ -29,11 +29,13 @@ deliverable.
   file service, with a read cache in the DDR3 (`firmware/rt/card.c`,
   `firmware/apps/card_test`, run with `tools/tang_ae350run.py`); it needs
   TinyTang `44353b6` or later.
-- **VCMI 1.7.5 reaches its main menu on HDMI**, running on the A25 with its
-  in-process server and AIs (`firmware/apps/vcmi`, built by
-  `tools/build_vcmi.sh` with the port's patch in `firmware/vcmi/`). It
-  takes about 12 minutes to load, has no input or sound yet, and keeps
-  what it writes in memory (`/ram`) only.
+- **VCMI 1.7.5 is playable on HDMI with the keyboard and mouse**, running
+  on the A25 with its in-process server and AIs (`firmware/apps/vcmi`, built
+  by `tools/build_vcmi.sh` with the port's patch in `firmware/vcmi/`). The
+  user drove its menu and started a scenario on the adventure map (entry
+  56). It starts in about 100 s over the link at 5 Mbaud, brought up with
+  `tools/tang_vcmi_up.sh`. Drawing while a hero moves is still slow, there
+  is no sound yet, and what it writes is kept in memory (`/ram`) only.
 - Everything since v0.1.0 is unreleased. `.ai/core-log.md` carries the live
   state and the next steps; `docs/vcmi-port-plan.md` carries the plan for the
   engine itself.
