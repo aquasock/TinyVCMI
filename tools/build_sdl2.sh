@@ -121,7 +121,7 @@ done
 # program's link.
 for f in $port/SDL_tinyvcmivideo.c $port/SDL_systimer_tinyvcmi.c; do
     o=obj/port_$(basename "$f" .c).o
-    if ! $cc $arch $cflags_trace $defs $inc -I"$root/firmware/include" -w \
+    if ! $cc $arch $cflags_trace $defs $inc -I"$root/firmware/include" -I"$root/firmware/rt/include" -w \
             -c -o "$o" "$f" 2>"logs/$(basename "$f").log"; then
         echo "FAILED: $f"; sed -n '1,5p' "logs/$(basename "$f").log"; fail=1
     fi

@@ -132,6 +132,14 @@ static void dump(void)
 	tv_put_dec(cs.cache_misses);
 	tv_put_str(" stat_hits=");
 	tv_put_dec(cs.stat_hits);
+	/* the keyboard and mouse requests, count/ms/bytes, last so that
+	   older readers of this line still parse it */
+	tv_put_str(" input=");
+	tv_put_dec(cs.op_count[TV_CARD_OP_INPUT]);
+	tv_put_char('/');
+	tv_put_dec((uint32_t)(cs.op_cycles[TV_CARD_OP_INPUT] / (TV_CORE_HZ / 1000u)));
+	tv_put_char('/');
+	tv_put_dec(cs.op_bytes[TV_CARD_OP_INPUT]);
 	tv_put_str("\r\n");
 	int on_line = 0;
 	for (uint32_t i = 0; i < TABLE_SIZE; i++) {

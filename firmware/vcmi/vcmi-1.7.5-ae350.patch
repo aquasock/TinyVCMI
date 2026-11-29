@@ -91,6 +91,22 @@ index 586efce..9089fd7 100644
  }
  
  bool AdventureMapShortcuts::optionCanToggleLevel()
+diff --git a/client/gui/CursorHandler.cpp b/client/gui/CursorHandler.cpp
+index 9c793f9..d0448e0 100644
+--- a/client/gui/CursorHandler.cpp
++++ b/client/gui/CursorHandler.cpp
+@@ -30,6 +30,11 @@ std::unique_ptr<ICursor> CursorHandler::createCursor()
+ 		return std::make_unique<CursorSoftware>();
+ #endif
+ 
++#if defined(VCMI_TINYVCMI)
++	// The AE350's SDL driver has no cursor of its own to show: VCMI draws it.
++	return std::make_unique<CursorSoftware>();
++#endif
++
+ 	if (settings["video"]["cursor"].String() == "hardware")
+ 		return std::make_unique<CursorHardware>();
+ 
 diff --git a/client/mapView/MapRendererContext.cpp b/client/mapView/MapRendererContext.cpp
 index 921d171..a297073 100644
 --- a/client/mapView/MapRendererContext.cpp

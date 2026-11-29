@@ -214,7 +214,8 @@ static int request(const char *op, const uint32_t *nums, int n,
 		   uint32_t *count)
 {
 	const int has_body = strcmp(op, "STAT") != 0;
-	const int kind = op[0] == 'S' ? TV_CARD_OP_STAT : op[0] == 'R' ? TV_CARD_OP_READ : TV_CARD_OP_LIST;
+	const int kind = op[0] == 'S' ? TV_CARD_OP_STAT : op[0] == 'R' ? TV_CARD_OP_READ :
+			 op[0] == 'I' ? TV_CARD_OP_INPUT : TV_CARD_OP_LIST;
 
 	uint64_t t0 = tv_cycles64();
 
@@ -312,6 +313,28 @@ int tv_card_list(const char *path, uint32_t index, void *buf, uint32_t room,
 	memcpy(buf, reply_buf + REPLY_HEADER, count);
 	*total = size;
 	return (int)count;
+}
+
+/* The reply is 16 bytes: dx, dy and wheel as little-endian 16-bit, the
+   buttons, the modifiers, the six usage codes, two spare.  No path: the
+   request ends in a space, which TinyTang's parse ignores. */
+int tv_card_input(struct tv_card_input *in)
+{
+	uint32_t size = 0, count = 0;
+	int rc = request("INPUT", NULL, 0, "", REPLY_HEADER + 16u, &size, &count);
+	const uint8_t *p = reply_buf + REPLY_HEADER;
+
+	if (rc != 0)
+		return rc;
+	if (count < 16u)
+		return -EIO;
+	in->dx = (int16_t)(p[0] | p[1] << 8);
+	in->dy = (int16_t)(p[2] | p[3] << 8);
+	in->wheel = (int16_t)(p[4] | p[5] << 8);
+	in->buttons = p[6];
+	in->mods = p[7];
+	memcpy(in->keys, p + 8, 6);
+	return 0;
 }
 
 /* ------------------------------------------------------------- the cache */

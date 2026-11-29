@@ -1908,3 +1908,42 @@ Drawing is the cost now. Start with the map view's rendering, the `memcpy` of it
 - User Test: NOT RUN
 
 ---
+
+## 54 COMMIT Unreleased 2026-11-28T17:52:18-07:00
+
+#### Coming From:
+
+Unreleased 089b964
+
+#### Purpose:
+
+Give VCMI the user's keyboard and mouse so that the user can drive it, the first part of the approved cycle that also holds entry 53's drawing work, stopped by the user for an agent handoff.
+
+#### Outcome:
+
+The keyboard and mouse now reach a program on the A25, but VCMI built with them hung before its menu, and the cycle stopped there. TinyTang's input frames (INPUT-002) cannot reach a program under ae350run, because the desk sends them only while it holds the link and ae350run holds it then, so TinyTang c448406, pushed to aquasock/TinyTang, keeps the desk task's input as a record, movement and wheel summed since the last take and the buttons and boot keyboard report as they are, and its card file service answers a new `INPUT` request with it in 16 bytes without echoing the line (PROT-005 revised). `tb_tang_fpga_uart` checks the reply, the clamp and the unechoed line, two planted faults each failed it, and TinyTang's `run_all.sh` passed 57 of 57. The image, SHA-256 23097ca9aedcde5fbc519042c7520682149f2684d977832608763b9c7da71f68, was installed with `tinytang_flash.py`, and after a power cycle into 2-wire mode `platform` reported `c448406-dirty.131fec9`, the dirt being the uncommitted `third_party/tinydesk` edits. On the A25, `tv_card_input` in `firmware/rt/card.c` sends the request and the profiler's header line ends with an `input=` count. `firmware/apps/input_probe`, run on the board, answered all 100 timed requests at 2.00 ms each on average, against 10.6 ms for a `STAT`, and with the K06 BLE keyboard connected as `blecombo` it reported the pointer's movement and the keys pressed as the user used them; no button or wheel change was seen. The SDL driver's `PumpEvents` now asks at most every 20 ms, moves a pointer it keeps clamped to the screen, sends buttons, wheel, modifiers and keys as SDL events from the differences between reports, repeats the newest held key after 400 ms every 60 ms, and types US-layout text when text input is on. VCMI's patch makes the TinyVCMI platform use VCMI's software cursor, since the driver has none. `tools/build_sdl2.sh` gives the driver the runtime's headers. SDL, VCMI and the program built, `vcmi.elf` with `VCMI_ARGS=--nointro` and no profiler, with no load-to-FP-CSR hazard. On the board it reached SDL's `VideoInit` and `Created renderer software`, where entry 51's run went on to its menu, and then printed nothing for 300 s until ae350run left it; no `INPUT` request arrived in that time either, since each would have reset the silence count, so it is stuck outside the event pump, and ae350run's run report counted one overflow of UART1's receive FIFO. The cause was not found; a profiled build was about to be run when the user stopped the cycle. Of the drawing work, only a measurement was made: `firmware/apps/copy_probe` showed a whole 1280x720 32-bit frame costs 124.1 ms to copy from the heap to a page, 140.3 ms page to page and 27.7 ms to fill, so double buffering by whole-frame copies is ruled out. The board is left in 2-wire mode under TinyTang c448406 with the A25 still in the hung VCMI and the K06 connected. The user did not test VCMI. `.ai/core.md` was not changed. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled log entry was altered, validated the revised PROT-005 against the reference schema with every YAML block parsing and 121 unique record IDs, and checked this entry's six sections, ordering, prose, Status values, numbering and the active log's 54 of 100 entries.
+
+#### Next Steps:
+
+Find where VCMI hangs after `Created renderer software`: run the same program built with `PROFILE_HZ=1000 PROFILE_MS=20000` after a power cycle, core load, training and handover, and read the stuck PCs with `tools/profile_report.py`. The suspects are the new pieces on that path: the software cursor's first texture and draw, the first `PumpEvents` call's focus and motion events, and VCMI's `while (SDL_PollEvent)` drain, which runs the pump at every call. Once VCMI reaches its menu, have the user drive it, check clicks and the wheel, which the probe did not see, and tune the pointer's speed. Then resume the drawing work: MiSTer-VCMI's patches 0004 and 0005 for the map view, flicker removed by redrawing less or by flipping two pages rather than by copying frames, and 8-bit images converted once. The battle window that reopens at every creature's turn, the link at 5 Mbaud, fewer card requests, the red speckle, entry 51's menu flicker, the fence decision (AE350-012), read path stages 3 and 4, entry 36's closure and video-liveness findings, entry 31's lost DDR3 read and entry 29's waiting items stand.
+
+#### Files Modified:
+
+- firmware/apps/copy_probe/Makefile
+- firmware/apps/copy_probe/main.c
+- firmware/apps/input_probe/Makefile
+- firmware/apps/input_probe/main.c
+- firmware/rt/card.c
+- firmware/rt/include/tv_card.h
+- firmware/rt/profile.c
+- firmware/sdl/SDL_tinyvcmivideo.c
+- firmware/vcmi/vcmi-1.7.5-ae350.patch
+- tools/build_sdl2.sh
+
+#### Status:
+
+- Build: PASS
+- Deployment: FAIL
+- User Test: NOT RUN
+
+---
