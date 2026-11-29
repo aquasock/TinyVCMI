@@ -168,6 +168,14 @@ int TINYVCMI_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
        presented about 4,200 frames a second and, the threads being
        cooperative, never let the server thread build the game (core-log
        entry 52).  The wait yields, so the other threads run meanwhile. */
+    /* Every present yields once, whether or not a vertical blank has
+       already passed: a frame that takes longer than one (VCMI's battle
+       screen draws in about 60 ms) finds its blank gone and would never
+       wait, and the threads, being cooperative, would never run the game's
+       server or AI (entry 53). */
+    if (sched_yield) {
+        sched_yield();
+    }
     if (shown) {
         uint64_t give_up = tv_cycles64() + (uint64_t)VSYNC_LIMIT_US * (TV_CORE_HZ / 1000000u);
         while (TV_VID_FRAMES == last_vblank) {

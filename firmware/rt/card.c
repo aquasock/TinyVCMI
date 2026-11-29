@@ -316,56 +316,223 @@ int tv_card_list(const char *path, uint32_t index, void *buf, uint32_t room,
 
 /* ------------------------------------------------------------- the cache */
 
+/*
+ * Every path the program names on the card gets an entry: a stable id for
+ * its blocks in the cache, however often it is opened again, its STAT
+ * answer, kept since nothing on the card changes, and the counts the
+ * profiler reports (tv_card_report_files).  Entries are never freed.
+ *
+ * Blocks of BLOCK bytes are kept up to MAX_SLOTS (384 MiB of the DDR3),
+ * allocated as they are first needed and found through a hash of (id,
+ * block); when the cache is full, or the heap has no block to give, the
+ * least recently used one is taken.  Entry 52 measured the old cache, 64
+ * blocks keyed by each open rather than each file, at 4,527 READs (253 MB)
+ * and 5,294 STATs (98 s) for VCMI's start and a map's first turns.
+ *
+ * Nothing here yields, and the profiler's interrupt only reads entries a
+ * finished insert has linked in, so no lock is needed.
+ */
 #define BLOCK      TV_CARD_READ_MAX
-#define SLOTS      64u		/* 4 MiB of the DDR3 */
+#ifndef TV_CARD_MAX_SLOTS
+#define TV_CARD_MAX_SLOTS 6144u	/* 384 MiB; card_test builds with 2 to evict */
+#endif
+#define MAX_SLOTS  TV_CARD_MAX_SLOTS
+#define SLOT_HASH  8192u
+#define PATH_HASH  4096u
 #define PATH_MAX_  TV_PATH_MAX
+#define STAT_NONE  1		/* no STAT answer kept yet */
+
+struct entry {
+	struct entry *chain;	/* in its path_heads bucket */
+	struct entry *next;	/* every entry, oldest first */
+	uint32_t hash, id;
+	int status;		/* a kept STAT answer: 0 or -errno, else STAT_NONE */
+	uint32_t size;
+	int kind;
+	uint32_t opens, hits, misses, fetched;
+	uint32_t shown_opens, shown_hits, shown_misses;
+	char path[];
+};
 
 struct file {
-	char path[PATH_MAX_];
-	uint32_t size, pos, id;
+	struct entry *e;
+	uint32_t pos;
 	int used;
 };
 
 struct slot {
 	uint32_t id, block, length, age;
+	int32_t chain;		/* next slot in its slot_heads bucket, or -1 */
 	uint8_t *data;
 };
 
 static struct file files[32];
-static struct slot slots[SLOTS];
+static struct entry *path_heads[PATH_HASH];
+static struct entry *volatile entries_first;
+static struct entry *entries_last;
 static uint32_t next_id = 1, clock_;
+static struct slot *slots;
+static int32_t *slot_heads;
+static uint32_t slots_used;
+
+static uint32_t hash_path(const char *path)
+{
+	uint32_t h = 2166136261u;
+	while (*path)
+		h = (h ^ (uint8_t)*path++) * 16777619u;
+	return h;
+}
+
+/* The entry for a path the service names, made on first use; NULL only if
+ * the heap is exhausted. */
+static struct entry *entry_of(const char *path)
+{
+	uint32_t h = hash_path(path);
+	struct entry **head = &path_heads[h & (PATH_HASH - 1)];
+	for (struct entry *e = *head; e; e = e->chain)
+		if (e->hash == h && strcmp(e->path, path) == 0)
+			return e;
+	size_t n = strlen(path);
+	struct entry *e = calloc(1, sizeof *e + n + 1);
+	if (!e)
+		return NULL;
+	memcpy(e->path, path, n + 1);
+	e->hash = h;
+	e->id = next_id++;
+	e->status = STAT_NONE;
+	e->chain = *head;
+	*head = e;
+	/* linked last, once whole, for the profiler's interrupt to walk */
+	if (entries_last)
+		entries_last->next = e;
+	else
+		entries_first = e;
+	entries_last = e;
+	return e;
+}
+
+/* tv_card_stat for a path, asked of the card once: its answer, a missing
+ * file included, is kept; a failed exchange (-EIO) is not. */
+static int stat_cached(const char *path, uint32_t *size, int *kind)
+{
+	struct entry *e = entry_of(path);
+	if (!e)
+		return tv_card_stat(path, size, kind);
+	if (e->status == STAT_NONE) {
+		uint32_t s = 0;
+		int k = 0;
+		int rc = tv_card_stat(path, &s, &k);
+		if (rc == -EIO)
+			return rc;
+		e->status = rc;
+		e->size = s;
+		e->kind = k;
+	} else {
+		stats.stat_hits++;
+	}
+	if (e->status == 0) {
+		*size = e->size;
+		*kind = e->kind;
+	}
+	return e->status;
+}
+
+static uint32_t slot_bucket(uint32_t id, uint32_t block)
+{
+	return ((id * 2654435761u) ^ (block * 40503u)) & (SLOT_HASH - 1);
+}
+
+static void slot_unlink(int32_t i)
+{
+	int32_t *link = &slot_heads[slot_bucket(slots[i].id, slots[i].block)];
+	while (*link != i)
+		link = &slots[*link].chain;
+	*link = slots[i].chain;
+}
 
 /* The cached block of a file, read from the card on a miss; NULL on error. */
-static struct slot *block_of(const struct file *f, uint32_t block)
+static struct slot *block_of(struct entry *e, uint32_t block)
 {
-	struct slot *victim = &slots[0];
-
-	for (uint32_t i = 0; i < SLOTS; i++) {
-		struct slot *s = &slots[i];
-		if (s->data && s->id == f->id && s->block == block) {
-			s->age = ++clock_;
-			stats.cache_hits++;
-			return s;
-		}
-		if (!s->data || s->age < victim->age)
-			victim = s;
-	}
-	stats.cache_misses++;
-	if (!victim->data) {
-		victim->data = malloc(BLOCK);
-		if (!victim->data)
+	if (!slots) {
+		slots = calloc(MAX_SLOTS, sizeof *slots);
+		slot_heads = malloc(SLOT_HASH * sizeof *slot_heads);
+		if (!slots || !slot_heads)
 			return NULL;
+		for (uint32_t i = 0; i < SLOT_HASH; i++)
+			slot_heads[i] = -1;
 	}
-	int got = tv_card_read(f->path, block * BLOCK, victim->data, BLOCK);
+	uint32_t bucket = slot_bucket(e->id, block);
+	for (int32_t i = slot_heads[bucket]; i >= 0; i = slots[i].chain)
+		if (slots[i].id == e->id && slots[i].block == block) {
+			slots[i].age = ++clock_;
+			stats.cache_hits++;
+			e->hits++;
+			return &slots[i];
+		}
+	stats.cache_misses++;
+	e->misses++;
+
+	int32_t v = -1;
+	if (slots_used < MAX_SLOTS) {
+		uint8_t *data = malloc(BLOCK);
+		if (data) {
+			v = (int32_t)slots_used++;
+			slots[v].data = data;
+		}
+	}
+	if (v < 0) {
+		/* full, or no memory for another: the least recently used */
+		if (!slots_used)
+			return NULL;
+		v = 0;
+		for (uint32_t i = 1; i < slots_used; i++)
+			if (slots[i].age < slots[v].age)
+				v = (int32_t)i;
+		if (slots[v].id)
+			slot_unlink(v);
+		slots[v].id = 0;
+	}
+	struct slot *s = &slots[v];
+	int got = tv_card_read(e->path, block * BLOCK, s->data, BLOCK);
 	if (got < 0) {
-		victim->id = 0;
+		s->id = 0;
+		s->age = 0;
+		s->chain = -1;
 		return NULL;
 	}
-	victim->id = f->id;
-	victim->block = block;
-	victim->length = (uint32_t)got;
-	victim->age = ++clock_;
-	return victim;
+	e->fetched += (uint32_t)got;
+	s->id = e->id;
+	s->block = block;
+	s->length = (uint32_t)got;
+	s->age = ++clock_;
+	s->chain = slot_heads[bucket];
+	slot_heads[bucket] = v;
+	return s;
+}
+
+void tv_card_report_files(void (*end_line)(void))
+{
+	for (struct entry *e = entries_first; e; e = e->next) {
+		if (e->opens == e->shown_opens && e->hits == e->shown_hits &&
+		    e->misses == e->shown_misses)
+			continue;
+		/* TVF <opens> <block hits> <block misses> <bytes fetched> <path>,
+		   counts since the start, in decimal */
+		tv_put_str("TVF ");
+		tv_put_dec(e->opens);
+		tv_put_char(' ');
+		tv_put_dec(e->hits);
+		tv_put_char(' ');
+		tv_put_dec(e->misses);
+		tv_put_char(' ');
+		tv_put_dec(e->fetched);
+		tv_put_char(' ');
+		tv_put_str(e->path);
+		end_line();
+		e->shown_opens = e->opens;
+		e->shown_hits = e->hits;
+		e->shown_misses = e->misses;
+	}
 }
 
 /* The service's path for a name under /card, "/card" itself being its root
@@ -412,21 +579,25 @@ int tv_rt_file_open(const char *name, int flags)
 		errno = ENAMETOOLONG;
 		return -1;
 	}
-	rc = tv_card_stat(path, &size, &kind);
+	rc = stat_cached(path, &size, &kind);
 	if (rc)
 		return fail(rc);
 	if (kind != TV_CARD_KIND_FILE) {
 		errno = EISDIR;
 		return -1;
 	}
+	struct entry *e = entry_of(path);
+	if (!e) {
+		errno = ENOMEM;
+		return -1;
+	}
 	for (int i = 0; i < (int)(sizeof files / sizeof files[0]); i++)
 		if (!files[i].used) {
 			struct file *f = &files[i];
-			strcpy(f->path, path);
-			f->size = size;
+			f->e = e;
 			f->pos = 0;
-			f->id = next_id++;
 			f->used = 1;
+			e->opens++;
 			return 3 + i;
 		}
 	errno = EMFILE;
@@ -440,9 +611,9 @@ int tv_rt_file_read(int fd, char *buf, int len)
 
 	if (!f)
 		return -1;
-	while (len > 0 && f->pos < f->size) {
+	while (len > 0 && f->pos < f->e->size) {
 		uint32_t block = f->pos / BLOCK, at = f->pos % BLOCK;
-		struct slot *s = block_of(f, block);
+		struct slot *s = block_of(f->e, block);
 		if (!s)
 			return done ? done : fail(-EIO);
 		if (at >= s->length)
@@ -450,6 +621,8 @@ int tv_rt_file_read(int fd, char *buf, int len)
 		uint32_t n = s->length - at;
 		if (n > (uint32_t)len)
 			n = (uint32_t)len;
+		if (n > f->e->size - f->pos)
+			n = f->e->size - f->pos;
 		memcpy(buf + done, s->data + at, n);
 		done += (int)n;
 		len -= (int)n;
@@ -467,7 +640,7 @@ int tv_rt_file_lseek(int fd, int offset, int whence)
 		return -1;
 	at = whence == SEEK_SET ? offset :
 	     whence == SEEK_CUR ? (int64_t)f->pos + offset :
-	     whence == SEEK_END ? (int64_t)f->size + offset : -1;
+	     whence == SEEK_END ? (int64_t)f->e->size + offset : -1;
 	if (at < 0 || at > 0x7fffffff) {
 		errno = EINVAL;
 		return -1;
@@ -482,7 +655,7 @@ int tv_rt_file_close(int fd)
 
 	if (!f)
 		return -1;
-	/* Its blocks stay cached under an id no file will take again. */
+	/* its blocks stay cached under its entry's id */
 	f->used = 0;
 	return 0;
 }
@@ -502,7 +675,7 @@ int tv_rt_file_fstat(int fd, struct stat *st)
 
 	if (!f)
 		return -1;
-	fill_stat(st, f->size, TV_CARD_KIND_FILE);
+	fill_stat(st, f->e->size, TV_CARD_KIND_FILE);
 	return 0;
 }
 
@@ -520,7 +693,7 @@ int tv_rt_file_stat(const char *name, struct stat *st)
 		fill_stat(st, 0, TV_CARD_KIND_DIR);
 		return 0;
 	}
-	rc = tv_card_stat(path, &size, &kind);
+	rc = stat_cached(path, &size, &kind);
 	if (rc)
 		return fail(rc);
 	fill_stat(st, size, kind);
@@ -553,7 +726,7 @@ DIR *tv_rt_opendir(const char *name)
 	while (n > 0 && clean[n - 1] == '/')
 		clean[--n] = '\0';
 	if (n > 0) {
-		rc = tv_card_stat(clean, &size, &kind);
+		rc = stat_cached(clean, &size, &kind);
 		if (rc) {
 			fail(rc);
 			return NULL;
@@ -605,4 +778,5 @@ int tv_rt_closedir(DIR *dir)
 void tv_card_get_stats(struct tv_card_stats *out)
 {
 	*out = stats;
+	out->cache_blocks = slots_used;
 }

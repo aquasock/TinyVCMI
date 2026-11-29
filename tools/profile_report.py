@@ -33,6 +33,8 @@ CARD = re.compile(r"stat=(\d+)/(\d+)/(\d+) read=(\d+)/(\d+)/(\d+) list=(\d+)/(\d
 END = re.compile(r"TinyVCMI PROF END w=(\d+)")
 SAMPLE = re.compile(r"(?<![0-9a-f:])([0-9a-f]{8}):([0-9a-f]{8}):([0-9a-f]{1,8})(?![0-9a-f:])")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
+TVF = re.compile(r"TVF (\d+) (\d+) (\d+) (\d+) (\S*)$")
+CACHE = re.compile(r"cache=(\d+)/(\d+)/(\d+) stat_hits=(\d+)")
 
 SOFT_FLOAT = re.compile(
     r"^__(add|sub|mul|div|neg|fix|fixuns|float|floatun|extend|trunc|eq|ne|lt|le|gt|ge|un|cmp|pow|powi)"
@@ -167,6 +169,23 @@ def read_windows(log):
     return windows
 
 
+def read_files(log):
+    """{path: (opens, block hits, block misses, bytes fetched)}, the last
+    counts the card layer reported for each (they are totals since start),
+    and the last cache summary (blocks, hits, misses, STATs kept)."""
+    files, cache = {}, None
+    with open(log, errors="replace") as f:
+        for raw in f:
+            line = ANSI.sub("", raw).rstrip("\r\n")
+            m = TVF.search(line)
+            if m:
+                files[m.group(5)] = tuple(int(m.group(i)) for i in range(1, 5))
+            c = CACHE.search(line)
+            if c:
+                cache = tuple(int(x) for x in c.groups())
+    return files, cache
+
+
 def categorise(func, lib):
     for name, test in CATEGORIES:
         if test(func, lib):
@@ -230,6 +249,18 @@ def main():
             per = f"{ms / cnt:.1f} ms" if cnt else "-"
             print(f"| {name} | {cnt} | {ms / 1000:.1f} s | {per} | {nbytes} |")
         print(f"\n{last[9]} retries.\n")
+    files, cache = read_files(args.log)
+    if files:
+        fetched = sum(v[3] for v in files.values())
+        print(f"## Files read from the card ({len(files)} paths, {fetched} bytes fetched)\n")
+        if cache:
+            print(f"The cache held {cache[0]} blocks of 64 KiB; {cache[1]} block hits, "
+                  f"{cache[2]} misses; {cache[3]} STATs answered from kept answers.\n")
+        print("| Bytes fetched | Misses | Hits | Opens | Path |\n|---:|---:|---:|---:|---|")
+        for path, (opens, hits, misses, got) in sorted(files.items(), key=lambda kv: -kv[1][3])[:20]:
+            print(f"| {got} | {misses} | {hits} | {opens} | `{path or '/'}` |")
+        many = sorted(files.items(), key=lambda kv: -kv[1][0])[:5]
+        print("\nMost opened: " + ", ".join(f"`{p}` {v[0]}" for p, v in many) + "\n")
     print("## By category\n")
     print("| Share | Samples | Category |\n|---:|---:|---|")
     for cat, c in by_cat.most_common(25):

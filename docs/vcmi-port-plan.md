@@ -205,6 +205,22 @@ buffering). The adventure map's own frame rate during movement is not yet
 measured: in the spectated game the first battle's result window waited
 for a click, which needs `--spectate-skip-battle-result` or input.
 
+Entry 53 took the card's cost away. The card layer kept 64 blocks keyed by
+each open, so `H3sprite.lod`, opened thousands of times, was read again at
+every open, and every open asked the card for a `STAT`. Keyed by path, with
+its `STAT` answers kept and up to 384 MiB of blocks, the same start and first
+turns fetch 28 MB instead of 253 MB, VCMI is ready in 153 s instead of
+734 s, and Nullkiller2's first analysis takes 258 ms instead of 4,492. In the
+AI's turns the card is now 6% of the time; each turn takes about a minute,
+spent mostly drawing the heroes' moves at about 2 fps (`memcpy` from SDL's
+blits 23%, 8-bit blits, sprites decoded again from the archive). So drawing
+is now the first cost, and MiSTer-VCMI's map-view patches 0004 and 0005,
+which address the same path, are the obvious start. Spectating also met
+three VCMI bugs with no player behind the spectator: two crashes are
+guarded in the patch, and the battle window, which closes and reopens at
+every creature's turn and once freed its stack queue while drawing it, is
+not yet fixed; runs skip battles with `--spectate-skip-battle`.
+
 Three faults this found are fixed and recorded: the A25's load-to-FP-CSR
 hazard (AE350-013), which corrupted the rounding mode at every thread
 switch; the driver's present, which did not wait for vertical blank, so

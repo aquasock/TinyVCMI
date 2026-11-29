@@ -123,6 +123,15 @@ static void dump(void)
 	tv_put_dec(&tv_video_frames ? (uint32_t)tv_video_frames : 0);
 	tv_put_str(" vsync_timeouts=");
 	tv_put_dec(&tv_video_vsync_timeouts ? (uint32_t)tv_video_vsync_timeouts : 0);
+	/* the card cache: blocks held, block hits and misses, STATs kept */
+	tv_put_str(" cache=");
+	tv_put_dec(cs.cache_blocks);
+	tv_put_char('/');
+	tv_put_dec(cs.cache_hits);
+	tv_put_char('/');
+	tv_put_dec(cs.cache_misses);
+	tv_put_str(" stat_hits=");
+	tv_put_dec(cs.stat_hits);
 	tv_put_str("\r\n");
 	int on_line = 0;
 	for (uint32_t i = 0; i < TABLE_SIZE; i++) {
@@ -143,6 +152,8 @@ static void dump(void)
 	}
 	if (on_line)
 		end_line();
+	/* files whose card counts changed in this window */
+	tv_card_report_files(end_line);
 	tv_put_str("TinyVCMI PROF END w=");
 	tv_put_dec(window);
 	tv_put_str("\r\n");

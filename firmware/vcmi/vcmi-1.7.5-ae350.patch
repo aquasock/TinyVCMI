@@ -75,6 +75,46 @@ index d0edf9a..6008ba9 100644
  // Enable support for running vcmiserver as separate process. Unavailable on mobile systems
  #define ENABLE_SERVER_PROCESS
  #endif
+diff --git a/client/adventureMap/AdventureMapShortcuts.cpp b/client/adventureMap/AdventureMapShortcuts.cpp
+index 586efce..9089fd7 100644
+--- a/client/adventureMap/AdventureMapShortcuts.cpp
++++ b/client/adventureMap/AdventureMapShortcuts.cpp
+@@ -623,7 +623,10 @@ void AdventureMapShortcuts::moveHeroDirectional(const Point & direction)
+ 
+ bool AdventureMapShortcuts::optionCanViewQuests()
+ {
+-	return optionInMapView() && !GAME->interface()->cb->getPlayerState(GAME->interface()->playerID)->quests.empty();
++	// TinyVCMI: the spectator has no player state; dereferencing it crashed
++	// the spectated game on the AE350 (TinyVCMI core-log entry 53).
++	const auto * state = GAME->interface()->cb->getPlayerState(GAME->interface()->playerID);
++	return optionInMapView() && state && !state->quests.empty();
+ }
+ 
+ bool AdventureMapShortcuts::optionCanToggleLevel()
+diff --git a/client/mapView/MapRendererContext.cpp b/client/mapView/MapRendererContext.cpp
+index 921d171..a297073 100644
+--- a/client/mapView/MapRendererContext.cpp
++++ b/client/mapView/MapRendererContext.cpp
+@@ -95,8 +95,17 @@ int MapRendererBaseContext::attackedMonsterDirection(const CGObjectInstance * wa
+ 		return -1;
+ 		
+ 	for(const auto & battle : GAME->interface()->cb->getActiveBattles())
+-		if(wanderingMonster->pos == battle.second->getBattle()->getLocation())
+-			return battle.second->getBattle()->getSideHero(BattleSide::ATTACKER)->moveDir;
++	{
++		// TinyVCMI: a battle being set up can have no attacking hero yet;
++		// reading its moveDir crashed the spectated game on the AE350
++		// (TinyVCMI core-log entry 53), so the monster keeps its own facing.
++		const auto * info = battle.second->getBattle();
++		if(!info || wanderingMonster->pos != info->getLocation())
++			continue;
++		const auto * attacker = info->getSideHero(BattleSide::ATTACKER);
++		if(attacker)
++			return attacker->moveDir;
++	}
+ 
+ 	return -1;
+ }
 diff --git a/client/renderSDL/ScalableImage.cpp b/client/renderSDL/ScalableImage.cpp
 index 8eb3b03..3724013 100644
 --- a/client/renderSDL/ScalableImage.cpp

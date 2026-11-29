@@ -1872,3 +1872,39 @@ Present the measurements to the user and agree the next cycle. Card I/O is the f
 - User Test: NOT RUN
 
 ---
+
+## 53 COMMIT Unreleased 2026-11-28T17:11:19-07:00
+
+#### Coming From:
+
+Unreleased 289eeb1
+
+#### Purpose:
+
+Cut VCMI's card I/O, the first-order cost entry 52 measured, by the user's choice of the SD-card work first.
+
+#### Outcome:
+
+VCMI now starts in 2.5 minutes instead of 12, and its AI turns no longer wait on the card. `firmware/rt/card.c` keyed its 4 MiB cache by each open and sent a `STAT` at every open, and VCMI opens `H3sprite.lod` thousands of times, so its blocks were fetched again at every open. The card layer now keeps one entry per path, with its `STAT` answer kept (a missing file included, a failed exchange not) and a stable id under which its 64 KiB blocks stay cached across opens, up to 384 MiB through a hash index, the least recently used taken when full. It counts opens, block hits and misses and bytes per path, which the profiler prints after each window as `TVF` lines, and `tools/profile_report.py` lists the files fetched and the cache's totals. `card_test` passed with it and with a two-block cache that evicts on almost every read. On `Arrogance` the same start and first turns fetched 28 MB instead of 253 MB. `H3sprite.lod` took 13.6 MB in 208 block misses against 9,104 hits, and every translation of VCMI's mod, about 2 MB, is read though only English is used. VCMI initialised in 152.6 to 155.5 s against 734 s and Nullkiller2's first analysis took 258 ms against 4,492 ms. A `READ` still costs about 280 ms whatever its length. The first battle stalled again: a battle frame takes about 60 ms, so present found its vertical blank already passed and never yielded, starving the server and AI threads. Present now yields once every frame. Three spectator faults followed in VCMI itself, the spectator having no player. The map renderer read a battle's null attacking hero, and the quest-log shortcut dereferenced the spectator's null player state; both are guarded in the patch. The battle window, which the user saw close and reopen at every creature's turn, once drew a stack queue whose battle had been freed; it is not fixed, and runs skip battles with `--spectate-skip-battle`. With that, four Nullkiller2 players played day 1 and went on into day 2 without a fault, about a minute a turn and two and a half minutes for red's second. In those turns the card took 5.8% of samples and the AI 2.6%. The rest was the client drawing the heroes' moves at about 2 fps: `memcpy` from `SDL_BlitCopy` took 22.8%, 8-bit blits about 12%, and VCMI's bonus system and sprite decoding through zlib much of what remained. Drawing is now the first cost. The user watched a battle, judged its frame rate good, and saw it flicker. With the board at a black frame, red speckle showed that the frame buffer did not hold. It is red only, the byte DDR3 lane 2 carries, and lane 2 had the narrowest read window, 43 taps, in that session's training. It comes and goes with power cycles, so it is a lead on the open static-columns fault and was not pursued. TOOL-080 was added to `.ai/core-reference.md` and PROT-005 revised in place, and `docs/vcmi-port-plan.md` records the result. The board is left in 2-wire mode, still running the spectated game on day 2. The user did not test this cycle. `.ai/core.md` was not changed. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled log entry was altered, validated the new and revised records against the reference schema with every YAML block parsing and 121 unique record IDs, and checked this entry's six sections, ordering, prose, Status values, numbering and the active log's 53 of 100 entries.
+
+#### Next Steps:
+
+Drawing is the cost now. Start with the map view's rendering, the `memcpy` of its cache to the screen and its per-tile blits, where MiSTer-VCMI's patches 0004 and 0005 are proven on the same release. Add the double buffering the user chose for the flicker, and 8-bit images converted to 32 bits once rather than at every blit. Then measure the AI's turns and the adventure map again. Fix the battle window that reopens at every creature's turn, which also freed a stack queue while it was drawn. The link at 5 Mbaud and fewer requests remain for loading. The red speckle (lane 2 or the HDMI red channel), entry 51's menu flicker, the fence decision (AE350-012), read path stages 3 and 4, entry 36's closure and video-liveness findings, entry 31's lost DDR3 read and entry 29's waiting items stand.
+
+#### Files Modified:
+
+- docs/vcmi-port-plan.md
+- firmware/rt/card.c
+- firmware/rt/include/tv_card.h
+- firmware/rt/profile.c
+- firmware/sdl/SDL_tinyvcmivideo.c
+- firmware/vcmi/vcmi-1.7.5-ae350.patch
+- tools/profile_report.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

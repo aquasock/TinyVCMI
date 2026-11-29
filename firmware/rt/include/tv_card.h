@@ -46,7 +46,13 @@ struct tv_card_stats {
 	   reply bytes and cycles from first try to reply */
 	uint32_t op_count[3], op_bytes[3];
 	uint64_t op_cycles[3];
+	uint32_t stat_hits;	/* STATs answered from the kept answers */
+	uint32_t cache_blocks;	/* blocks the cache holds */
 };
+/* Write "TVF <opens> <hits> <misses> <bytes fetched> <path>" for each file
+   whose counts changed since the last call, ending each line with end_line
+   (the profiler's, which paces its output). */
+void tv_card_report_files(void (*end_line)(void));
 #define TV_CARD_OP_STAT 0
 #define TV_CARD_OP_READ 1
 #define TV_CARD_OP_LIST 2
