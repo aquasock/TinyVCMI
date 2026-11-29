@@ -182,6 +182,15 @@ and design lessons taken from sibling projects are recorded in
   patch, as the GPL requires; the patch and the files it names are in this
   repository, and the release is public.
 
+## Heroes of Might and Magic III (screenshot only, not distributed)
+
+`docs/images/vcmi-adventure-map-v0.2.0.png` is a screenshot of this port
+running, taken by the user from the board's HDMI output on 2026-11-28. The
+art it shows is from Heroes of Might and Magic III, whose game data is
+copyright New World Computing and Ubisoft and comes from the user's own copy
+(GOG); it is shown to document the port and is not covered by this
+repository's licence. No game data is in this repository or its releases.
+
 ## Noto Sans Medium (test data, not distributed)
 
 `tools/build_sdl2_addons.sh` fetches `NotoSans-Medium.ttf` from VCMI at

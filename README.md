@@ -8,8 +8,16 @@ Every bitstream is built by Yosys, nextpnr-himbaechel and Apicula; vendor
 output may be used as a measurement oracle, but it is not part of the
 deliverable.
 
+![VCMI's adventure map on HDMI, drawn by the A25 from the DDR3 and driven by the keyboard and mouse](docs/images/vcmi-adventure-map-v0.2.0.png)
+
+*v0.2.0 on the board, 2026-11-28: VCMI 1.7.5 on the GW5AST-138's hard AE350,
+its adventure map on HDMI from a frame buffer in the open-flow DDR3, played
+with a Bluetooth mouse and keyboard through TinyTang.*
+
 ## Current state
 
+- **v0.2.0, VCMI playable on the AE350, is released**
+  ([below](#vcmi-on-the-ae350-v020)).
 - **v0.1.0, the open-flow DDR3 milestone, is released.** The board's 1 GiB of
   DDR3 runs at DDR3-800 through this project's own PHY wiring, controller and
   training ([below](#the-ddr3-milestone-v010)).
@@ -36,7 +44,7 @@ deliverable.
   56). It starts in about 100 s over the link at 5 Mbaud, brought up with
   `tools/tang_vcmi_up.sh`. Drawing while a hero moves is still slow, there
   is no sound yet, and what it writes is kept in memory (`/ram`) only.
-- Everything since v0.1.0 is unreleased. `.ai/core-log.md` carries the live
+- `.ai/core-log.md` carries the live
   state and the next steps; `docs/vcmi-port-plan.md` carries the plan for the
   engine itself.
 
@@ -125,6 +133,29 @@ earlier "video off" reading of 233.0 cycles was in fact taken with the raster
 running, and it now turns the video off itself.
 The alpha blend measured 138.9 cycles in an earlier build of the same source,
 a change from the program's placement rather than the memory.
+
+## VCMI on the AE350 (v0.2.0)
+
+The second milestone: VCMI 1.7.5, engine, in-process server and AIs, runs on
+the GW5AST-138's hard AE350 (one A25 core at 750 MHz with its FPU) with the
+open-flow DDR3 of v0.1.0 as its main memory, draws on HDMI at 1280x720 from a
+frame buffer in that DDR3 through SDL2, reads the Heroes III data from the SD
+card through TinyTang, and is played with a Bluetooth mouse and keyboard. The
+user drove its menus and played a scenario on the adventure map. What it
+took is in `.ai/core-log.md` entries 37 to 56 and `docs/vcmi-port-plan.md`.
+
+- **Start-up:** about 100 s from the program's load to the main menu, over the
+  BL616 link at 5 Mbaud, with the game data cached in the DDR3 by path.
+- **Running it:** the image (the release's `.fs`, or `tinyvcmi5.bin` on the
+  card) is loaded and brought up with `tools/tang_vcmi_up.sh` under TinyTang
+  `c448406` or later in 2-wire mode, then `make -C firmware/apps/vcmi` and
+  `tools/tang_ae350run.py build/firmware/apps/vcmi/vcmi.elf`. The Heroes III
+  data, VCMI's `config` and `Mods` go in `root/media/vcmi/data` on the card
+  (PROT-005); no game data is distributed.
+- **Limits:** drawing a moving hero, and battles, are slow, since every frame
+  is drawn by the A25 in software, and menus flicker; there is no sound; what
+  VCMI saves is kept in memory only; a battle window reopens at every
+  creature's turn.
 
 ## The DDR3 milestone (v0.1.0)
 

@@ -2013,3 +2013,35 @@ Drawing is the cost now that the game is playable: the adventure map while a her
 - User Test: PASS
 
 ---
+
+## 57 VERSION v0.2.0 2026-11-28T23:16:00-07:00
+
+#### Coming From:
+
+Unreleased 7dbe787
+
+#### Purpose:
+
+Release TinyVCMI 0.2.0, VCMI playable on the AE350, at the user's direction and on the terms v0.1.0 used because `.ai/core.md`'s Releasing section is still empty.
+
+#### Outcome:
+
+Version 0.2.0 marks the second milestone, the user's acceptance in entry 56: VCMI 1.7.5 with its in-process server and AIs runs on the GW5AST-138's hard AE350 from the open-flow DDR3 of v0.1.0, draws at 1280x720 on HDMI through SDL2 from a frame buffer in that DDR3, reads the Heroes III data from the SD card through TinyTang's card file service, starts in about 100 s over the link at 5 Mbaud and is played with the Bluetooth mouse and keyboard, the user having driven its menus and played a scenario on the adventure map. It is a MINOR increment under `.ai/core.md`'s Versioning rules, a hardware-proven milestone adding meaningful capability. The release is the annotated git tag `v0.2.0` on the commit carrying this entry, pushed to aquasock/TinyVCMI, and a GitHub release of the same name whose notes state what is proven, how it is run and its limits, and whose assets are the AE350 image that ran it, `build/ae350/u2/s2` (`pclk` 101.96, `bus_clk` 86.60, `core.rx.clk` 63.20 and `pix_clk` 93.63 MHz, entry 55), as `tinyvcmi-ae350-v0.2.0.fs` (SHA-256 `59128d4668a6a0203db2e786e397b6f812b43bfbadc28f91815793e4c10101c4`) and in TinyTang's packing as `tinyvcmi-ae350-v0.2.0.bin` (`0b9b4534bf58d779a707e714f8fbe31da8384631ba15dd6cd118ea17cc99249c`, the card's `tinyvcmi5.bin`), with their `SHA256SUMS`. The VCMI program is not shipped as a binary, since it links VCMI, Boost, SDL2 and other libraries whose source would have to accompany it; it is built from the tagged sources with the repository's scripts, and no Heroes III data is distributed. The README gains the user's screenshot of the adventure map on HDMI as `docs/images/vcmi-adventure-map-v0.2.0.png` (SHA-256 `ab1557c325ae1b24298ca491a6e9579b9e1911e2e771c8b7fe4e6d7f939369d4`), at the user's request, and a section on the milestone, and `THIRD_PARTY.md` records that the screenshot shows Heroes III art from the user's own copy, not covered by this repository's licence. Nothing was rebuilt or loaded; the board stays in 2-wire mode running the user's VCMI game. `.ai/core.md` was not changed. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled log entry was altered, and checked this entry's six sections, ordering, prose, Status values, numbering and the active log's 57 of 100 entries.
+
+#### Next Steps:
+
+Entry 56's next steps stand: drawing a moving hero first, profiled before any change, then the map view's patches, flicker and blits; running `tools/tang_vcmi_up.sh` on the board and, with the user's agreement, making the 5 Mbaud image the card's default `tinyvcmi.bin`. The user may still fill `.ai/core.md`'s Releasing section from what v0.1.0 and v0.2.0 did.
+
+#### Files Modified:
+
+- README.md
+- THIRD_PARTY.md
+- docs/images/vcmi-adventure-map-v0.2.0.png
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: PASS
+
+---
