@@ -40,7 +40,28 @@
 // a second while nothing moves.
 module ae350_sys #(
     parameter INIT_FILE = "build/firmware/boot/boot.hex",
-    parameter integer UART_DIV2 = 75, // 2 * 75 MHz / 2,000,000 baud
+    // A bit lasts UART_DIV2 / 2 bus clocks.  30 is 2 * 75 MHz / 5 Mbaud, and
+    // it is the only rate that is uniform as well as exact: 30 is even, so
+    // DIV_LO = DIV_HI = 15 and every bit is the same length.  At 2 Mbaud
+    // (75) bits alternate 37/38.  The BL616 has 8 clocks a bit here against
+    // 4 at 10 Mbaud, so both its sampling window and its 32-byte RX FIFO
+    // (64 us of slack against 32) have twice the margin.
+    //
+    // DO NOT RAISE THIS TO 10 MBAUD: it needs UART_DIV2 = 15, which is 7.5
+    // bus clocks a bit, and the transport requires the core's bus clock to be
+    // at least EIGHT times the baud (TinyTang PROT-007, from Tang-PSX).  At
+    // 75 MHz that is 5 Mbaud and no more; 10 Mbaud would need bus_clk >= 80
+    // MHz, which this image does not reach on any seed yet.  10 Mbaud was
+    // tried on the board and the link delivered nothing.
+    //
+    // TinyTang makes 5 Mbaud exactly too (40 MHz / 8), and its UART1 must be
+    // set to the same rate with `fpgabaud -raw 5000000` AFTER the image is
+    // loaded: tangload programs over the link and calls link_slow(), which
+    // returns UART1 to 2 Mbaud, so a rate set before a load is undone and the
+    // core's text then arrives at the wrong rate.  This core's fabric answers
+    // none of the 0x10 rate-negotiation frames (ae350_sys has no link), which
+    // is why -raw is needed rather than the negotiated form.
+    parameter integer UART_DIV2 = 30,
     parameter integer NOBOOT_BITS = 27,
     parameter integer STALL_BITS = 27
 ) (

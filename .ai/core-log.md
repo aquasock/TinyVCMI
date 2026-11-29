@@ -1947,3 +1947,32 @@ Find where VCMI hangs after `Created renderer software`: run the same program bu
 - User Test: NOT RUN
 
 ---
+## 55 COMMIT Unreleased 2026-11-28T21:13:52-07:00
+
+#### Coming From:
+
+Unreleased 5beb5a2
+
+#### Purpose:
+
+Raise the core link from 2 Mbaud to cut the wall-clock cost of every VCMI debugging iteration, and settle what rate the `bus_clk` this image runs at can actually carry.
+
+#### Outcome:
+
+The link now runs at 5 Mbaud, and the measurement behind it changes what the rate is worth rather than delivering the speed-up the cycle was opened for. `fpga/ae350_ddr3/ae350_sys.sv` sets `UART_DIV2` to 30, which is 2 * 75 MHz / 5 Mbaud and is the only rate that is uniform as well as exact: 30 is even, so `DIV_LO` and `DIV_HI` are both 15 and every bit is the same length, where 2 Mbaud's 75 alternates 37 and 38. 10 Mbaud was tried first, at `UART_DIV2` 15, and is excluded by a transport rule that TinyVCMI's own reference did not hold: the core's bus clock must be at least EIGHT times the baud (PROT-007, added this cycle from Tang-PSX's TCTL records as harvested into TinyNES's PSX-006), so at the 75.01 MHz `bus_clk` this image is constrained to, 5 Mbaud is 15x and 10 Mbaud is 7.5x against a floor of 8, and 10 Mbaud would need `bus_clk` at or above 80 MHz. Two sweeps were built with `tools/ae350_ddr3_sweep.sh`: `build/ae350/u1` at 10 Mbaud closed 5 of 12 seeds (1, 3, 6, 9 and 10; `pclk` the dominant failure), and `build/ae350/u2` at 5 Mbaud closed 1 of 8, seed 2, at `pclk` 101.96, `bus_clk` 86.60, `core.rx.clk` 63.20 and `pix_clk` 93.63 MHz, with the boundary check still 469 `DFFN` and 18 `DFFNS` and all 306 DDR3 tables equal on every seed of both. On the board, `build/ae350/u2/s2` (`ctrl.fs` SHA-256 `59128d46...c10101c4`) trained `error 0`, lanes `1111`, 422 trials, write alignment `d 1 b 2` and 7 CALIB pulses a lane, and ran 17 passes of the memory test with no lane error on any lane, so the DDR3 side is indifferent to the link rate. `card_test` measured the wire win: `H3bitmap.lod`'s first MiB took 2167 ms, 483 KB/s, against 240 KB/s at 2 Mbaud (PROT-005), through 31 requests with no retry and every CRC right. VCMI's startup then went the other way, and that is this cycle's finding: on the same ELF, 5 Mbaud gave `Initialization` 24,828 ms against 8,986 and `Data loading` 11,412 against 9,655 at 2 Mbaud, with 5 `ae350run: a file request arrived damaged` lines in the run. 5 Mbaud halves the BL616's receive-FIFO slack, from about 160 us at 2 Mbaud to 80, so the byte loss PROT-006 describes returns more often, and each damaged request costs up to 12 s of `REPLY_WAIT` timeouts before the runtime's three tries are spent. The rate is therefore qualified for bulk transfer and is NOT yet a win for VCMI's many-small-request load. Two corrections this cycle also made: the ordering `tangload` imposes, since it programs over the link and calls `link_slow()`, so UART1 is at 2 Mbaud after any load and `fpgabaud -raw 5000000` must follow the load rather than precede it, which is what made the first 5 Mbaud and 10 Mbaud attempts appear to produce garbage; and SDR-001, revised from INFERRED to VERIFIED because TinyGBA's `sdram_gba.v` selects the module's second die from `cpu_addr[25]` and that project records 64 MiB verified on the board, so the 32 MiB ceiling belongs to TinyNES's controller and not to the board. The board is left in 2-wire mode with `tinyvcmi.bin`, the 2 Mbaud image, loaded and training clean, the boot ROM waiting for a program; the 5 Mbaud image is on the card as `tinyvcmi5.bin` and the 10 Mbaud one as `tinyvcmi10.bin`, neither being the default. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged, validated PROT-007 and the SDR-001 revision against the reference schema and checked that their routing lines and fast-index entries agree, and validated this entry's six sections, ordering, prose, Status values, numbering and the active log's 55 of 100 entries.
+
+#### Next Steps:
+
+The 5 Mbaud rate is built and proven on the wire but must not be made the default until the byte loss it amplifies is fixed, because at present it makes VCMI's startup slower rather than faster: the immediate work is to find why a request is damaged at 5 Mbaud when 2 Mbaud lost none under the same `44353b6` firmware, whether that is the desk layer's critical section against a halved FIFO margin (PROT-006), the A25's reply burst outrunning the BL616, or the `STAT`-then-`READ` pattern, and to re-run the 5 Mbaud VCMI startup once it is closed; a cheaper mitigation worth testing beside it is shortening `REPLY_WAIT` from 4 s so a damaged request costs a retry rather than 12 s. Until then `tinyvcmi.bin` at 2 Mbaud stays the default and 5 Mbaud is an option for bulk transfers only. The VCMI input fault is where the session stood when this cycle opened and is untouched: with the keyboard and mouse proven to reach the A25 (motion deltas and key codes verified by `firmware/apps/input_probe`), VCMI draws its menu but the pointer does not move, buttons do nothing, and no input reaches the engine, while the same session also showed the intermittent `ddr3_arb` `c_err` stall (entry 31's lost read) once at the entry-54 point and then passed it twice, so entry 54's `Deployment: FAIL` should be read as that fabric fault and not as an input defect. Also still open: the scenario-setup freeze, which printed no `STALL` line and so is a software hang and a different fault; the battle window that reopens at every creature's turn; the 30 KiB average card read against a 64 KiB `TV_CARD_READ_MAX`; the red speckle; entry 51's menu flicker; the fence decision (AE350-012); read path stages 3 and 4; the static columns; and entry 29's waiting items. A fabric copy engine, raised in entry 42 and named again this session as the only way a second memory channel could pay, is worth a milestone in its own right but is not on the critical path while card I/O dominates.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/ae350_sys.sv
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

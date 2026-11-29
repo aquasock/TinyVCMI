@@ -105,6 +105,7 @@ Topic IDs are the `record_id` prefix. An entry reserves a namespace; it does not
 | What powers the board, and is the battery still in use? | BRD | BRD-002 |
 | What SDR SDRAM is already usable by the open flow? | SDR | SDR-001 |
 | Is the second 32 MiB SDRAM device already enabled? | SDR | SDR-001 |
+| How much SDR SDRAM is fitted, and how much can a controller address? | SDR | SDR-001 |
 | Which DDR3 controller configuration has passed on this board family? | DDR3 | DDR3-001 |
 | How is the Gowin DDR3 native port addressed and driven? | DDR3 | DDR3-002 |
 | Can the encrypted Gowin DDR3 IP be used as an opaque open-flow block? | DDR3 | DDR3-003 |
@@ -133,6 +134,7 @@ Topic IDs are the `record_id` prefix. An entry reserves a namespace; it does not
 | How does TinyVCMI's image run in 2-wire mode, and what does TinyTang's ae350run offer it? | PROT | PROT-004 |
 | How does a TinyVCMI program read files from the SD card, and how fast? | PROT | PROT-005 |
 | Why can bytes from the core be lost on the BL616, and what guards a file request? | PROT | PROT-006 |
+| How fast can the core link run, and what limits its rate? | PROT | PROT-007 |
 | Which VCMI revision did the MiSTer port use? | VCMI | VCMI-001 |
 | How much memory did that port consume? | VCMI | VCMI-002 |
 | Why is 64 MiB not yet a qualified VCMI capacity? | VCMI | VCMI-002 |
@@ -232,7 +234,7 @@ DEV-001: "Target is GW5AST-LV138PG484AC1/I0 revision C with the hard AE350/A25 s
 DEV-002: "Arora V registers have only rising-edge primitives; each CLS's clock can be set to either edge, which Gowin's flow uses for a falling-edge register"
 BRD-001: "Two Hynix H5TQ4G63EFR-RDC x16 devices form a 1 GiB x32 onboard DDR3 array"
 BRD-002: "The board is powered from the host PC's 5 V over the USB-C OTG port; the 4.2 V and 4.5 V battery pack is retired, so supply is no longer a variable between sessions"
-SDR-001: "TinyNES uses one W9825G6KH-6-compatible 32 MiB x16 SDR SDRAM window; the user reports a second 32 MiB device is fitted but not enabled"
+SDR-001: "The dock module holds 64 MiB in two 32 MiB dies; TinyNES's controller addresses 32 MiB and TinyGBA's addresses all 64 MiB by selecting the die from cpu_addr[25], which that project verified on the board, so the limit is the controller and not the board; at 16 bits and 60-67 MHz it is about 0.13 to 0.20 GB/s, far below the DDR3's 3.2"
 DDR3-001: "Hardware-proven vendor configuration is x32 DDR3-800 with a 256-bit port at 100 MHz"
 DDR3-002: "The native-port address counts 32-bit words; BL8 commands advance by eight and span the 1 GiB array"
 DDR3-003: "Current Gowin DDR3 output is encrypted RTL plus a post-PnR simulation model; the current open backend cannot import it as a routed black box"
@@ -260,6 +262,7 @@ PROT-002: "The card's one desktop core is /root/cores/console138k/tinytang.bin (
 PROT-004: "In 2-wire mode TinyTang tangloads the card's tinyvcmi.bin (seed 8 of build/ae350/e1), the probe trains and hands over through fpgapipe, and load_ae350.py --tinytang runs programs at 187 KB/s; ae350run runs TinyVCMI's programs from TinyTang 6519c3e, and from c46548b anywhere in its DDR3 to 0x7fff0000"
 PROT-005: "TinyTang 44353b6's card file service answers TinyVCMI FILE READ, STAT and LIST lines with a TVF1 header and data in the TNL1 protocol; card_test read H3bitmap.lod's table and entries byte-exact and its first MiB at 240 KB/s, 121 ms from the cache"
 PROT-006: "The desk layer's emulator ran with interrupts off, overflowing UART1's receive FIFO (taken as 32 bytes) at 2 Mbaud and losing the A25's bytes; 44353b6 holds the scheduler instead, counts overflows and refuses a damaged file request"
+PROT-007: "The core's bus clock must be at least eight times the link's baud rate, a precondition on the core image; at TinyVCMI's 75 MHz bus_clk that makes 5 Mbaud (15x) the ceiling, since 10 Mbaud is 7.5x and needs bus_clk at or above 80 MHz, and the 10 Mbaud image loaded on 2026-11-28 delivered nothing"
 VCMI-001: "MiSTer-VCMI pins VCMI 1.7.5 at commit 6901839ae9760dfcd1d5ff2c4aa4ef6968fee752"
 VCMI-002: "The MiSTer port measured roughly 100-115 MB resident at 800x600, so 64 MiB is not a qualified full-engine target"
 VCMI-003: "Single-player VCMI 1.7.5 runs the client and local server over an in-memory InternalConnection; TCP exists only for multiplayer, and boost::asio::io_context is the event loop"
@@ -408,16 +411,17 @@ PROV-001: "Reuse source and interface ideas with their original license boundari
 
 - record_id: SDR-001
   topic_id: SDR
-  title: "The qualified open-flow SDR SDRAM window is 32 MiB; a second 32 MiB device is not enabled"
-  status: INFERRED
-  verified_date: 2026-10-22
-  statement: "TinyNES drives one 16-bit W9825G6KH-6-compatible SDR SDRAM window at 0x40000000 through the dock connector and addresses 32 MiB. The user reports that the fitted hardware contains two 32 MiB devices, for 64 MiB physical capacity, but the second device has never been enabled."
-  consequence: "Only 32 MiB may be treated as qualified until the second device's select, mapping, refresh behavior and full address range pass on hardware. Even a proven 64 MiB total would remain below the measured MiSTer-VCMI resident footprint in VCMI-002."
+  title: "The fitted SDR SDRAM module holds 64 MiB in two 32 MiB dies; the controller decides how much of it is addressable"
+  status: VERIFIED
+  verified_date: 2026-11-28
+  statement: "TinyNES drives one 16-bit W9825G6KH-6-compatible SDR SDRAM window at 0x40000000 through the dock connector and addresses 32 MiB with its own controller, which has never selected the second device. The fitted hardware is two 32 MiB dies for 64 MiB, and a sibling project does address both: TinyGBA's controller (nand2mario's sdram_gba.v) drives a single SDRAM_nCS from cpu_addr[25], with the comment that both 32 MB chips are needed because a GBA cartridge is already 32 MB, and that project records 64 MiB verified on the board with both dies across all sixteen test patterns."
+  consequence: "64 MiB is real, proven capacity of the dock module, so the limit is the controller and not the board: a project wanting more than 32 MiB must port or adapt a controller that selects the second die, as TinyGBA did. TinyVCMI's own lineage is TinyNES's controller and therefore still addresses 32 MiB. Even the full 64 MiB stays below the measured MiSTer-VCMI resident footprint in VCMI-002, and it is DRAM: 16 bits at the 60-67 MHz these controllers use is about 0.13 to 0.20 GB/s, against the onboard DDR3's 3.2 GB/s (BRD-001), at a measured cost of about 620 cycles a 32-byte line missing into it. It is a simpler controller and a separate bus, not a faster pool."
   sources:
-    - "TinyNES commit 0a1ba9e, README.md: AE350 system: boot ROM, RAM and C firmware"
-    - "TinyNES commit 0a1ba9e, fpga/ae350_soc/ahb_sdram.sv and ae350_soc.cst"
-    - "User hardware statement, 2026-10-22: two 32 MiB devices are fitted and the second has not been enabled"
-  verification: "The 32 MiB controller and map are hardware-proven in TinyNES. The physical 64 MiB statement and the unqualified second device have not been independently inspected in this cycle, so this combined record remains INFERRED."
+    - "TinyNES commit 0a1ba9e, README.md: AE350 system: boot ROM, RAM and C firmware; fpga/ae350_soc/ahb_sdram.sv and ae350_soc.cst"
+    - "TinyGBA fpga/gba/src/memory/sdram_gba.v (nand2mario, 2024.7): the header comment on both 32 MB chips, and 'cmd <= {cpu_addr[25], CMD_BankActivate}; // addr[25] selects chip' at the bank-activate and read/write paths"
+    - "TinyGBA README.md: 'SDRAM. Verified good on the board: 64 MiB, both dies, all sixteen patterns. See core-reference.md BRD-006.'"
+    - "TinyCreature README.md: the J9 module has two 32 MiB chips but that project's controller addresses one because the second chip-select was not identified; the separate J10 32 MiB bus remains a plan"
+  verification: "Revised 2026-11-28 (core-log entry 55). The earlier version of this record was INFERRED and said the second device 'has never been enabled'; that is true only of TinyNES's controller. Read directly from TinyGBA's sdram_gba.v, which selects the die from address bit 25 on a single chip select, and from TinyGBA's README, which reports 64 MiB verified on the board with both dies. TinyVCMI has not run a 64 MiB SDR controller itself, so the 64 MiB figure is TinyGBA's board evidence and not this project's."
 
 - record_id: DDR3-001
   topic_id: DDR3
@@ -769,6 +773,20 @@ PROV-001: "Reuse source and interface ideas with their original license boundari
     - "Bouffalo SDK 2.3.36 drivers/lhal/include/hardware/uart_reg.h (UART_FIFO_CONFIG_0_OFFSET, UART_RX_FIFO_CLR, UART_RX_FIFO_OVERFLOW)"
     - "TinyVCMI fpga/ae350_ddr3/exts_uart.sv and fpga/ae350_ddr3/top.v (the transmit path); build/board/card_test-2.log to card_test-7.log, not committed; core-log entry 47"
   verification: "Observed on the board on 2026-11-28 (core-log entry 47): card_test runs under 8a52baf-dirty.bc74fa9 with the layer on lost bytes in both runs that reached the program, one run with osd desk off lost none, and three runs under 44353b6-dirty.131fec9 with the layer on lost none. The FIFO depth of 32 bytes is assumed: the SDK gives the BL616 a 6-bit FIFO count field (UART_RX_FIFO_CNT_MASK), which allows it, and the depth was not confirmed in Bouffalo's reference manual; the length of the emulator's critical section was inferred from the loss and not timed. The overflow counter's clear is checked on the host; no overflow has yet been counted on the board."
+
+- record_id: PROT-007
+  topic_id: PROT
+  title: "The core's bus clock must be at least eight times the link's baud rate"
+  status: VERIFIED
+  verified_date: 2026-11-28
+  statement: "The Tang core link's transport requires the core's own bus clock to be at least eight times the baud rate it runs at. This is a precondition on the core image, not on the loader: a core whose fabric clock is below the ratio cannot hold the link however the BL616 is configured. The link itself offers 2,000,000 baud and a 5,000,000 fast mode. Those are the only rates both ends make exactly, because the BL616 divides 40 MHz by a whole number (2, 5 and 10 Mbaud; 12 and 16 would really be 13.3)."
+  consequence: "TinyVCMI's bus_clk is constrained to 13.333 ns, 75.01 MHz, so 5 Mbaud (15x) is the fastest rate this image may run and 10 Mbaud (7.5x, UART_DIV2 = 15) is excluded: it would need bus_clk at or above 80 MHz, which no seed of the current netlist reaches. A 10 Mbaud core was built and loaded on 2026-11-28 and the link delivered nothing (core-log entry 55). Raising the rate in future therefore means raising bus_clk first, and any change that slows the bus clock narrows the link rate it can carry."
+  sources:
+    - "Tang-PSX, .ai/core-reference.md (TCTL records), harvested into TinyNES's .ai/core-reference.md as PSX-006"
+    - "TinyNES .ai/core-reference.md PSX-006: 'the link is 2 Mbaud with a 5 Mbaud fast mode and needs an iosys clock at least 8x the baud'"
+    - "TinyTang ports/bl616/tang_fpga_uart.c: FPGA_LINK_FAST_BAUD and FPGA_LINK_SAFE_BAUD, and the comment that 2, 5 and 10 Mbaud are the only rates both ends make exactly"
+    - "TinyVCMI fpga/ae350_ddr3/ae350_sys.sv (UART_DIV2, which sets a bit to UART_DIV2/2 bus clocks), fpga/ae350_ddr3/open.sdc (bus_clk at 13.333 ns); core-log entry 55"
+  verification: "The eight-times rule is SOURCED from Tang-PSX's measurements via TinyNES's PSX-006, and the arithmetic was checked against this project's own numbers: 75 MHz against 5 Mbaud is 15x and against 10 Mbaud is 7.5x. The 10 Mbaud exclusion was confirmed on the board on 2026-11-28, when the UART_DIV2 = 15 image (build/ae350/u1/s3) was loaded and answered neither text nor register reads, while the same board and the same session answered at 5 Mbaud with 483 KB/s on card_test. The rule was not independently measured by sweeping bus_clk, so the boundary is the cited one and not this project's own sweep."
 
 - record_id: VCMI-001
   topic_id: VCMI
