@@ -2045,3 +2045,33 @@ Entry 56's next steps stand: drawing a moving hero first, profiled before any ch
 - User Test: PASS
 
 ---
+
+## 58 COMMIT Unreleased 2026-11-29T01:22:00-07:00
+
+#### Coming From:
+
+Unreleased 3525a24
+
+#### Purpose:
+
+Hand the project to the next agent at the user's direction, recording that active work moved to TinyExult after v0.2.0 and the board and card state that move left.
+
+#### Outcome:
+
+After the v0.2.0 release the user directed active work to the new repository aquasock/TinyExult, which ports Exult, the Ultima VII engine, on this project's base: TinyExult's commit `c59b359` opened it with a reference library imported from this one's at `3525a24` (its PROV-002), and its `04dce10` imported this repository's tree at `3525a24` without the VCMI engine port, built Exult v1.12.1 for the AE350 and ran it on the board on TinyVCMI v0.2.0's image. Nothing in this repository changed after `3525a24`. Two things here are as they were left: the user agreed that 5 Mbaud is the default link rate, but the card's `/root/cores/console138k/tinyvcmi.bin` is still the 2 Mbaud image (seed 8 of `build/ae350/e1`), the 5 Mbaud image that ran v0.2.0 being `tinyvcmi5.bin` (`build/ae350/u2/s2`), which `tools/tang_vcmi_up.sh` loads by default, so the swap of the default file was not made; and TinyTang is `c448406-dirty.131fec9`, the other agent's interrupt experiment having been reverted in entry 56. Entry 31's DDR3 read fault recurred in TinyExult's session on this image: after about ten relay power cycles within an hour, a test program's read-back of the frame page with the raster on stopped with the STALL report at `0x7f0020c0`, and the next run stopped with a STALL report on the program's first access to `0x40000000`, while Exult's runs each had program memory overwritten with its first clear's colour, which TinyExult's EXULT-002 holds to be consistent with that fault but unproven. The board is left in 2-wire mode with the A25 stalled. `.ai/core.md` was not changed. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled log entry was altered, and checked this entry's six sections, ordering, prose, Status values, numbering and the active log's 58 of 100 entries.
+
+#### Next Steps:
+
+Work continues in TinyExult, whose log carries its plan; this repository's open items stand for when it is revived or a fix is carried back: entry 31's DDR3 read fault, now the first suspect for TinyExult's failure, the map-view drawing work and flicker of entry 56, the card's default `tinyvcmi.bin` to be replaced with the 5 Mbaud image with the user's agreement, and the items entry 56 lists.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---
