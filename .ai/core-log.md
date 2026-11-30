@@ -2075,3 +2075,44 @@ None.
 - User Test: N/A
 
 ---
+
+## 59 COMMIT Unreleased 2026-11-30T16:49:28-07:00
+
+#### Coming From:
+
+Unreleased 4677d65
+
+#### Purpose:
+
+Move this project's toolchain paths out of `/home/vash` and into the shared `Tang-Build/toolchain` the sibling projects now use, at the operator's direction that nothing TinyTang builds from a home directory.
+
+#### Outcome:
+
+TinyVCMI's scripts now resolve every toolchain from `/run/media/vash/GIT/Tang-Build/toolchain`, verified with the environment cleared: `TANG_TOOLS` resolves, `nextpnr-himbaechel` 0.11.1-78-g16237b0f runs, and the Gowin IDE and `pydeps` directories are present. `tools/openflow_env.sh` is now the same file TinyExult uses, which is possible because it derives the toolchain root from its own location rather than naming a project, so the two repositories read one copy of the logic; it gains `TANG_TOOLS` and `GOWINHOME` exports beside the overrides it already had, and its `nextpnr_arcs` default follows the shared directory. Eleven further files that named `/home/vash/tools/gowin-1.9.11.03` now take `GOWINHOME` and fall back to `$TANG_TOOLS/gowin-1.9.11.03`, failing with a message when neither resolves, which is a stricter behaviour than the previous silent default; `tools/nextpnr_arcs.sh` takes `$OSS_CAD_SUITE` for its interpreter and `$tang_tools` for its fork and output, and `tools/fs_site_diff.py` resolves `pydeps` the same way. All shell scripts parse and all touched Python compiles. The paths under `.ai/` that name `/home/vash` were left untouched: they are settled records of what was measured where, and rewriting them would falsify this project's history rather than migrate anything. `.ai/core.md` was not changed. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled log entry was altered, checked this entry's six sections and their canonical order, prose in Outcome and Next Steps, allowed Status values, and that the log holds 59 of the 100 entries the ring buffer allows, numbered 1 to 59 with `13` and `57` taken by VERSION records.
+
+#### Next Steps:
+
+The remaining siblings still name `/home/vash`: Tang-Phosphor, TinyTang, Tang-PSX, TinyMaps, Tiny89, TinyPhosphor and MiSTer-DCSS, and only once all of them are migrated can `/home/vash/tools` and `/home/vash/oss-cad-suite` be deleted, which is what completes the operator's directive. This repository's own build outputs under `build/` are unaffected and no build or board work was done this cycle, so VCMI's outstanding engineering items are unchanged.
+
+#### Files Modified:
+
+- tools/build_ddr3_ctrl_variant.sh
+- tools/dqs_port_probe.py
+- tools/fs_site_diff.py
+- tools/nextpnr_arcs.sh
+- tools/openflow_env.sh
+- tools/run_ddrdll_oracle.sh
+- tools/sim_ddr3_mpr.sh
+- tools/sim_ddr3_phy_bringup.sh
+- tools/sim_ddr3_write.sh
+- tools/vendor_memsync_trace.py
+- tools/vendor_read_cal_trace.py
+- tools/vendor_read_gate_trace.py
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---

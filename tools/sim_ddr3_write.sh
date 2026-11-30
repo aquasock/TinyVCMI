@@ -8,7 +8,9 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-gowin=${GOWINHOME:-/home/vash/tools/gowin-1.9.11.03}
+gowin=${GOWINHOME:-}
+[[ -n $gowin ]] || gowin="$(dirname "$root")/Tang-Build/toolchain/gowin-1.9.11.03"
+[[ -d $gowin ]] || { echo "Gowin IDE not found at $gowin; set GOWINHOME" >&2; exit 1; }
 src="$root/fpga/ddr3_write"
 out=${TINYVCMI_SIM_DIR:-$root/build/ddr3_write/sim}
 mkdir -p "$out"

@@ -3,10 +3,21 @@
 # Shared paths for the local GW5AST open-flow forks. Source this file.
 
 tinyvcmi_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-oss_suite=${OSS_CAD_SUITE:-/home/vash/oss-cad-suite}
-nextpnr_himbaechel=${NEXTPNR_HIMBAECHEL:-/home/vash/tools/nextpnr-mathieufro/nextpnr-himbaechel}
+# Toolchains live in Tang-Build's checkout beside this one, not in a home
+# directory, so every build runs from the same synced tree; TANG_TOOLS moves the
+# whole set.  Tang-Build/toolchain is gitignored: it holds oss-cad-suite, the
+# Gowin IDE, the nextpnr builds and the cross toolchains, which are large and
+# machine-local.  Each path keeps its own override.
+tang_tools=$(cd "$(dirname "$tinyvcmi_root")/Tang-Build/toolchain" 2>/dev/null && pwd)
+tang_tools=${TANG_TOOLS:-${tang_tools:-$(dirname "$tinyvcmi_root")/Tang-Build/toolchain}}
+oss_suite=${OSS_CAD_SUITE:-$tang_tools/oss-cad-suite}
+nextpnr_himbaechel=${NEXTPNR_HIMBAECHEL:-$tang_tools/nextpnr-mathieufro/nextpnr-himbaechel}
 apicula_fork=${APICULA_FORK:-$(dirname "$tinyvcmi_root")/apicula-mathieufro}
-python_deps=${PYDEPS:-/home/vash/tools/pydeps}
+python_deps=${PYDEPS:-$tang_tools/pydeps}
+# Gowin's IDE is only an oracle here, but the simulations and the vendor traces
+# read its primitive models; exported so the Python tools that never source
+# this file still find it.
+gowin_home=${GOWINHOME:-$tang_tools/gowin-1.9.11.03}
 gowin_device=GW5AST-LV138PG484AC1/I0
 gowin_family=GW5AST-138C
 
@@ -21,6 +32,7 @@ export PYTHONHOME="$oss_suite"
 export PYTHONPATH="$apicula_fork:$python_deps:${PYTHONPATH:-}"
 # for the Python tools that run the flow themselves
 export OSS_CAD_SUITE="$oss_suite" NEXTPNR_HIMBAECHEL="$nextpnr_himbaechel" GOWIN_DEVICE="$gowin_device"
+export TANG_TOOLS="$tang_tools" GOWINHOME="$gowin_home"
 
 [[ -x "$nextpnr_himbaechel" ]] || {
     echo "missing nextpnr-himbaechel: $nextpnr_himbaechel" >&2

@@ -10,7 +10,9 @@
 # <dir>/src/top.v is the variant; the image is <dir>/open/ctrl.bin.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-gowin=${GOWINHOME:-/home/vash/tools/gowin-1.9.11.03}
+gowin=${GOWINHOME:-}
+[[ -n $gowin ]] || gowin="$(dirname "$root")/Tang-Build/toolchain/gowin-1.9.11.03"
+[[ -d $gowin ]] || { echo "Gowin IDE not found at $gowin; set GOWINHOME" >&2; exit 1; }
 source "$root/tools/openflow_env.sh" >/dev/null
 d=$(cd "$1" && pwd); nlo=$2; nhi=$3
 src="$root/fpga/ddr3_ctrl"; wsrc="$root/fpga/ddr3_write"; out="$d/open"; ven="$d/vendor"

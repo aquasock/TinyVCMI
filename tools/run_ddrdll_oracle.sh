@@ -4,7 +4,9 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source_dir="$root/tools/ddrdll_oracle"
 out=${TINYVCMI_DDRDLL_ORACLE_DIR:-$root/build/ddrdll_oracle}
-gowin=${GOWINHOME:-/home/vash/tools/gowin-1.9.11.03}
+gowin=${GOWINHOME:-}
+[[ -n $gowin ]] || gowin="$(dirname "$root")/Tang-Build/toolchain/gowin-1.9.11.03"
+[[ -d $gowin ]] || { echo "Gowin IDE not found at $gowin; set GOWINHOME" >&2; exit 1; }
 
 [[ -x "$gowin/IDE/bin/gw_sh" ]] || {
     echo "missing Gowin EDA oracle: $gowin/IDE/bin/gw_sh" >&2

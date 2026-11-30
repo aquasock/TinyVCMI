@@ -26,7 +26,9 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 VO = "/run/media/vash/GIT/Tang-PSX/build/gate1-ip/ddr3_memory_interface/ddr3_memory_interface.vo"
-GOWIN = os.environ.get("GOWINHOME", "/home/vash/tools/gowin-1.9.11.03")
+GOWIN = _HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+GOWIN = os.environ.get("GOWINHOME") or os.path.join(
+    _HERE, "..", "Tang-Build", "toolchain", "gowin-1.9.11.03")
 PRIMS = os.path.join(GOWIN, "IDE/simlib/gw5a/prim_sim.v")
 TB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor_read_cal/tb_read_cal.v")
 SELECT = re.compile(r"u_ddr_phy_top/u_ddr_init/")

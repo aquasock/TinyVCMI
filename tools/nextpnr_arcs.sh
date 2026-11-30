@@ -11,17 +11,17 @@
 # way and must equal the installed one byte for byte, so the patched chipdb
 # differs from the installed one by the patch alone.
 #
-#   nextpnr_arcs.sh [OUT]      (default /home/vash/tools/nextpnr-tinyvcmi-arcs)
+#   nextpnr_arcs.sh [OUT]      (default $tang_tools/nextpnr-tinyvcmi-arcs)
 #
 # Then NEXTPNR_HIMBAECHEL=OUT/nextpnr-himbaechel selects it in
 # tools/openflow_env.sh.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-out=${1:-/home/vash/tools/nextpnr-tinyvcmi-arcs}
+out=${1:-$tang_tools/nextpnr-tinyvcmi-arcs}
 fork=${NEXTPNR_FORK:-/run/media/vash/GIT/nextpnr-mathieufro}
-build=${NEXTPNR_BUILD:-/home/vash/tools/nextpnr-mathieufro}
+build=${NEXTPNR_BUILD:-$tang_tools/nextpnr-mathieufro}
 apicula=${APICULA_FORK:-/run/media/vash/GIT/apicula-mathieufro}
-py=${PYTHON3:-/home/vash/oss-cad-suite/py3bin/python3}
+py=${PYTHON3:-$OSS_CAD_SUITE/py3bin/python3}
 src="$fork/himbaechel/uarch/gowin"
 installed="$build/share/himbaechel/gowin/chipdb-GW5AST-138C.bin"
 

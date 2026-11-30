@@ -36,7 +36,9 @@ import sys
 APICULA = os.environ.get("APICULA_FORK",
                          "/run/media/vash/GIT/apicula-mathieufro")
 sys.path.insert(0, APICULA)
-sys.path.insert(0, os.environ.get("PYDEPS", "/home/vash/tools/pydeps"))
+sys.path.insert(0, os.environ.get("PYDEPS") or os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "..", "Tang-Build", "toolchain", "pydeps"))
 
 import apycula.chipdb as chipdb            # noqa: E402
 from apycula import bslib                  # noqa: E402
