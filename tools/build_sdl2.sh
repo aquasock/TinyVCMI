@@ -35,7 +35,7 @@ url="https://github.com/libsdl-org/SDL/releases/download/release-$ver/SDL2-$ver.
 digest=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
 
 source "$root/tools/openflow_env.sh" >/dev/null 2>&1 || true
-cross=${RISCV_BIN:-$HOME/tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin}/riscv-none-elf-
+cross=${RISCV_BIN:-${tang_tools:-$TANG_TOOLS}/xpack-riscv-none-elf-gcc-15.2.0-1/bin}/riscv-none-elf-
 cc=${cross}gcc
 ar=${cross}ar
 [[ -x $cc ]] || { echo "missing $cc" >&2; exit 2; }

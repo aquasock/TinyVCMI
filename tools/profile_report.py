@@ -22,11 +22,14 @@ import argparse
 import bisect
 import collections
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
 
-NM = os.path.expanduser("~/tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/riscv-none-elf-nm")
+NM = os.environ.get("RISCV_NM") or str(
+    Path(__file__).resolve().parent.parent / ".." / "Tang-Build" / "toolchain"
+    / "xpack-riscv-none-elf-gcc-15.2.0-1" / "bin" / "riscv-none-elf-nm")
 
 BEGIN = re.compile(r"TinyVCMI PROF BEGIN w=(\d+) ms=(\d+) samples=(\d+) dropped=(\d+) hz=(\d+)")
 CARD = re.compile(r"stat=(\d+)/(\d+)/(\d+) read=(\d+)/(\d+)/(\d+) list=(\d+)/(\d+)/(\d+) retries=(\d+)(?: frames=(\d+))?")

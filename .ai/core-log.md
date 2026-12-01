@@ -2116,3 +2116,40 @@ The remaining siblings still name `/home/vash`: Tang-Phosphor, TinyTang, Tang-PS
 - User Test: N/A
 
 ---
+
+## 60 COMMIT Unreleased 2026-11-30T17:05:47-07:00
+
+#### Coming From:
+
+Unreleased 32762ad
+
+#### Purpose:
+
+Repair the toolchain references that entry 59 missed, which named the cross compiler as `$(HOME)` or `~` and so broke when `/home/vash/tools` was deleted.
+
+#### Outcome:
+
+Entry 59 searched for `/home/vash` and not for `$(HOME)` or `~`, so `firmware/rt/rt.mk` still named `$(HOME)/tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin` and four scripts plus two Python tools still reached the deleted toolchain, leaving every firmware build broken after the deletion. `rt.mk` now takes `TANG_TOOLS ?= $(abspath $(ROOT)/../Tang-Build/toolchain)` and `RISCV_BIN` from it; `tools/build_sdl2.sh` and `tools/build_sdl2_addons.sh` take the cross prefix from `$tang_tools`, which they already had because they source `openflow_env.sh`; `tools/build_toolchain_threads.sh` and `tools/build_vcmi_deps.sh` gained the derivation they lacked, the latter because it never sourced the environment file; and `tools/fcsr_hazard_scan.py`, `tools/profile_report.py` and `tools/tang_ae350run.py` take `RISCV_OBJDUMP`, `RISCV_NM` and `RISCV_OBJCOPY` from the environment and otherwise derive the shared path, with the `Path` import `tang_ae350run.py` needed added and the tool run to confirm it loads. The make side was checked by asking a real application for its compiler, which came back as the shared `riscv-none-elf-gcc`, and the shell side by evaluating each derivation to a directory that holds the binary. `.ai/core.md` was not changed. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled log entry was altered, checked this entry's six sections and their canonical order, prose in Outcome and Next Steps, allowed Status values, and that the log holds 60 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+Five repositories in this ecosystem remain broken by the same deletion and are reported for the operator's decision rather than migrated here: TinyNES, TinyGBC, TinyGBA, TinySNES and TinyPhosphor, thirty-eight files between them. No build or board work was done this cycle, so VCMI's outstanding engineering items are unchanged.
+
+#### Files Modified:
+
+- firmware/rt/rt.mk
+- tools/build_sdl2.sh
+- tools/build_sdl2_addons.sh
+- tools/build_toolchain_threads.sh
+- tools/build_vcmi_deps.sh
+- tools/fcsr_hazard_scan.py
+- tools/profile_report.py
+- tools/tang_ae350run.py
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---

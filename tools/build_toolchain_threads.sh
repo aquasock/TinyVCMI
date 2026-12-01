@@ -36,7 +36,7 @@ out=${1:-$root/build/toolchain}
 ver=15.2.0
 url="https://ftp.gnu.org/gnu/gcc/gcc-$ver/gcc-$ver.tar.xz"
 digest=438fd996826b0c82485a29da03a72d71d6e3541a83ec702df4271f6fe025d24e
-xpack=${RISCV_XPACK:-$HOME/tools/xpack-riscv-none-elf-gcc-15.2.0-1}
+xpack=${RISCV_XPACK:-${tang_tools:-$TANG_TOOLS}/xpack-riscv-none-elf-gcc-15.2.0-1}
 target=riscv-none-elf
 # The A25's FPU (F and D; core-log entry 52) with the soft-float calling
 # convention: libgcc, its unwinder and libstdc++ use the FP registers, and

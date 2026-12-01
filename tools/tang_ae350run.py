@@ -20,6 +20,7 @@ TinyVCMI LOAD (tangload, then tools/ddr3_write_probe.py on the console port).
 import argparse
 import hashlib
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -33,8 +34,9 @@ from tang_console import PROMPT, READY, WROTE, read_until  # noqa: E402
 
 CONSOLE = "/dev/serial/by-id/usb-TinyTang_TinyTang_CDC_0.1.3-if00"
 REMOTE_DIR = "/root/tinyvcmi"
-OBJCOPY = os.path.expanduser(
-    "~/tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/riscv-none-elf-objcopy")
+OBJCOPY = os.environ.get("RISCV_OBJCOPY") or str(
+    Path(__file__).resolve().parent.parent / ".." / "Tang-Build" / "toolchain"
+    / "xpack-riscv-none-elf-gcc-15.2.0-1" / "bin" / "riscv-none-elf-objcopy")
 
 
 def loadable(elf: str) -> bytes:

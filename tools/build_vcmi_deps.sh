@@ -19,6 +19,8 @@
 # Nothing is written outside build/deps; nothing fetched is committed.
 set -uo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# Toolchains live in the shared Tang-Build checkout beside this repository.
+tang_tools=${TANG_TOOLS:-$(cd -- "$root/../Tang-Build/toolchain" 2>/dev/null && pwd)}
 out=$root/build/deps
 dl=$out/dl src=$out/src bld=$out/build prefix=$out/prefix
 stamps=$out/stamps logs=$out/logs
@@ -99,7 +101,7 @@ step_squish() {
     local d=$src/${dir[squish]} o=$bld/squish
     mkdir -p "$o" "$prefix/lib" "$prefix/include" || return 1
     local gxx=$root/build/toolchain/gcc-posix/bin/riscv-none-elf-g++
-    local ar=$HOME/tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/riscv-none-elf-ar
+    local ar=${tang_tools:-$TANG_TOOLS}/xpack-riscv-none-elf-gcc-15.2.0-1/bin/riscv-none-elf-ar
     for f in "$d"/*.cpp; do
         "$gxx" -march=rv32imfdc_zicsr_zifencei -mabi=ilp32 -fno-math-errno -O2 -g \
             -ffunction-sections -fdata-sections -c "$f" \

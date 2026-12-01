@@ -42,7 +42,7 @@ img_digest=393f5efb50536ec13ca4f4affb69cc9966d3c3f969e6c5e701faddf9f9785381
 mix_digest=cb760211b056bfe44f4a1e180cc7cb201137e4d1572f2002cc1be728efd22660
 font_digest=deacd1a2242fdd248ca7625e0fb96fb5ecea86500af20be431647d8d9bbd3388
 source "$root/tools/openflow_env.sh" >/dev/null 2>&1 || true
-cross=${RISCV_BIN:-$HOME/tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin}/riscv-none-elf-
+cross=${RISCV_BIN:-${tang_tools:-$TANG_TOOLS}/xpack-riscv-none-elf-gcc-15.2.0-1/bin}/riscv-none-elf-
 cc=${cross}gcc
 ar=${cross}ar
 [[ -x $cc ]] || { echo "missing $cc" >&2; exit 2; }

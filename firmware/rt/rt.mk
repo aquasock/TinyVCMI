@@ -31,7 +31,8 @@ RT_DIR    := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 ROOT      := $(abspath $(RT_DIR)/../..)
 BUILD     ?= $(ROOT)/build/firmware/apps/$(APP)
 
-RISCV_BIN ?= $(HOME)/tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin
+TANG_TOOLS ?= $(abspath $(ROOT)/../Tang-Build/toolchain)
+RISCV_BIN ?= $(TANG_TOOLS)/xpack-riscv-none-elf-gcc-15.2.0-1/bin
 CROSS     ?= $(RISCV_BIN)/riscv-none-elf-
 RT_THREADS ?= 0
 ifeq ($(RT_THREADS),1)

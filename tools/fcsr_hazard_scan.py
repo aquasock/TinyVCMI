@@ -16,11 +16,14 @@ if there is one.
 """
 import argparse
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
 
-OBJDUMP = os.path.expanduser("~/tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/riscv-none-elf-objdump")
+OBJDUMP = os.environ.get("RISCV_OBJDUMP") or str(
+    Path(__file__).resolve().parent.parent / ".." / "Tang-Build" / "toolchain"
+    / "xpack-riscv-none-elf-gcc-15.2.0-1" / "bin" / "riscv-none-elf-objdump")
 WINDOW = 3	# instructions before the write; 4 measured safe, 2 and 3 not measured
 
 LOADS = {"lw", "lh", "lhu", "lb", "lbu", "c.lw", "c.lwsp"}
