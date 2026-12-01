@@ -2345,3 +2345,35 @@ The trailing cursor is the first item: the cursor is drawn by VCMI into the scre
 - User Test: PASS
 
 ---
+
+## 67 COMMIT Unreleased 2026-12-01T13:16:43-07:00
+
+#### Coming From:
+
+Unreleased 90261f1
+
+#### Purpose:
+
+Take the double buffer's frame copy off the adventure map by alternating which page the program draws into, and measure what that is worth with the sampling profiler.
+
+#### Outcome:
+
+The copy is skipped when a frame repaints the screen and the map gained 6.1 to 7.4 fps, while the menu rose from 4.5 to 7.0 as a side effect, and the operator reports both pictures correct. The change is that `TinyVCMI_UpdateWindowFramebuffer` no longer always draws into page 0 and copies: `SDL_TinyVCMIRebase` points every surface made over the page's memory at the page the next frame will use, the window surface included (SDL makes that one itself, so the rebase does not reach it and the driver sets its pixels directly), and the driver alternates. When the previous frame left nothing for the other page to hold -- its dirty rectangle covering 99 per cent of the window -- the other page is simply handed to the next frame and the copy is skipped, because that content is about to be overwritten; otherwise the changed rectangle is copied as before, which is what keeps a partial redraw correct. A page that was handed out over older content is marked stale, and if the next frame does not repaint everything, the pixels it left alone are put right from the page before it, so the two designs -- copy always, or alternate -- cannot show a frame older than the one before. `firmware/sdl/sdl2-tinyvcmi-dirtyblit.patch` gained the alias registry that makes the rebase possible, so surfaces are registered in `SDL_CreateRGBSurfaceFrom` and `SDL_CreateRGBSurfaceWithFormatFrom` and unregistered in `SDL_FreeSurface`; VCMI's screen surface is one of the former and is therefore covered. Both SDL patches were regenerated from a fresh SDL2-2.32.10 tree carrying only the zero-copy patch, and all three are checked to apply in order and to reproduce the build tree byte for byte: the first attempt at regenerating them diffed against a tree that already had the previous patch applied, which produced a patch that would not apply, and it was caught by that check rather than by a build. Measured with the profiler at 1 kHz: the menu went from 45 to 70 frames a 10 s window (4.5 to 7.0 fps) and the adventure map from 61 to 74 (6.1 to 7.4), and the map's share of CPU in `TINYVCMI_UpdateWindowFramebuffer`'s copy fell from 69.5 per cent to 43.3 per cent, which is 58.5 ms a frame against AE350-010's 135 ms for a whole 1280x720 page. The skip cannot do better than that and the record says why: the map repaints its view and not its side panel and status bars, and what a frame does not repaint still has to be carried across or the other page would show an older picture, at 881.8 cycles a 32-byte line. Three measurements change what the next cycle should be. The menu is now 56.8 per cent `BlitNtoNKey` and 26.9 per cent `memcpy` with the framebuffer work at 0.5 per cent, so it is bounded by the engine's own 32-bit blitting. The scenario setup screen, which the operator finds full speed at 30 fps, spends 61 per cent in `check_guard` and 15 per cent in `tv_thread_switch` -- `pthread.c`'s stack-overflow guard scans 64 words on every yield from `wait_until`'s timeout poll -- so its cost is the cooperative scheduler idling, not drawing. Cache-bypassing the copy was considered and refused on the evidence before any build: AE350-010 measures a 32-byte copy at 881.8 cycles cached against 1,020.0 with the D-cache off, and the A25 has no memory-attribute register and makes `cbo.clean`, `cbo.flush` and `cbo.inval` illegal, so there is no faster copy to be had. `tools/profile_hotspots.py` is new: it resolves the profiler's `TVP` histograms against the ELF, demangling C++ names, and reports the share per function and per caller, which is how the copy was attributed to the driver and the map's other `memcpy` to `SDL_BlitCopy`. Two defects are recorded. The `-B` wrapper around the threaded toolchain was needed again, `build/toolchain/gcc-posix` still naming a deleted `/home/vash` assembler path. And `tools/profile_hotspots.py`'s first version truncated demangled C++ signatures, so the first reading showed `const` and `char)` as separate entries; it was corrected and the figures above come from the corrected run. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled log entry was altered, and checked this entry's six sections and their canonical order, prose in Outcome and Next Steps, allowed Status values, and that the active log holds 67 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+The next cycle on the picture is the 8-bit indexed page, VIDEO-004's design, because it is the only lever left that moves both slow screens: at 0.92 MB a frame the copy falls to about a third of what it costs now and the engine stops blitting 32-bit, which is 83 per cent of the menu's time. It is a fabric change plus an engine present, and whether VCMI's drawing model survives an indexed surface is still unknown. The scheduler's idle cost is a smaller cycle of its own and now measured: `check_guard` scanning 64 words on every yield is 61 per cent of the scenario setup screen, and amortising the scan -- a diagnostic choice, recorded as a detection delay and not as a limit of the part -- would hand that CPU back to the server and AI threads that share the one core. The mouse trail remains unexplained on every screen and was not investigated in this cycle; the cursor is drawn after `presentScreenTexture` and before the present, so either its draw or its erase takes a path the dirty mark does not see, and reading `CursorHandler::render` is where to start. The shipped program must be rebuilt with `PROFILE_HZ=0`, since the binary this cycle measured was built with the profiler at 1 kHz and carries its overhead. `build/toolchain/gcc-posix` still needs rebuilding against `Tang-Build`, and every firmware rebuild here still needs the wrapper. `tools/tang_vcmi_up.sh` still samples the training state once. This repository still has no `board_gate.sh`, `vid8_check.py` or `audio_check.py`. `nextpnr-mathieufro` remains the default in `tools/openflow_env.sh` and is refused by the sweep rather than used. TOOL-081's tick unit, TOOL-083's audio side, and the map-view drawing cost of entry 56 all stand open.
+
+#### Files Modified:
+
+- firmware/sdl/SDL_tinyvcmivideo.c
+- firmware/sdl/sdl2-tinyvcmi-dirtyblit.patch
+- tools/profile_hotspots.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

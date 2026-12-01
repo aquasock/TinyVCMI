@@ -1,6 +1,44 @@
 --- a/src/video/SDL_surface.c
 +++ b/src/video/SDL_surface.c
-@@ -698,6 +698,27 @@
+@@ -22,6 +22,11 @@
+ 
+ #include "SDL_video.h"
+ #include "SDL_sysvideo.h"
++
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++void SDL_TinyVCMIRegisterAlias(SDL_Surface *surface);
++void SDL_TinyVCMIUnregisterAlias(SDL_Surface *surface);
++#endif
+ #include "SDL_blit.h"
+ #include "SDL_RLEaccel_c.h"
+ #include "SDL_pixels_c.h"
+@@ -245,6 +250,12 @@
+         surface->h = height;
+         surface->pitch = pitch;
+         SDL_SetClipRect(surface, NULL);
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++        /* TinyVCMI: remember it, so the video driver can point it at the
++           other frame page when it swaps which page the program draws into
++           (firmware/sdl/SDL_tinyvcmivideo.c). */
++        SDL_TinyVCMIRegisterAlias(surface);
++#endif
+     }
+     return surface;
+ }
+@@ -291,6 +302,12 @@
+         surface->h = height;
+         surface->pitch = pitch;
+         SDL_SetClipRect(surface, NULL);
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++        /* TinyVCMI: remember it, so the video driver can point it at the
++           other frame page when it swaps which page the program draws into
++           (firmware/sdl/SDL_tinyvcmivideo.c). */
++        SDL_TinyVCMIRegisterAlias(surface);
++#endif
+     }
+     return surface;
+ }
+@@ -698,6 +715,27 @@
      return src->map->blit(src, srcrect, dst, dstrect);
  }
  
@@ -28,7 +66,7 @@
  int SDL_UpperBlit(SDL_Surface *src, const SDL_Rect *srcrect,
                    SDL_Surface *dst, SDL_Rect *dstrect)
  {
-@@ -769,10 +790,15 @@
+@@ -769,10 +807,15 @@
      }
  
      if (r_dst.w > 0 && r_dst.h > 0) {
@@ -45,6 +83,18 @@
      }
  
  end:
+@@ -1541,6 +1584,11 @@
+  */
+ void SDL_FreeSurface(SDL_Surface *surface)
+ {
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++    /* Forget it before it is freed: the driver keeps a list of the surfaces
++       that alias a frame page. */
++    SDL_TinyVCMIUnregisterAlias(surface);
++#endif
+     if (!surface) {
+         return;
+     }
 --- a/src/video/SDL_fillrect.c
 +++ b/src/video/SDL_fillrect.c
 @@ -22,6 +22,23 @@

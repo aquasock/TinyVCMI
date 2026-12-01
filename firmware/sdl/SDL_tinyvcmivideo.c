@@ -54,11 +54,16 @@ static uint8_t *const page[2] = {
 	(uint8_t *)(TV_VIDEO_BASE + (4u << 20)),
 };
 static int shown = 0;   /* the raster has been started */
+static int draw = 0;    /* the page the program draws into */
+static int stale[2];    /* the page was not made level with the last frame */
+static int last_full;   /* the last frame repainted the whole screen */
 #define PAGE_BYTES (TV_VID_STRIDE * TV_VID_HEIGHT)
 
 /* sdl2-tinyvcmi-doublebuffer.patch: the rectangle drawn since the last
    present, or false when nothing was drawn. */
 extern SDL_bool SDL_TinyVCMIDirtyRect(SDL_Rect *out);
+/* Point every surface made over the page's memory at another page. */
+extern void SDL_TinyVCMIRebase(void *from, void *to, int pitch);
 /* sdl2-tinyvcmi-dirtyblit.patch: the blit and fill entry points mark the
    window surface's changes, which is how VCMI's drawing is seen at all. */
 extern void SDL_TinyVCMIWatchSurface(SDL_Surface *surface);
@@ -322,15 +327,40 @@ static void copy_rect(uint8_t *dst, const uint8_t *src, const SDL_Rect *r)
     }
 }
 
+/* Copy everything a rectangle leaves out: what a frame did not redraw still
+   has to match the frame before it. */
+static void copy_complement(uint8_t *dst, const uint8_t *src, const SDL_Rect *r)
+{
+    int y;
+
+    for (y = 0; y < (int)TV_VID_HEIGHT; y++) {
+        const size_t off = (size_t)y * TV_VID_STRIDE;
+        const uint8_t *d = dst + off, *s2 = src + off;
+
+        if (y < r->y || y >= r->y + r->h) {
+            SDL_memcpy(d, s2, TV_VID_STRIDE);
+            continue;
+        }
+        if (r->x > 0) {
+            SDL_memcpy(d, s2, (size_t)r->x * 4u);
+        }
+        if (r->x + r->w < (int)TV_VID_WIDTH) {
+            const size_t o = (size_t)(r->x + r->w) * 4u;
+            SDL_memcpy(d + o, s2 + o, TV_VID_STRIDE - o);
+        }
+    }
+}
+
 int TINYVCMI_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
                                      const SDL_Rect *rects, int numrects)
 {
     SDL_Rect dirty;
+    int full;
     tv_video_frames++;
     (void)_this;
     (void)rects;
     (void)numrects;
-    if (!window->surface || window->surface->pixels != page[0]) {
+    if (!window->surface || window->surface->pixels != page[draw]) {
         return SDL_SetError("TinyVCMI: window surface is not the draw page");
     }
     /* Only drawing into this surface is carried to the other page.  It is
@@ -377,6 +407,9 @@ int TINYVCMI_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
         TV_VID_BASE = (uint32_t)(uintptr_t)page[0];
         TV_VID_CTRL = 1;
         shown = 1;
+        draw = 0;
+        stale[0] = stale[1] = 0;
+        last_full = 1;      /* the first frame is the whole screen */
         (void)SDL_TinyVCMIDirtyRect(&dirty);   /* the first frame is the whole screen */
         return 0;
     }
@@ -394,20 +427,51 @@ int TINYVCMI_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
         return 0;
     }
 
+    /* A frame that repainted the whole screen leaves nothing for the other
+       page to hold, so the copy below can be skipped for it.  99 per cent
+       rather than all of it: a full repaint's dirty rectangle is the window
+       minus whatever the window manager clipped. */
+    full = ((long)dirty.w * dirty.h) * 100 >= (long)TV_VID_WIDTH * TV_VID_HEIGHT * 99;
+
+    /* If the last frame was drawn over a page that was not level with the one
+       before it, and this frame did not repaint everything, the rest of this
+       page still shows the older frame: put the untouched pixels right before
+       showing it.  This costs a copy, and it happens only on the frame after
+       the screen stops repainting in full. */
+    if (stale[draw] && !full) {
+        copy_complement(page[draw], page[1 - draw], &dirty);
+        tv_dcache_wbinval();
+    }
+    stale[draw] = 0;
+
     /* Show the page just drawn: it holds the whole frame, so the raster never
-       sees an update part drawn. */
-    TV_VID_BASE = (uint32_t)(uintptr_t)page[0];
+       sees an update part drawn.  It stays on screen while the next frame is
+       drawn into the other page, because the program is pointed at that one
+       below -- which is the saving: nothing is copied when the frame
+       repainted everything. */
+    TV_VID_BASE = (uint32_t)(uintptr_t)page[draw];
     flip_wait();
 
-    /* Carry what changed onto the other page while it is off screen, so the
-       next frame's drawing into page 0 cannot be seen either. */
-    copy_rect(page[1], page[0], &dirty);
-    tv_dcache_wbinval();
+    /* Hand the next frame the other page.  Where the frame repainted
+       everything, the older content is about to be overwritten anyway and
+       copying 3.7 MB (AE350-010: 881.8 cycles a 32-byte line, 135 ms a
+       screen) buys nothing; where it did not, the other page is brought level
+       with what changed, which is what keeps a partial redraw correct. */
+    if (last_full) {
+        stale[1 - draw] = 1;
+    } else {
+        copy_rect(page[1 - draw], page[draw], &dirty);
+        tv_dcache_wbinval();
+        stale[1 - draw] = 0;
+    }
+    last_full = full;
 
-    /* And show that page, which now matches, for the interval the next frame
-       draws in; it is the same picture, so the flip is invisible. */
-    TV_VID_BASE = (uint32_t)(uintptr_t)page[1];
-    flip_wait();
+    SDL_TinyVCMIRebase(page[draw], page[1 - draw], TV_VID_STRIDE);
+    /* SDL's window surface is made by the video core, not by
+       SDL_CreateRGBSurfaceFrom, so the rebase above does not reach it. */
+    window->surface->pixels = (void *)page[1 - draw];
+    window->surface->pitch = TV_VID_STRIDE;
+    draw = 1 - draw;
     return 0;
 }
 

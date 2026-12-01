@@ -1,6 +1,6 @@
 --- a/src/render/software/SDL_render_sw.c
 +++ b/src/render/software/SDL_render_sw.c
-@@ -50,6 +50,118 @@
+@@ -50,6 +50,181 @@
      SDL_Surface *window;
  } SW_RenderData;
  
@@ -64,6 +64,69 @@
 +    tinyvcmi_watched_pixels = surface ? surface->pixels : NULL;
 +}
 +
++/* Surfaces made over the frame page's memory -- the program's screen surface
++ * and the zero-copy texture's -- by SDL_CreateRGBSurfaceFrom.  When the driver
++ * swaps which page the program draws into, every one of them has to be
++ * pointed at the new page; that is the whole of SDL_TinyVCMIRebase, and it is
++ * what lets the driver skip copying the frame instead of moving 3.7 MB of
++ * DDR3 through the A25 every frame (AE350-010 measures 881.8 cycles for one
++ * 32-byte copy, which is 135 ms a screen). */
++typedef struct tinyvcmi_alias
++{
++    struct tinyvcmi_alias *next;
++    SDL_Surface *surface;
++} tinyvcmi_alias;
++
++static tinyvcmi_alias *tinyvcmi_aliases = NULL;
++
++void SDL_TinyVCMIRegisterAlias(SDL_Surface *surface)
++{
++    tinyvcmi_alias *a;
++
++    if (!surface) {
++        return;
++    }
++    a = (tinyvcmi_alias *)SDL_malloc(sizeof(*a));
++    if (!a) {
++        return;
++    }
++    a->surface = surface;
++    a->next = tinyvcmi_aliases;
++    tinyvcmi_aliases = a;
++}
++
++void SDL_TinyVCMIUnregisterAlias(SDL_Surface *surface)
++{
++    tinyvcmi_alias **pp = &tinyvcmi_aliases;
++
++    while (*pp) {
++        if ((*pp)->surface == surface) {
++            tinyvcmi_alias *dead = *pp;
++            *pp = dead->next;
++            SDL_free(dead);
++            return;
++        }
++        pp = &(*pp)->next;
++    }
++}
++
++/* Point every aliasing surface at the new page.  The program is not running
++ * while this is called: it is inside its own present. */
++void SDL_TinyVCMIRebase(void *from, void *to, int pitch)
++{
++    tinyvcmi_alias *a;
++
++    for (a = tinyvcmi_aliases; a; a = a->next) {
++        if (a->surface->pixels == from) {
++            a->surface->pixels = to;
++            a->surface->pitch = pitch;
++        }
++    }
++    if (tinyvcmi_watched_pixels == from) {
++        tinyvcmi_watched_pixels = to;
++    }
++}
++
 +/* Called from src/video/SDL_surface.c and SDL_fillrect.c: the program drew
 + * into the window surface.  This is how VCMI's drawing is seen at all, since
 + * it blits into its screen surface rather than through the renderer. */
@@ -119,7 +182,7 @@
  static SDL_Surface *SW_ActivateRenderer(SDL_Renderer *renderer)
  {
      SW_RenderData *data = (SW_RenderData *)renderer->driverdata;
-@@ -218,6 +330,14 @@
+@@ -218,6 +393,14 @@
  
  static int SW_QueueDrawPoints(SDL_Renderer *renderer, SDL_RenderCommand *cmd, const SDL_FPoint *points, int count)
  {
@@ -134,7 +197,7 @@
      SDL_Point *verts = (SDL_Point *)SDL_AllocateRenderVertices(renderer, count * sizeof(SDL_Point), 0, &cmd->data.draw.first);
      int i;
  
-@@ -237,6 +357,14 @@
+@@ -237,6 +420,14 @@
  
  static int SW_QueueFillRects(SDL_Renderer *renderer, SDL_RenderCommand *cmd, const SDL_FRect *rects, int count)
  {
@@ -149,7 +212,7 @@
      SDL_Rect *verts = (SDL_Rect *)SDL_AllocateRenderVertices(renderer, count * sizeof(SDL_Rect), 0, &cmd->data.draw.first);
      int i;
  
-@@ -259,6 +387,15 @@
+@@ -259,6 +450,15 @@
  static int SW_QueueCopy(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL_Texture *texture,
                          const SDL_Rect *srcrect, const SDL_FRect *dstrect)
  {
@@ -165,7 +228,7 @@
      SDL_Rect *verts = (SDL_Rect *)SDL_AllocateRenderVertices(renderer, 2 * sizeof(SDL_Rect), 0, &cmd->data.draw.first);
  
      if (!verts) {
-@@ -293,6 +430,15 @@
+@@ -293,6 +493,15 @@
                            const SDL_Rect *srcrect, const SDL_FRect *dstrect,
                            const double angle, const SDL_FPoint *center, const SDL_RendererFlip flip, float scale_x, float scale_y)
  {
@@ -181,7 +244,7 @@
      CopyExData *verts = (CopyExData *)SDL_AllocateRenderVertices(renderer, sizeof(CopyExData), 0, &cmd->data.draw.first);
  
      if (!verts) {
-@@ -719,6 +865,9 @@
+@@ -719,6 +928,9 @@
                  const Uint8 g = cmd->data.color.g;
                  const Uint8 b = cmd->data.color.b;
                  const Uint8 a = cmd->data.color.a;
