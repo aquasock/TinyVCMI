@@ -2153,3 +2153,33 @@ Five repositories in this ecosystem remain broken by the same deletion and are r
 - User Test: N/A
 
 ---
+
+## 61 COMMIT Unreleased 2026-11-30T21:02:22-07:00
+
+#### Coming From:
+
+Unreleased b4970e9
+
+#### Purpose:
+
+Carry what TinyExult established back into this project's reference library, so work here resumes with the sibling project's findings rather than rediscovering them.
+
+#### Outcome:
+
+Five records were added to `.ai/core-reference.md`, each citing the TinyExult commit and record it came from, and this repository's reference now holds 126 records with every one in the fast index and every routed record present: DDR3-006 identifies entry 31's read fault as `fpga/ddr3_ctrl/ctrl_glue.v`'s hand-over, where command `0x3C 0x50` switches `sel_x` at once while `ddr3_bist`'s reads are still inside `ddr3_ctl`, so `ddr3_arb` pops tags it never pushed and its pointers stay out of step; the fault is harmless while only the CPU reads, which is why `ddr3_test` passed 1022 MiB on such loads, and fatal once the video fetcher reads too, each client then receiving the other's words. TinyExult's copy of the same file drains those reads before switching, proved by a hand-over-in-a-read-pass case in its simulation whose `MUT_HAND` mutant fails, and a diff of the two files shows exactly that block as the difference — so the fix is available and this repository's copy does not have it. TOOL-081 records that `SDL_GetTicks64` here returns microseconds where SDL counts milliseconds, read from this repository's own file, which TinyExult measured running Exult ten times too fast before correcting it, with the consequence for VCMI stated as unknown rather than assumed. TOOL-082 records placement reuse: a netlist whose cells carry an earlier build's `NEXTPNR_BEL` starts placement almost solved, 13 s against 1,381 s and byte-identical when nothing changed, with a patched placer for the partially bound clusters a stale placement produces; reuse was adopted in TinyExult and its limits — routing still follows the seed, and one reused seed in three failed placement — are recorded with it. TOOL-083 records that a clock on general routing fails on some placements and that the reported hold count predicts nothing, so TinyExult accepts an image only when every clock closes and a board gate passes; this repository has none of those checks, and the record says what they catch that a timing report cannot. VIDEO-004 records the 8-bit indexed page whose scaling and colouring the fabric does, the architecture behind TinyExult's threefold speed-up, together with its three traps: the block RAMs must be launched from falling-edge registers with `no_rw_check`, a single-buffered page can tear, and the engine's own scaler has to be bypassed. Nothing was ported, built or loaded: this cycle is the reference library only, and each record says what it has not confirmed here rather than implying it has. `.ai/core.md` was not changed. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled log entry was altered, validated the reference with every YAML block parsing, all 126 record IDs unique and inside a YAML block, and the fast index and the routing table covering exactly the same set, and checked this entry's six sections, ordering, prose, Status values, numbering and the active log's 61 of 100 entries.
+
+#### Next Steps:
+
+Work resumes here, and the first item is DDR3-006: carry TinyExult's hand-over drain, with the simulation gate and a sweep before an image is trusted, which also settles whether entry 31's fault is what has been limiting this port. Entry 58's remainder stands: the card's default `tinyvcmi.bin` is still the 2 Mbaud image while 5 Mbaud is the agreed default, and the map-view drawing and flicker of entry 56 are unchanged. TOOL-082's placement reuse would shorten every sweep and is worth adopting before a cycle that needs many seeds; TOOL-081's tick unit and TOOL-083's board gate each want their own cycle, since both change what every program or every image is measured against. VIDEO-004 is the largest and least certain: it is a fabric change plus an engine present, and whether VCMI's drawing model survives an indexed surface is not known.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---

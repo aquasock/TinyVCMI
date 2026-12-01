@@ -222,6 +222,11 @@ Topic IDs are the `record_id` prefix. An entry reserves a namespace; it does not
 | What did VCMI itself need to build and run on the AE350, and how far does it get? | TOOL | TOOL-078 |
 | Where does VCMI's time go on the A25, and how is it profiled? | TOOL | TOOL-079 |
 | What did the card cache change, and what costs the AI's turns now? | TOOL | TOOL-080 |
+| What is entry 31's read fault, and is there a fix? | DDR3 | DDR3-006 |
+| In what unit do the port's SDL ticks count? | TOOL | TOOL-081 |
+| Can a sweep start from an earlier build's placement? | TOOL | TOOL-082 |
+| Are a clock's hold failures and the picture acceptable, and how is an image accepted? | TOOL | TOOL-083 |
+| Can the fabric scale and colour an 8-bit page instead of the A25 drawing 32 bits? | VIDEO | VIDEO-004 |
 | Why did the Gowin control miss PCLK timing? | TOOL | TOOL-028 |
 | Which sources and licenses constrain reuse? | PROV | PROV-001 |
 
@@ -350,6 +355,11 @@ TOOL-080: "Keyed by path with STATs kept and 384 MiB of blocks, the card cache c
 TOOL-078: "VCMI 1.7.5 builds static with MiSTer's options and reaches its main menu on HDMI in about 12 minutes, given int32_t as int in the toolchain, its own code-page converter and event loop, /card and /ram directories, video-only SDL and 8 MiB thread stacks"
 TOOL-031: "LiteDRAM's control layer alone generates, synthesises and places in the open flow at ~1% of the LUTs, with none of TOOL-025's three gaps"
 TOOL-030: "Closed-page scatter READs do not reach the read capture in the open or the vendor build of the same RTL; no cadence, gate position or shared RCLKSEL recovers them, and failing READs return other rows' patterns"
+DDR3-006: "Entry 31's read fault is ctrl_glue's 0x3C 0x50 hand-over switching sel_x while the memory test's reads are still in ddr3_ctl, which leaves ddr3_arb's tags out of step; harmless while only the CPU reads, fatal once the video does; TinyExult's copy drains them first and this one does not"
+TOOL-081: "SDL_GetTicks64 returns microseconds where SDL counts milliseconds, so a program measuring time in ticks sees a thousandth of the interval; Exult ran ten times too fast on TinyExult's port until it was corrected"
+TOOL-082: "nextpnr restores each cell's bel from NEXTPNR_BEL and never moves it, so a netlist can start from an earlier build's placement: 13 s against 1,381 s, byte-identical when nothing changed, with a patched placer for partially bound clusters; placement is preserved but the seed's routing still varies"
+TOOL-083: "A clock on general routing fails on some placements and a hold count predicts nothing, so an image is accepted by closing every clock and passing a board gate that checks picture and audio, then the operator's eye and ear"
+VIDEO-004: "An 8-bit indexed page that the fabric scales and colours costs the A25 a byte a pixel, 230 KB a frame at 640x360 against 3.6 MB for 32 bits, and a palette rotation 256 writes; it is the architecture behind TinyExult's speed-up, with the block RAMs launched from falling-edge registers and no_rw_check"
 PROV-001: "Reuse source and interface ideas with their original license boundaries and attribution intact"
 ```
 
@@ -1953,6 +1963,71 @@ PROV-001: "Reuse source and interface ideas with their original license boundari
     - "Tang-PSX commit 61974ca, LICENSE and THIRD_PARTY.md"
     - "MiSTer-VCMI commit 76e1e1c, ATTRIBUTIONS.md"
   verification: "Repository license and attribution files were consulted. Exact file-level reuse has not begun, so the record remains SOURCED until a TinyVCMI THIRD_PARTY.md inventories actual imports."
+
+- record_id: DDR3-006
+  topic_id: DDR3
+  title: "Entry 31's read fault is the hand-over switching the controller while the memory test's reads are in flight"
+  status: VERIFIED
+  verified_date: 2026-11-30
+  statement: "Entry 31's read fault — a frame page read back with the raster on stopping on the fabric's STALL report, and later loads failing on a program's first access to 0x40000000 — is fpga/ddr3_ctrl/ctrl_glue.v's hand-over. Command 0x3C 0x50 sets cpu_own, which at once switches sel_x so ddr3_ctl's request port and its read returns (x_rvalid) belong to the AE350, and one PCLK later releases the x_ port's and ddr3_arb's reset; nothing stops ddr3_bist first or waits for the reads it has already given the controller. A read the test had in flight then returns as the AE350's, ddr3_arb pops a tag for it that it never pushed, and its read pointer stays ahead of its write pointer for good. The STALL report's ST word shows it: ddr3_arb's c_err set (a word returned to the CPU with no CPU read in flight), the CPU's in-flight count wrapped negative, t_w far below t_r. While only the CPU reads every stale tag names the CPU and the offset does no harm, which is why ddr3_test passed 1022 MiB on such loads; once the video fetcher reads too, each client receives the other's words, so the A25's cache-line fills get frame-buffer data and the program's code and data are replaced by the picture, and a reader whose word went elsewhere waits for ever. tools/tang_vcmi_up.sh hands over after a soak with the test still running, so whether a load is hit depends on the test's phase at that moment."
+  consequence: "The fix is measured and in TinyExult's copy of the same file: 0x50 first sets a `hand_req` that holds the test in reset, counts the reads ddr3_ctl took from it against the words it returned in an 8-bit `b_open`, and switches `cpu_own` only when none is left; the terms are registered first so cmd_ready reaches two flops and not the counter's adder, and a read taken in the last PCLK is in `b_took` so the switch waits for it too. TinyExult committed it as e3d43c3, proved it with a hand-over-in-a-read-pass case in tools/sim_ddr3_ctrl.sh whose MUT_HAND mutant, the old switch, fails, and the fix has since run every image that project shipped. This repository's copy is still the old one: diffing fpga/ddr3_ctrl/ctrl_glue.v against TinyExult's shows exactly that block. Carrying it back is a change to the DDR3 controller, so it wants its own cycle with the simulation gate and a sweep before an image is trusted, and the hand-over in tools/tang_vcmi_up.sh stays as it is until then — the fault is not the script's, and stopping the test first only narrows the window rather than closing it."
+  sources:
+    - "TinyExult commit 2bab380 (core-log entry 3), which identified it, and e3d43c3 (entry 4), which fixed it"
+    - "TinyExult fpga/ddr3_ctrl/ctrl_glue.v: hand_req, b_took, b_ret, b_open and the MUT_HAND mutant"
+    - "TinyVCMI .ai/core-log.md entry 31, its STALL report, and this repository's fpga/ddr3_ctrl/ctrl_glue.v, which lacks the drain"
+  verification: "The mechanism was read from both copies of the file, and the fault's signature from the STALL report entry 31 records: c_err set, the CPU's in-flight count negative and t_w below t_r with the video disabled. TinyExult reproduced the consequence on the board — the A25's memory overwritten by the frame buffer's contents, its own clear colour 0xff000000 in Exult's case — and its fix has run on that board since 2026-11-30. Not confirmed here: no image of this repository has been built or loaded with the fix, so this record's claim about this project is that the mechanism and the repair are established, not that this board has run the repaired controller."
+
+- record_id: TOOL-081
+  topic_id: TOOL
+  title: "The port's SDL_GetTicks64 returns microseconds, where SDL and its callers count milliseconds"
+  status: VERIFIED
+  verified_date: 2026-11-30
+  statement: "firmware/sdl/SDL_systimer_tinyvcmi.c returns tv_cycles64() / (TV_CORE_HZ / 1000000u) from SDL_GetTicks64, which is microseconds, with the comment that a 60 Hz frame keeps its resolution; SDL's contract and every caller treat ticks as milliseconds. SDL_GetPerformanceCounter and SDL_GetPerformanceFrequency beside it are a frame counter and TV_CORE_HZ, which is consistent, so only the tick pair is wrong."
+  consequence: "Any program that measures elapsed time in ticks sees a thousandth of the real interval: a 166 ms frame reads as 0.166 ms. Exult's frame limiter, SDL_Delay(10 - ...), therefore never waited and the game ran about ten times too fast until TinyExult corrected it (its TOOL-082); VCMI has not shown a fault from it, which says something about how VCMI uses ticks rather than about the unit. Fixing it is a change to the SDL port every program shares, so it wants a cycle that rebuilds SDL and tests the programs that use timing — VCMI's frame pacing and the AI's turn budget among them — rather than a one-line edit made in passing. A program ported from TinyExult or written against SDL's documented unit will misbehave on this port until it is fixed."
+  sources:
+    - "TinyVCMI firmware/sdl/SDL_systimer_tinyvcmi.c: SDL_GetTicks64, SDL_GetPerformanceCounter, SDL_GetPerformanceFrequency"
+    - "TinyExult commit 471b039 (core-log entry 5) and .ai/core-reference.md TOOL-082, which measured the consequence and corrected it there"
+  verification: "Read from this repository's file, which still divides by a microsecond; the consequence was measured in TinyExult, where Exult ran about ten times too fast and the operator confirmed the corrected build."
+
+- record_id: TOOL-082
+  topic_id: TOOL
+  title: "A build can start from an earlier build's placement, which cuts placement to seconds"
+  status: VERIFIED
+  verified_date: 2026-11-30
+  statement: "nextpnr restores every cell's binding from the NEXTPNR_BEL attribute in the json and both of its placers then treat a bound cell as fixed, so a netlist whose cells carry an earlier build's bel names starts placement almost solved. TinyExult's tools/reuse_place.py copies them, matching by cell name and type and leaving the .cst's cells and the bel families the placer does not own alone. An unchanged netlist reproduces exactly: 116,027 of 116,027 placed cells on the identical bel, and the same binary through the normal flow produced a byte-identical bitstream. A stale placement arrives with partially bound clusters, whose members the packer created, so the patched placer (tools/nextpnr_reuse.patch, normalise_clusters) makes every cluster wholly bound or wholly free before it reads the design; without it nextpnr throws. Placement fell from 1,381 s to 13 s and a seed's place, route and pack from about 28 minutes to 5m01s."
+  consequence: "This repository's sweeps have the same cost and could be shortened the same way: its tools/ae350_ddr3_sweep.sh and tools/ddr3_ctrl_sweep.sh place each seed from scratch. Adoption is a toolchain change before it is an RTL change — the patch needs a nextpnr built with tools/nextpnr_reuse.sh, which copies the fork's working tree and records its local changes beside the build, and the sweep needs a REUSE_FROM to name the seed to reuse. It preserves placement but not routing: routing still follows the seed, so a clock on general routing can still fail on one seed and pass on another, and one reused seed in three failed placement outright for want of room at one tile. The gain is iteration speed and a smaller placement lottery, not a fix for either."
+  sources:
+    - "TinyExult commit e8dca01 (core-log entry 12) and .ai/core-reference.md TOOL-085"
+    - "TinyExult tools/reuse_place.py, tools/nextpnr_reuse.sh, tools/nextpnr_reuse.patch and tools/ae350_ddr3_sweep.sh (REUSE_FROM)"
+    - "nextpnr-mathieufro common/kernel/basectx.cc (attributesToArchInfo) and common/place/placer_heap.cc"
+  verification: "Measured in TinyExult on x8 seed 9's own netlist: placement 1,381 s to 13.4 s, the control build's image byte-identical to its deployed one, and a 5m01s full reuse build whose clocks all closed and whose image passed tools/board_gate.sh. Not tested there, and so not known here: reuse onto a netlist whose RTL actually changed, which is the case the feature exists for."
+
+- record_id: TOOL-083
+  topic_id: TOOL
+  title: "A clock on general routing fails on some placements, and an image is accepted by a gate rather than by its timing report"
+  status: VERIFIED
+  verified_date: 2026-11-30
+  statement: "On the AE350 image the pixel clock runs on general routing, because only PLL_L[0]'s and PLL_R[0]'s clock-plane wires have pips onward to the spines and the HDMI PLL is at PLL_R[3] (TOOL-075). So its skew varies with the placement: TinyExult measured up to 2.11 ns between flops of one domain and 1.07 ns within one tile, and in 36 seeds of one netlist no seed both closed every clock and had zero hold violations. The reported hold count predicted nothing on the board: seeds with 13 and 15 violations passed, while one with a single violation lost HDMI audio while its picture was clean. Where a hold landed decided whether it showed at all — one into the video block RAM's write-address bit 4 slipped the picture into blocks of 32 pixels, one into a green channel's top bit was a one-pixel line."
+  consequence: "A placement is a sample of the clock's skew, so an image cannot be accepted on its nextpnr report alone: TinyExult accepts one only when every clock closes and tools/board_gate.sh passes, which uploads the image, checks DDR3 training, runs the picture check at both scales and records the HDMI audio for a dropout test, and then the operator's eye and ear. This repository has none of those checks — no board_gate.sh, no picture checker, no audio checker — so a seed here is accepted on its timing report and the operator's look. Their value is that they catch what the report cannot: a whole wrong palette entry passed a spike counter, and a seed with zero underruns cut its audio out every half second. Adopting them means adopting the tools as well as the rule, since each was proved both ways on a known-good and a known-bad recording before it was trusted."
+  sources:
+    - "TinyExult commit 6b1c13a (core-log entry 11), f8b62c8 (entry 6) and .ai/core-reference.md TOOL-084, VIDEO-005, VIDEO-007 and AUDIO-005"
+    - "TinyExult tools/board_gate.sh, tools/vid8_check.py, tools/audio_check.py and tools/ddr3_sta.py"
+    - "TinyExult build/ae350/x8 to x10 nextpnr hold reports, not committed"
+  verification: "Measured in TinyExult across 36 seeds of one RTL and on its board, with the checks proved both ways against recordings the operator also judged. This repository's own pixel clock is on the same general routing, so the exposure is the same; whether any of its seeds has shipped a picture or audio fault of this kind has not been established, and the tools were not run here."
+
+- record_id: VIDEO-004
+  topic_id: VIDEO
+  title: "An 8-bit indexed frame that the fabric scales and colours costs the A25 a twentieth of a 32-bit one"
+  status: VERIFIED
+  verified_date: 2026-11-30
+  statement: "TinyExult's answer to the A25 drawing 32-bit 1280x720 in software — the cost TOOL-079 and VCMI-004 measure, and the reason this port's map view is slow and its menus flicker — is to let the A25 write an 8-bit page of palette indexes and have the fabric scale and colour it. Its video unit takes a 320x180 or 640x360 page at a BASE multiple of 32 in the DDR3, fetches it, looks each byte up in a 256-entry palette held in registers and writes the scaled pixel to HDMI; the A25 copies only the rectangle the engine changed, 230 KB at most for a 640x360 frame against 3.6 MB for a 32-bit one, and a palette rotation is 256 register writes rather than a redraw, which is what makes cycling water, fire and fades cheap. The unit is 1.6 ms a frame at 320x180 on the A25's side, and the page's BASE and mode are taken at the next vertical blank so a page can be flipped between frames."
+  consequence: "This is the architectural saving available to VCMI's drawing cost, and it is a fabric change rather than an engine one: the video unit gains the mode, its palette and an integer scaler, and the engine gains a present that copies its indexed buffer instead of scaling to 32 bits. It is also where the traps are. The block RAMs that hold the line must be launched from falling-edge registers with no_rw_check, or Yosys's read-first write delay puts rising-edge registers at their pins and the pixel clock's skew races them (VIDEO-005, VIDEO-007). The page is single-buffered unless the engine flips it, so a program that writes while the raster scans can tear. And Exult's own scaler had to be bypassed for the engine to draw into the small buffer at all — a VCMI present would need the same treatment, which its 1280x720 surface does not naturally allow."
+  sources:
+    - "TinyExult commit e3d43c3 (core-log entry 4), .ai/core-reference.md VIDEO-004 and VIDEO-007, and firmware/apps/exult/video8.cpp"
+    - "TinyExult fpga/ae350_ddr3/exts_video.sv (CTRL bit 1, PAL at 0xe8010018, STATUS) and fpga/ae350_ddr3/video_ddr3.v"
+    - "TinyVCMI .ai/core-reference.md VCMI-004 and TOOL-079, this port's measured drawing cost"
+  verification: "Measured in TinyExult on the board: the operator reported the port about three times faster with no flicker when the 8-bit mode replaced the 32-bit copy, a 320x180 frame drawn in 1.6 ms and the palette loaded in 41 us, 60 fps with LATE 0 while the palette rotated every frame. Its simulation bench checks every pixel of nine frames across both scales. Not done here: no attempt to give VCMI an indexed surface, and whether its drawing model survives one is unknown."
+
 ```
 
 ---
