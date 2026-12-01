@@ -81,4 +81,13 @@ for m in tag:MUT_TAG pair:MUT_PAIR disparity:MUT_DISP load:MUT_LOAD; do
     if [[ $line == FAIL* ]]; then echo "PASS  the ${m%%:*} mutant fails: $line"
     else echo "FAIL  the ${m%%:*} mutant passes: $line"; rc=1; fi
 done
+# The line buffers' launch, the fault the board showed on 2026-12-01 as
+# vertical lines (VIDEO-004, VIDEO-007).  VID_RAM_SKEW clocks the RAMs 1 ns
+# after pix_clk, as the pixel clock's skew on general routing does; with the
+# inputs launched from falling-edge DFFN the picture must be unchanged, and
+# with MUT_POSLAUNCH, the old rising-edge launch, the same skew must break it.
+line=$(vrun skew -DVID_RAM_SKEW); echo "$line"; [[ $line == PASS* ]] || rc=1
+line=$(vrun poslaunch -DVID_RAM_SKEW -DMUT_POSLAUNCH)
+if [[ $line == FAIL* ]]; then echo "PASS  the poslaunch mutant fails under the RAM skew: $line"
+else echo "FAIL  the poslaunch mutant passes under the RAM skew: $line"; rc=1; fi
 exit $rc

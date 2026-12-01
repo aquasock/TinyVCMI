@@ -105,6 +105,41 @@ module vid_fetch #(
 `endif
 endmodule
 
+// ---- a falling-edge register for the RAMs' inputs ---------------------------
+// Instantiated DFFN, not always @(negedge): TOOL-051 records synth_gowin
+// folding enable or reset into such a register and building a rising-edge
+// DFFRE behind a LUT1 inverting the clock on fabric routing, which is the
+// opposite of what this is for.  fpga/ae350_ddr3/top.v's bnd_ff is the same
+// rule for one bit, and tools/ddr3_boundary_check.py refuses a LUT on a clock.
+`ifdef MUT_POSLAUNCH
+// the mutant: the old launch, straight from the rising-edge registers, which
+// the video bench must fail under VID_RAM_SKEW (TinyExult VIDEO-007)
+module vid_negff #(parameter integer W = 1) (
+    input  wire         clk,
+    input  wire [W-1:0] d,
+    output wire [W-1:0] q
+);
+    assign q = d;
+endmodule
+`else
+module vid_negff #(parameter integer W = 1) (
+    input  wire         clk,
+    input  wire [W-1:0] d,
+    output wire [W-1:0] q
+);
+`ifdef YOSYS
+    genvar i;
+    generate for (i = 0; i < W; i = i + 1) begin : b
+        DFFN ff (.CLK(clk), .D(d[i]), .Q(q[i]));
+    end endgenerate
+`else
+    reg [W-1:0] r = {W{1'b0}};
+    always @(negedge clk) r <= d;
+    assign q = r;
+`endif
+endmodule
+`endif
+
 // ---- the pixel clock: raster, line buffers, the FIFO's read side ------------
 module vid_pix #(
     parameter integer WORDS = 160
@@ -163,11 +198,52 @@ module vid_pix #(
     reg [7:0]  words_in = 8'd0;             // of this request
 
     // the line buffers: pixel pair p of buffer b at {b, p}, even and odd
+    // no_rw_check: without it Yosys emulates read-first by delaying every
+    // write a clock through rising-edge registers at the RAM's pins, after
+    // the ones this unit builds, and those were the registers that raced the
+    // pixel clock's skew (VIDEO-007).  With it the RAMs take the launch below
+    // and nothing else.
+    (* no_rw_check *)
     reg [23:0] even_mem [0:2047];
+    (* no_rw_check *)
     reg [23:0] odd_mem  [0:2047];
     reg [23:0] even_q = 24'd0, odd_q = 24'd0;
     wire       pair_last = (wsub == 2'd3);
     wire       pop = filling && f_any && (!wv || pair_last);
+
+    // Every input of the two line buffers -- write enable, address and data,
+    // and read address -- reaches them through a falling-edge register
+    // (vid_negff).  pix_clk is on general routing, because hdmi_pll's outputs
+    // reach no global clock (TOOL-075), so it arrives at the RAMs after the
+    // flip-flops that feed them; launched on the same rising edge an input
+    // could change before the RAM had taken its old value, a hold race that
+    // writes a pixel pair to the wrong column -- the vertical lines seen on
+    // the board on 2026-12-01 -- varying by seed (VIDEO-004, VIDEO-007).
+    // Launched on the falling edge each input holds for half a period after
+    // the rising edge the RAM takes it on, and the RAM sees on edge N + 1
+    // what was computed on edge N, which is what the registers that sample
+    // beside it see too, so the unit's picture is unchanged clock for clock.
+    wire        ram_clk;
+`ifdef VID_RAM_SKEW
+    // the bench clocks the RAMs 1 ns after pix_clk, as the board's routing does
+    assign #1 ram_clk = pix_clk;
+`else
+    assign ram_clk = pix_clk;
+`endif
+    wire        lb_we;
+    wire [10:0] lb_wa, lb_ra;
+    wire [23:0] lb_wde, lb_wdo;
+`ifdef MUT_PAIR
+    wire [23:0] wde_now = wd[64*wsub + 32 +: 24];       // the pair swapped
+    wire [23:0] wdo_now = wd[64*wsub +: 24];
+`else
+    wire [23:0] wde_now = wd[64*wsub +: 24];
+    wire [23:0] wdo_now = wd[64*wsub + 32 +: 24];
+`endif
+    vid_negff #(.W(1 + 1 + 10 + 24 + 24 + 11)) ram_in (
+        .clk(pix_clk),
+        .d({wv, wbuf, wptr, wde_now, wdo_now, cy[0], cx[10:1]}),
+        .q({lb_we, lb_wa, lb_wde, lb_wdo, lb_ra}));
 
     // the visible line's next visible and its buffer
     wire       want = (cy == V_TOTAL - 1) || (cy < V_ACTIVE - 1);
@@ -214,17 +290,11 @@ module vid_pix #(
             words_in <= 8'd0;
         end
 
-        // the FIFO's words into the line buffer, a pixel pair a clock
+        // the FIFO's words into the line buffer, a pixel pair a clock; the
+        // buffer's own write is in the pix_clk block below, from ram_in
         wg_s1 <= f_wg;
         wg_s2 <= wg_s1;
         if (wv) begin
-`ifdef MUT_PAIR
-            even_mem[{wbuf, wptr}] <= wd[64*wsub + 32 +: 24];   // the pair swapped
-            odd_mem[{wbuf, wptr}]  <= wd[64*wsub +: 24];
-`else
-            even_mem[{wbuf, wptr}] <= wd[64*wsub +: 24];
-            odd_mem[{wbuf, wptr}]  <= wd[64*wsub + 32 +: 24];
-`endif
             wptr <= wptr + 1'b1;
             wsub <= wsub + 1'b1;
             if (pair_last) begin
@@ -244,9 +314,8 @@ module vid_pix #(
             f_rg <= b2g(f_r + 1'b1);
         end
 
-        // display: read both banks at the pair, choose the half
-        even_q <= even_mem[{cy[0], cx[10:1]}];
-        odd_q  <= odd_mem[{cy[0], cx[10:1]}];
+        // display: the buffers' outputs are in even_q/odd_q from the RAM
+        // block below; choose the half
         de1 <= (cx < H_ACTIVE) && (cy < V_ACTIVE);
         hs1 <= (cx >= HS_START) && (cx < HS_END);
         vs1 <= (cy >= VS_START) && (cy < VS_END);
@@ -268,6 +337,20 @@ module vid_pix #(
             f_rg <= 4'd0;
             late <= 16'd0;
         end
+    end
+
+    // The line buffers, one write port and one registered read, both on the
+    // pixel clock (tools/ae350_clock_check.py refuses one on two clocks), and
+    // every input through ram_in from the falling edge.  Yosys infers a
+    // single BRAM per memory from this shape, which is what the seed's BSRAM
+    // count already shows; no_rw_check above keeps it to exactly this.
+    always @(posedge ram_clk) begin
+        if (lb_we) begin
+            even_mem[lb_wa] <= lb_wde;
+            odd_mem[lb_wa]  <= lb_wdo;
+        end
+        even_q <= even_mem[lb_ra];
+        odd_q  <= odd_mem[lb_ra];
     end
 endmodule
 

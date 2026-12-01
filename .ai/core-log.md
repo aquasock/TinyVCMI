@@ -2246,3 +2246,36 @@ None.
 - User Test: PASS
 
 ---
+
+## 64 COMMIT Unreleased 2026-12-01T09:47:12-07:00
+
+#### Coming From:
+
+Unreleased eee6f3d
+
+#### Purpose:
+
+Adopt TinyExult's placement reuse and then carry its video line-buffer launch fix here, because the vertical lines entry 63 recorded are the hold race that fix removes.
+
+#### Outcome:
+
+Both landed, and `build/ae350/n1/s6/ctrl.bin` (`feef57a3…6efb93d76`) is on the board with the picture the operator called correct, no distortion beyond the flicker this port has always shown. The tooling came first, as the operator chose: `tools/reuse_place.py` is TinyExult's, unchanged but for its docstring, and its bel-family filter was checked against this repository's own routed design, which carries exactly the six families the placer owns; `tools/ae350_ddr3_sweep.sh` gained `REUSE_FROM`, resolved before its `cd` because a relative path was read from inside the output directory and refused on the first attempt, and it requires a nextpnr built with `tools/nextpnr_reuse.patch` before it will run. Measured: an unchanged netlist reproduced seed 13's placement at 0.9912 coverage, placement falling from 1448.58 s to 3.67 s in a 5m22s seed, which is TOOL-082's claim reproduced here; and the case TOOL-082 left untested — reuse onto a netlist whose RTL changed — was then measured when the video fix renamed the cells around the RAMs, reaching only 0.7800 coverage, which `reuse_place.py` refused against `--min-fraction 0.95`, so a changed netlist is not a reuse case and the guard stops the sweep rather than measuring a half-stale placement. The fix itself is `fpga/ae350_ddr3/video_ddr3.v`: every input of the two line buffers — write enable, write address, write data and read address, 71 bits — now reaches them through an instantiated `DFFN` on the falling edge (`vid_negff`), and both memories carry `(* no_rw_check *)`, which is VIDEO-005's rule and TOOL-051's requirement that a falling-edge register be a `DFFN` straight from the clock and not an `always @(negedge)` that synth_gowin can fold a rising-edge cell behind a LUT into. `tools/sim_ae350_ddr3.sh` gained `skew`, which clocks the RAMs 1 ns late through `VID_RAM_SKEW` and passes, and `poslaunch`, the old rising-edge launch under the same skew, which fails at 10 pixel errors; the base bench and the pre-existing tag, pair, disparity and load mutants are unchanged. The build gate is now fatal rather than advisory, on the operator's approval, after it cost a cycle: `build/ae350/v1` was accepted with `bus_clk` 100.72 and `mclk` 1242.24 from `nextpnr-mathieufro`, which carries no `genfix/chipdb.bba`, and the same RTL rebuilt against `nextpnr-tinyvcmi-arcs` reported `bus_clk` 69.88, a failure — the 1242.24 MHz figure being what TinyExult's entry 11 identified as an unpatched-nextpnr artifact, so v1's timing was fiction and it was never deployed. Because the fix changes the netlist, seed 13's own placement was gone and a sweep was needed: 8 seeds in `build/ae350/n1` against the patched chipdb, of which 5 closed every clock (1, 2, 4, 5 and 6) and 3 failed on `bus_clk` or `pclk` (3, 7 and 8). Seed 6 was chosen because it is the first placement seen in either project to both close every clock and report zero hold violations of any kind — the combination TOOL-083 records that no seed of TinyExult's 36 managed, now reachable because the negff removes the race that produced those violations. On the board it trained `error 0, lanes locked 1111, 422 trials, write alignment d 1 b 2` on the first poll of a cold boot, handed over with 25 memory-test passes and `lane errors [0, 0, 0, 0]`, and VCMI initialized in 102480 ms and reached its menu with no `STALL`, no `NOBOOT` and no `BAD TRAP`. Entry 63's open question about load is also answered: on the pre-fix image the operator started a scenario and finished a battle, the log showing `BattleAI` opened and `Music/LoseCombat` reached, with no `STALL`, `NOBOOT` or `BAD TRAP` in that session either, so the hand-over drain holds under the load entry 31's fault needed. TOOL-082 and TOOL-083 were revised with these measurements and VIDEO-005 was added, the reference now holding 127 records, all parsed, unique, and in the fast index. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled log entry was altered, validated every YAML block in the reference, and checked this entry's six sections and their canonical order, prose in Outcome and Next Steps, allowed Status values, and that the active log holds 64 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+The card's default `/root/cores/console138k/tinyvcmi.bin` is still the 2 Mbaud image that entry 58 left, while 5 Mbaud is the agreed default and `build/ae350/n1/s6` is the image that drew correctly; replacing it wants the operator's agreement and a name, the board being in 2-wire mode and free. The picture's remaining flicker is the map view's patches and blits that entry 56 listed, and it is now the first visual fault in the port that is not a hold race, so it wants profiling before any change. `tools/tang_vcmi_up.sh`'s training gate still samples once and misreports an image that trains a moment late, which cost this project two wrong readings of seeds 13 and 16 before entry 63 corrected them, and it should sample until the state is terminal. This repository still has no `board_gate.sh`, `vid8_check.py` or `audio_check.py`, so a seed here is accepted on its timing report and the operator's eye rather than by the gate TOOL-083 describes, and seed 6's picture was judged that way. `nextpnr-mathieufro` remains the default `NEXTPNR_HIMBAECHEL` in `tools/openflow_env.sh` and is now refused by the sweep rather than quietly used, so a default worth fixing is a one-line change to that file and was left out of this cycle. TOOL-081's tick unit, TOOL-083's audio side, and the map-view drawing cost of entry 56 all stand open.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/video_ddr3.v
+- tools/ae350_ddr3_sweep.sh
+- tools/reuse_place.py
+- tools/sim_ae350_ddr3.sh
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

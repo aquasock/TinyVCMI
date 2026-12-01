@@ -227,6 +227,7 @@ Topic IDs are the `record_id` prefix. An entry reserves a namespace; it does not
 | Can a sweep start from an earlier build's placement? | TOOL | TOOL-082 |
 | Are a clock's hold failures and the picture acceptable, and how is an image accepted? | TOOL | TOOL-083 |
 | Can the fabric scale and colour an 8-bit page instead of the A25 drawing 32 bits? | VIDEO | VIDEO-004 |
+| Why does the picture carry thin vertical lines or smear into stripes, and how is it fixed? | VIDEO | VIDEO-005 |
 | Why did the Gowin control miss PCLK timing? | TOOL | TOOL-028 |
 | Which sources and licenses constrain reuse? | PROV | PROV-001 |
 
@@ -360,6 +361,7 @@ TOOL-081: "SDL_GetTicks64 returns microseconds where SDL counts milliseconds, so
 TOOL-082: "nextpnr restores each cell's bel from NEXTPNR_BEL and never moves it, so a netlist can start from an earlier build's placement: 13 s against 1,381 s, byte-identical when nothing changed, with a patched placer for partially bound clusters; placement is preserved but the seed's routing still varies"
 TOOL-083: "A clock on general routing fails on some placements and a hold count predicts nothing, so an image is accepted by closing every clock and passing a board gate that checks picture and audio, then the operator's eye and ear"
 VIDEO-004: "An 8-bit indexed page that the fabric scales and colours costs the A25 a byte a pixel, 230 KB a frame at 640x360 against 3.6 MB for 32 bits, and a palette rotation 256 writes; it is the architecture behind TinyExult's speed-up, with the block RAMs launched from falling-edge registers and no_rw_check"
+VIDEO-005: "Vertical lines and smears come from the line buffers' inputs launching on pix_clk's rising edge into RAMs that pix_clk reaches late; instantiated DFFN on the falling edge plus no_rw_check removes the hold race, and the picture is unchanged clock for clock"
 PROV-001: "Reuse source and interface ideas with their original license boundaries and attribution intact"
 ```
 
@@ -2000,7 +2002,7 @@ PROV-001: "Reuse source and interface ideas with their original license boundari
     - "TinyExult commit e8dca01 (core-log entry 12) and .ai/core-reference.md TOOL-085"
     - "TinyExult tools/reuse_place.py, tools/nextpnr_reuse.sh, tools/nextpnr_reuse.patch and tools/ae350_ddr3_sweep.sh (REUSE_FROM)"
     - "nextpnr-mathieufro common/kernel/basectx.cc (attributesToArchInfo) and common/place/placer_heap.cc"
-  verification: "Measured in TinyExult on x8 seed 9's own netlist: placement 1,381 s to 13.4 s, the control build's image byte-identical to its deployed one, and a 5m01s full reuse build whose clocks all closed and whose image passed tools/board_gate.sh. Not tested there, and so not known here: reuse onto a netlist whose RTL actually changed, which is the case the feature exists for."
+  verification: "Measured in TinyExult on x8 seed 9's own netlist: placement 1,381 s to 13.4 s, the control build's image byte-identical to its deployed one, and a 5m01s full reuse build whose clocks all closed and whose image passed tools/board_gate.sh. Not tested there, and so not known here: reuse onto a netlist whose RTL actually changed, which is the case the feature exists for. Revised 2026-12-01: measured in TinyVCMI, ported as tools/reuse_place.py with REUSE_FROM in tools/ae350_ddr3_sweep.sh — an unchanged netlist reproduced seed 13's placement at 0.9912 coverage in 2 s of copying, placement falling from 1448.58 s to 3.67 s for a whole seed in 5m22s, and the case this record left open was then measured: a netlist carrying the line-buffer launch fix, which renamed the cells around the RAMs, reached only 0.7800 coverage and reuse_place.py refused it against --min-fraction 0.95, so a changed netlist is not a reuse case and the guard stops the sweep rather than measuring a half-stale placement."
 
 - record_id: TOOL-083
   topic_id: TOOL
@@ -2013,7 +2015,7 @@ PROV-001: "Reuse source and interface ideas with their original license boundari
     - "TinyExult commit 6b1c13a (core-log entry 11), f8b62c8 (entry 6) and .ai/core-reference.md TOOL-084, VIDEO-005, VIDEO-007 and AUDIO-005"
     - "TinyExult tools/board_gate.sh, tools/vid8_check.py, tools/audio_check.py and tools/ddr3_sta.py"
     - "TinyExult build/ae350/x8 to x10 nextpnr hold reports, not committed"
-  verification: "Measured in TinyExult across 36 seeds of one RTL and on its board, with the checks proved both ways against recordings the operator also judged. This repository's own pixel clock is on the same general routing, so the exposure is the same; whether any of its seeds has shipped a picture or audio fault of this kind has not been established, and the tools were not run here."
+  verification: "Measured in TinyExult across 36 seeds of one RTL and on its board, with the checks proved both ways against recordings the operator also judged. This repository's own pixel clock is on the same general routing, so the exposure is the same; whether any of its seeds has shipped a picture or audio fault of this kind has not been established, and the tools were not run here. Revised 2026-12-01: the fault did appear here — h1 seed 9 smeared into stripes after about two minutes and h1 seed 13 drew correct art with thin vertical lines, against v0.2.0's clean picture, both following pix_clk hold violations into the video line buffer — and after VIDEO-005's launch fix, seed 6 of build/ae350/n1 is the first placement seen in either project to both close every clock and report zero hold violations of any kind, which no seed of TinyExult's 36 managed."
 
 - record_id: VIDEO-004
   topic_id: VIDEO
@@ -2027,6 +2029,20 @@ PROV-001: "Reuse source and interface ideas with their original license boundari
     - "TinyExult fpga/ae350_ddr3/exts_video.sv (CTRL bit 1, PAL at 0xe8010018, STATUS) and fpga/ae350_ddr3/video_ddr3.v"
     - "TinyVCMI .ai/core-reference.md VCMI-004 and TOOL-079, this port's measured drawing cost"
   verification: "Measured in TinyExult on the board: the operator reported the port about three times faster with no flicker when the 8-bit mode replaced the 32-bit copy, a 320x180 frame drawn in 1.6 ms and the palette loaded in 41 us, 60 fps with LATE 0 while the palette rotated every frame. Its simulation bench checks every pixel of nine frames across both scales. Not done here: no attempt to give VCMI an indexed surface, and whether its drawing model survives one is unknown."
+
+- record_id: VIDEO-005
+  topic_id: VIDEO
+  title: "The video line buffers' inputs must be launched from falling-edge DFFN with no_rw_check, or the pixel clock's skew writes pixels to the wrong column"
+  status: VERIFIED
+  verified_date: 2026-12-01
+  statement: "fpga/ae350_ddr3/video_ddr3.v's line buffers are inferred block RAMs whose write enable, write address, write data and read address were computed by rising-edge registers on pix_clk. pix_clk is on general routing because hdmi_pll's outputs reach no global clock (TOOL-075), so it arrives at the RAMs up to about 1.5 ns after it arrives at those registers, and nextpnr reports the difference as a hold violation on a RAM input pin: on h1 seed 13 all three of its pix_clk violations were clk-skew -1.05 ns into vpix.even_mem.0.1.CLKA, and seed 9's worst was -3.14 ns with 12 in soc.vid_late. Launched on the same rising edge, an input can change before the RAM has taken the previous cycle's value. Two changes end it: every RAM input is launched from an instantiated DFFN on the falling edge (vid_negff, 71 bits), so it holds for half a period after the rising edge the RAM takes it on, and both memories carry (* no_rw_check *), without which Yosys emulates read-first by delaying every write a clock through the rising-edge registers at the pins that race."
+  consequence: "The launch is semantically neutral — the RAM sees on edge N+1 what was computed on edge N, which is what the registers sampling beside it see — so the picture does not move clock for clock. It must be an instantiated DFFN and not always @(negedge): TOOL-051 records synth_gowin folding an enable or reset into such a register and building a rising-edge DFFRE behind a LUT1 inverting the clock on fabric routing. The symptom and the fix both scale with the pixel clock's skew, which is placement-determined, so the fault appears and disappears with the seed: on the board it was thin vertical lines at -1.05 ns and a full smear into stripes at -3.14 ns, against v0.2.0's clean picture at -0.96 ns. It is not a memory fault and not a frame-buffer one — the CPU sits idle writing nothing while the fabric misreads a static buffer. Removing the hold race does not put pix_clk on a global network; that is TOOL-075's open problem and this record does not close it."
+  sources:
+    - "fpga/ae350_ddr3/video_ddr3.v: vid_negff, ram_in, the no_rw_check memories and the ram_clk block"
+    - "fpga/ae350_ddr3/top.v: bnd_ff, this repository's existing DFFN/DFFNS rule, and TOOL-051"
+    - "TinyExult .ai/core-reference.md VIDEO-007 and core-log entry 11, which found the same race and the same two changes for its three RAMs"
+    - "build/ae350/h1/s9, h1/s13 and u2/s2 nextpnr hold reports; tools/sim_ae350_ddr3.sh's skew and poslaunch cases"
+  verification: "Proved in simulation and on the board. fpga/ae350_ddr3/tb_video.v with VID_RAM_SKEW, which clocks the RAMs 1 ns late as the board's routing does, passes with the fix and fails with MUT_POSLAUNCH, the old rising-edge launch, at 10 pixel errors; the base bench and the pre-existing tag, pair, disparity and load mutants are unchanged. On the board, build/ae350/n1/s6 — the fix, seed 6, built against the patched chipdb — closes every clock and reports zero hold violations of any kind, trains d 1 b 2 in 422 trials, hands over with 25 memory-test passes and zero lane errors, and the operator reported the picture correct with no distortion beyond the flicker this port has always shown."
 
 ```
 

@@ -24,6 +24,13 @@
 # $out/s<N>/sta.json, so tools/ddr3_sta.py can list every failing endpoint
 # rather than nextpnr's worst path per clock pair.  $TINYVCMI_SWEEP_EXTRA is
 # appended to nextpnr's arguments for every seed, for other diagnostics.
+# REUSE_FROM=DIR starts each seed from an earlier build's placement instead of
+# placing from scratch (TinyExult's tools/reuse_place.py, this repository's
+# TOOL-082): DIR is a seed directory such as build/ae350/h1/s13, or the
+# ctrl-routed.json itself, and the run needs a nextpnr built with
+# tools/nextpnr_reuse.patch, which it refuses without.  Only placement is
+# reused, so routing still follows the seed and a clock on general routing can
+# still pass on one seed and fail on another; the gain is iteration speed.
 # Nothing here touches the board.  Run tools/sim_ae350_ddr3.sh and
 # tools/sim_ddr3_ctrl.sh first.
 set -uo pipefail
@@ -31,11 +38,23 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=tools/openflow_env.sh
 source "$root/tools/openflow_env.sh"
 out=$(mkdir -p "$1" && cd "$1" && pwd); shift
+# REUSE_FROM is resolved here, before the cd below: a relative path would
+# otherwise be read from inside the output directory and not be found.
+if [[ -n ${REUSE_FROM:-} ]]; then
+    rsrc=${REUSE_FROM}
+    [[ -e $rsrc ]] || { echo "refused: REUSE_FROM=$REUSE_FROM does not exist" >&2; exit 1; }
+    rsrc=$(cd "$(dirname "$rsrc")" && pwd)/$(basename "$rsrc")
+    [[ -d $rsrc ]] && rsrc="$rsrc/ctrl-routed.json"
+    [[ -f $rsrc ]] || { echo "refused: REUSE_FROM=$REUSE_FROM has no ctrl-routed.json" >&2; exit 1; }
+    REUSE_FROM=$rsrc
+fi
 src="$root/fpga/ddr3_ctrl"; wsrc="$root/fpga/ddr3_write"; ssrc="$root/fpga/ae350_ddr3"
 cells="$oss_suite/share/yosys/gowin/cells_xtra_gw5a.v"
 [[ -f $(dirname "$nextpnr_himbaechel")/share/himbaechel/gowin/chipdb-GW5AST-138C.bin &&
-   -f $(dirname "$nextpnr_himbaechel")/genfix/chipdb.bba ]] ||
-    echo "warning: $nextpnr_himbaechel is not a tools/nextpnr_arcs.sh build; its timing may miss paths" >&2
+   -f $(dirname "$nextpnr_himbaechel")/genfix/chipdb.bba ]] || {
+    echo "refused: $nextpnr_himbaechel is not a tools/nextpnr_arcs.sh build, so its" >&2
+    echo "  timing may miss paths; its clock figures cannot be trusted to accept a seed" >&2
+    exit 1; }
 (cd "$root/tools" && python3 ddr3_write.py --check) || exit 1
 make -s -C "$root/firmware/boot" BUILD="$out/firmware" >"$out/firmware.log" 2>&1 ||
     { cat "$out/firmware.log"; exit 1; }
@@ -58,6 +77,21 @@ yosys -Q -T -q -l "$out/synth.log" -p "
     write_json $out/ctrl.json
 " || exit 1
 python3 "$root/tools/ddr3_boundary_check.py" "$out/ctrl.json" || exit 1
+# An earlier build's placement, if one is offered.  nextpnr binds what the
+# json says and will not move it, and a partially bound cluster is what the
+# patch's normalise_clusters() exists to repair, so both the patch and the
+# placement have to be there before a seed runs (TOOL-082).
+json="$out/ctrl.json"
+if [[ -n ${REUSE_FROM:-} ]]; then
+    rsrc=${REUSE_FROM}
+    grep -qa "placement reuse support" "$nextpnr_himbaechel" || {
+        echo "refused: $nextpnr_himbaechel lacks tools/nextpnr_reuse.patch, and would" >&2
+        echo "  throw on a partially bound cluster; build it with tools/nextpnr_reuse.sh" >&2
+        exit 1; }
+    python3 "$root/tools/reuse_place.py" "$rsrc" "$out/ctrl.json" "$out/reuse.json" \
+        --cst "$ssrc/top.cst" || exit 1
+    json="$out/reuse.json"
+fi
 # bus_clk must reach the AE350 through GB10 (TinyNES DEV-016) and the pixel
 # clock must use a measured bridge set; tools/ae350_clock_check.py checks
 # both on the routed design, whatever this order is.
@@ -65,7 +99,7 @@ export NPNR_GOWIN_CLK_FIRST=${NPNR_GOWIN_CLK_FIRST:-bus_clk}
 for s in "$@"; do
     sta=""; [[ -n ${TINYVCMI_SWEEP_STA:-} ]] && \
         sta="--post-route $root/tools/ddr3_sta.py"
-    (TINYVCMI_CTRL_JSON=$out/ctrl.json TINYVCMI_CST=$ssrc/top.cst TINYVCMI_SDC=$ssrc/open.sdc \
+    (TINYVCMI_CTRL_JSON=$json TINYVCMI_CST=$ssrc/top.cst TINYVCMI_SDC=$ssrc/open.sdc \
      TINYVCMI_STA_DUMP=$out/s$s/sta.json \
      TINYVCMI_PNR_EXTRA="--timing-allow-fail --placer-heap-beta 0.7 --pre-place $root/tools/ae350_place.py $sta ${TINYVCMI_SWEEP_EXTRA:-}" \
      "$root/tools/ddr3_pin_seed.sh" "$s" "$out/s$s" >"$out/s$s.out" 2>&1) &
