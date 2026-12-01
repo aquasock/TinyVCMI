@@ -2279,3 +2279,36 @@ The card's default `/root/cores/console138k/tinyvcmi.bin` is still the 2 Mbaud i
 - User Test: PASS
 
 ---
+
+## 65 COMMIT Unreleased 2026-12-01T10:52:49-07:00
+
+#### Coming From:
+
+Unreleased 7e59b65
+
+#### Purpose:
+
+Replace the card's default image with the line-buffer build entry 64 proved, and remove the picture's flicker by making the display double-buffered with a dirty-rectangle copy instead of drawing into the page the raster shows.
+
+#### Outcome:
+
+The card's default is `build/ae350/n1/s6/ctrl.bin` (`feef57a3…6efb93d76`), the previous 2 Mbaud image kept beside it as `tinyvcmi-2mb-prev.bin`, and the flicker is profiled, fixed and measured away. The profile came first, from 240-frame captures off `/dev/video0` analysed by the new `tools/profile_flicker.py`: the main menu changed 6.15 per cent of the frame about every 316 ms, the runs inside it 194 to 230 pixels wide, and one capture caught the fault exactly — the top three buttons erased with the background showing and CREDITS and QUIT still drawn — so the fault was a part-drawn update and not a tear, which is what entry 42 accepted and what `docs/vcmi-port-plan.md` describes. The fix is two frame-buffer pages with the dirty rectangle carried across: `TinyVCMI_UpdateWindowFramebuffer` now shows the page just drawn, waits for the flip to be taken, copies only the rectangle onto the other page while that page is off screen, and shows that one for the interval the next frame draws in; because the two pages hold the same picture the second flip is invisible, and because the drawing page is never the one on screen a part-drawn update cannot be seen. VCMI still draws into page 0 and never re-locks its texture, so the surface aliasing in `sdl2-tinyvcmi-zerocopy.patch` and VCMI's own cached surface in `vcmi-1.7.5-ae350.patch` are untouched, which is why this shape was chosen over flipping the page VCMI draws into. The rectangle is collected in SDL, since `SW_RenderPresent` reports the whole window: `firmware/sdl/sdl2-tinyvcmi-doublebuffer.patch` marks the destination at `SW_QueueFillRects`, `SW_QueueCopy`, `SW_QueueCopyEx` and `SW_QueueDrawPoints`, marks the whole surface on a clear, and exposes it as `SDL_TinyVCMIDirtyRect`; the patch is checked to apply to a fresh SDL2-2.32.10 tree behind the zerocopy patch and `tools/build_sdl2.sh` now applies it. Measured on the board: consecutive captured frames of the settled menu changed 0.000 per cent over 238 pairs against 2.32 per cent mean and 46 pairs over 3 per cent before, with 239 of 240 frames confirmed to be the real picture rather than the capture card's "No Video" screen; and `firmware/apps/sdl_test` reports `TinyVCMI G1 PASS` with `shown page checked on 180 frames, 0 wrong` and `600 frames, 0 wrong` — the raster's page holds the right picture after every present while the box moves, which is the proof that the display is live and not merely frozen — with present at 89 us a frame, so the second page costs nothing measurable. VCMI reached `Initialization of VCMI (together): 101906 ms` and ran 25 minutes on the new driver with no `STALL`, `NOBOOT` or `BAD TRAP`. Two things went wrong and are recorded rather than hidden: a first capture sequence returned 400 frames of the capture card's "No Video" screen, whose 70 per cent "change" was the card dropping out and not the board, so every capture in this cycle was re-validated by detecting that screen before its numbers were used; and relinking VCMI exposed a toolchain defect, `build/toolchain/gcc-posix` having been configured `--with-as=/home/vash/tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/riscv-none-elf-as`, which no longer exists, so gcc silently fell back to the host `/usr/bin/as` and could not assemble RISC-V at all — the link was made through `-B` wrappers, and that toolchain needs rebuilding against `Tang-Build`'s shared copy before any firmware can be rebuilt from a clean tree. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled log entry was altered, and checked this entry's six sections and their canonical order, prose in Outcome and Next Steps, allowed Status values, and that the active log holds 65 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+The flicker fix's own cost on VCMI is unmeasured: `sdl_test`'s own workload presents in 89 us, but VCMI clears the screen every frame and a clear marks the whole surface dirty, so its copy may be the full 3.7 MB, which entry 54 measured at about 124 ms; the operator's eye on the menu, for both flicker and pace, settles it, and if the pace has suffered the next step is to carry several rectangles rather than one bounding box, or to have VCMI skip the clear under opaque screens. `build/toolchain/gcc-posix` must be rebuilt against `Tang-Build/toolchain`'s binutils, since its hard-coded `/home/vash` assembler path makes `make` fall back to a host assembler that cannot assemble RISC-V; until then a firmware rebuild needs the `-B` workaround and no script in the repository says so. `tools/tang_vcmi_up.sh` still samples the training state once, and would have misreported this cycle's brings-up as it misreported entry 63's. This repository still has no `board_gate.sh`, `vid8_check.py` or `audio_check.py`, and the capture card proved unreliable enough here that a picture check built on it would need the "No Video" detector `tools/profile_flicker.py` now carries. `nextpnr-mathieufro` remains the default in `tools/openflow_env.sh` and is refused by the sweep rather than used. TOOL-081's tick unit, TOOL-083's audio side, and the map-view drawing cost of entry 56 all stand open.
+
+#### Files Modified:
+
+- firmware/sdl/SDL_tinyvcmivideo.c
+- firmware/sdl/sdl2-tinyvcmi-doublebuffer.patch
+- tools/build_sdl2.sh
+- tools/profile_flicker.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

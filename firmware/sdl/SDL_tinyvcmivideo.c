@@ -41,10 +41,24 @@
 
 #define TINYVCMIVID_DRIVER_NAME "tinyvcmi"
 
-/* The page the video unit shows (the runtime reserves 16 MiB for frame
-   buffers below the block RAM). */
-static uint8_t *const page = (uint8_t *)TV_VIDEO_BASE;
-static int shown = 0;   /* the raster has been started on the page */
+/* Two pages, flipped at vertical blank (the runtime reserves 16 MiB for frame
+   buffers below the block RAM).  VCMI always draws into page 0; the raster
+   shows page 0 once a frame is drawn and page 1 in between, and page 1 is
+   brought level with page 0 by copying only the rectangle SDL says changed,
+   which it has time for because it runs while page 1 is off screen.  Drawing
+   therefore never happens into the page on screen, so a part-drawn update
+   cannot show.  The single buffer before this let the main menu's buttons be
+   seen erased and not yet redrawn (core-log entries 42 and 64). */
+static uint8_t *const page[2] = {
+	(uint8_t *)TV_VIDEO_BASE,
+	(uint8_t *)(TV_VIDEO_BASE + (4u << 20)),
+};
+static int shown = 0;   /* the raster has been started */
+#define PAGE_BYTES (TV_VID_STRIDE * TV_VID_HEIGHT)
+
+/* sdl2-tinyvcmi-doublebuffer.patch: the rectangle drawn since the last
+   present, or false when nothing was drawn. */
+extern SDL_bool SDL_TinyVCMIDirtyRect(SDL_Rect *out);
 
 static int TINYVCMI_Available(void)
 {
@@ -251,9 +265,14 @@ int TINYVCMI_CreateWindowFramebuffer(_THIS, SDL_Window *window, Uint32 *format,
                             TV_VID_HEIGHT);
     }
     /* No allocation: the page is the surface's memory, and SDL marks a
-       surface over given pixels SDL_PREALLOC, so it never frees them. */
+       surface over given pixels SDL_PREALLOC, so it never frees them.  Both
+       pages are cleared first so that whatever the second one held before it
+       is first shown is never seen. */
+    SDL_memset(page[0], 0, PAGE_BYTES);
+    SDL_memset(page[1], 0, PAGE_BYTES);
+    tv_dcache_wbinval();
     *format = SDL_PIXELFORMAT_ARGB8888;
-    *pixels = (void *)page;
+    *pixels = (void *)page[0];
     *pitch = TV_VID_STRIDE;
     return 0;
 }
@@ -272,15 +291,44 @@ static uint32_t last_vblank;
 volatile unsigned long tv_video_vsync_timeouts;
 #define VSYNC_LIMIT_US 50000u
 
+/* Wait for a page flip written to BASE to be taken at a vertical blank, which
+   is what makes it safe to write the page that was on screen. */
+static void flip_wait(void)
+{
+    uint64_t give_up = tv_cycles64() + (uint64_t)VSYNC_LIMIT_US * (TV_CORE_HZ / 1000000u);
+
+    while (TV_VID_STATUS & TV_VID_STATUS_PENDING) {
+        if (tv_cycles64() > give_up) {
+            tv_video_vsync_timeouts++;
+            return;
+        }
+        if (sched_yield) {
+            sched_yield();
+        }
+    }
+}
+
+/* Carry a rectangle of the drawn page onto the page held for the raster. */
+static void copy_rect(uint8_t *dst, const uint8_t *src, const SDL_Rect *r)
+{
+    int y;
+
+    for (y = r->y; y < r->y + r->h; y++) {
+        const size_t off = (size_t)y * TV_VID_STRIDE + (size_t)r->x * 4u;
+        SDL_memcpy(dst + off, src + off, (size_t)r->w * 4u);
+    }
+}
+
 int TINYVCMI_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
                                      const SDL_Rect *rects, int numrects)
 {
+    SDL_Rect dirty;
     tv_video_frames++;
     (void)_this;
     (void)rects;
     (void)numrects;
-    if (!window->surface || window->surface->pixels != page) {
-        return SDL_SetError("TinyVCMI: window surface is not the page");
+    if (!window->surface || window->surface->pixels != page[0]) {
+        return SDL_SetError("TinyVCMI: window surface is not the draw page");
     }
 
     /* Vsync: at most one frame a vertical blank.  VCMI's frame limiter
@@ -315,10 +363,40 @@ int TINYVCMI_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
     tv_dcache_wbinval();
 
     if (!shown) {
-        TV_VID_BASE = (uint32_t)(uintptr_t)page;
+        TV_VID_BASE = (uint32_t)(uintptr_t)page[0];
         TV_VID_CTRL = 1;
         shown = 1;
+        SDL_TinyVCMIDirtyRect(&dirty);   /* the first frame is the whole screen */
+        return 0;
     }
+
+    if (!SDL_TinyVCMIDirtyRect(&dirty)) {
+        return 0;                        /* nothing was drawn: nothing to show */
+    }
+    /* Clamp to the page; SDL's rectangles are already within the window, but a
+       float rect can round outside it. */
+    if (dirty.x < 0) { dirty.w += dirty.x; dirty.x = 0; }
+    if (dirty.y < 0) { dirty.h += dirty.y; dirty.y = 0; }
+    if (dirty.x + dirty.w > (int)TV_VID_WIDTH)  { dirty.w = (int)TV_VID_WIDTH  - dirty.x; }
+    if (dirty.y + dirty.h > (int)TV_VID_HEIGHT) { dirty.h = (int)TV_VID_HEIGHT - dirty.y; }
+    if (dirty.w <= 0 || dirty.h <= 0) {
+        return 0;
+    }
+
+    /* Show the page just drawn: it holds the whole frame, so the raster never
+       sees an update part drawn. */
+    TV_VID_BASE = (uint32_t)(uintptr_t)page[0];
+    flip_wait();
+
+    /* Carry what changed onto the other page while it is off screen, so the
+       next frame's drawing into page 0 cannot be seen either. */
+    copy_rect(page[1], page[0], &dirty);
+    tv_dcache_wbinval();
+
+    /* And show that page, which now matches, for the interval the next frame
+       draws in; it is the same picture, so the flip is invisible. */
+    TV_VID_BASE = (uint32_t)(uintptr_t)page[1];
+    flip_wait();
     return 0;
 }
 

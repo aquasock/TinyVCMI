@@ -77,7 +77,9 @@ sdl=SDL2-$ver
  apply_once "$root/firmware/sdl/sdl2-tinyvcmi-bootstrap.patch" \
             'TINYVCMI_bootstrap' src/video/SDL_video.c
  apply_once "$root/firmware/sdl/sdl2-tinyvcmi-zerocopy.patch" \
-            'TinyVCMI: a streaming texture' src/render/software/SDL_render_sw.c) || exit 1
+            'TinyVCMI: a streaming texture' src/render/software/SDL_render_sw.c
+ apply_once "$root/firmware/sdl/sdl2-tinyvcmi-doublebuffer.patch" \
+            'TinyVCMI: the frame'"'"'s dirty rectangle' src/render/software/SDL_render_sw.c) || exit 1
 
 port=$root/firmware/sdl
 march=${SDL_MARCH:-rv32imc_zicsr_zifencei}

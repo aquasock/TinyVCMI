@@ -1,0 +1,130 @@
+--- a/src/render/software/SDL_render_sw.c
++++ b/src/render/software/SDL_render_sw.c
+@@ -50,6 +50,67 @@
+     SDL_Surface *window;
+ } SW_RenderData;
+ 
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++/* ---- TinyVCMI: the frame's dirty rectangle -------------------------------
++ *
++ * firmware/sdl/SDL_tinyvcmivideo.c keeps two frame-buffer pages and flips
++ * them at vertical blank, so that VCMI never draws into the page the raster
++ * shows (TinyVCMI core-log entry 64: single buffering let a part-drawn update
++ * show, seen as the main menu's buttons flickering).  It needs to know what
++ * changed in each frame to carry that onto the page held for the raster, and
++ * SDL's own present path reports the whole window (SW_RenderPresent calls
++ * SDL_UpdateWindowSurface), so the destinations are collected here instead,
++ * at the queue functions, which see every draw before it runs.
++ */
++static SDL_Rect tinyvcmi_dirty;
++static SDL_bool tinyvcmi_dirty_any = SDL_FALSE;
++
++static void tinyvcmi_mark(float x, float y, float w, float h)
++{
++    int x0, y0, x1, y1;
++
++    if (!(w > 0.0f) || !(h > 0.0f)) {
++        return;
++    }
++    x0 = (int)x;
++    y0 = (int)y;
++    x1 = (int)(x + w + 0.5f);
++    y1 = (int)(y + h + 0.5f);
++    if (x0 < 0) { x0 = 0; }
++    if (y0 < 0) { y0 = 0; }
++    if (x1 <= x0 || y1 <= y0) {
++        return;
++    }
++    if (!tinyvcmi_dirty_any) {
++        tinyvcmi_dirty.x = x0;
++        tinyvcmi_dirty.y = y0;
++        tinyvcmi_dirty.w = x1 - x0;
++        tinyvcmi_dirty.h = y1 - y0;
++        tinyvcmi_dirty_any = SDL_TRUE;
++        return;
++    }
++    if (x0 < tinyvcmi_dirty.x) { tinyvcmi_dirty.x = x0; }
++    if (y0 < tinyvcmi_dirty.y) { tinyvcmi_dirty.y = y0; }
++    if (x1 > tinyvcmi_dirty.x + tinyvcmi_dirty.w) {
++        tinyvcmi_dirty.w = x1 - tinyvcmi_dirty.x;
++    }
++    if (y1 > tinyvcmi_dirty.y + tinyvcmi_dirty.h) {
++        tinyvcmi_dirty.h = y1 - tinyvcmi_dirty.y;
++    }
++}
++
++/* Called by the video driver: what changed since the last present, cleared. */
++SDL_bool SDL_TinyVCMIDirtyRect(SDL_Rect *out)
++{
++    if (!tinyvcmi_dirty_any) {
++        return SDL_FALSE;
++    }
++    *out = tinyvcmi_dirty;
++    tinyvcmi_dirty_any = SDL_FALSE;
++    return SDL_TRUE;
++}
++#endif /* SDL_VIDEO_DRIVER_TINYVCMI */
++
+ static SDL_Surface *SW_ActivateRenderer(SDL_Renderer *renderer)
+ {
+     SW_RenderData *data = (SW_RenderData *)renderer->driverdata;
+@@ -218,6 +279,14 @@
+ 
+ static int SW_QueueDrawPoints(SDL_Renderer *renderer, SDL_RenderCommand *cmd, const SDL_FPoint *points, int count)
+ {
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++    {
++        int i;
++        for (i = 0; i < count; i++) {
++            tinyvcmi_mark(points[i].x - 1.0f, points[i].y - 1.0f, 3.0f, 3.0f);
++        }
++    }
++#endif
+     SDL_Point *verts = (SDL_Point *)SDL_AllocateRenderVertices(renderer, count * sizeof(SDL_Point), 0, &cmd->data.draw.first);
+     int i;
+ 
+@@ -237,6 +306,14 @@
+ 
+ static int SW_QueueFillRects(SDL_Renderer *renderer, SDL_RenderCommand *cmd, const SDL_FRect *rects, int count)
+ {
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++    {
++        int i;
++        for (i = 0; i < count; i++) {
++            tinyvcmi_mark(rects[i].x, rects[i].y, rects[i].w, rects[i].h);
++        }
++    }
++#endif
+     SDL_Rect *verts = (SDL_Rect *)SDL_AllocateRenderVertices(renderer, count * sizeof(SDL_Rect), 0, &cmd->data.draw.first);
+     int i;
+ 
+@@ -259,6 +336,9 @@
+ static int SW_QueueCopy(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL_Texture *texture,
+                         const SDL_Rect *srcrect, const SDL_FRect *dstrect)
+ {
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++    tinyvcmi_mark(dstrect->x, dstrect->y, dstrect->w, dstrect->h);
++#endif
+     SDL_Rect *verts = (SDL_Rect *)SDL_AllocateRenderVertices(renderer, 2 * sizeof(SDL_Rect), 0, &cmd->data.draw.first);
+ 
+     if (!verts) {
+@@ -293,6 +373,9 @@
+                           const SDL_Rect *srcrect, const SDL_FRect *dstrect,
+                           const double angle, const SDL_FPoint *center, const SDL_RendererFlip flip, float scale_x, float scale_y)
+ {
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++    tinyvcmi_mark(dstrect->x, dstrect->y, dstrect->w, dstrect->h);
++#endif
+     CopyExData *verts = (CopyExData *)SDL_AllocateRenderVertices(renderer, sizeof(CopyExData), 0, &cmd->data.draw.first);
+ 
+     if (!verts) {
+@@ -719,6 +802,9 @@
+                 const Uint8 g = cmd->data.color.g;
+                 const Uint8 b = cmd->data.color.b;
+                 const Uint8 a = cmd->data.color.a;
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++                tinyvcmi_mark(0.0f, 0.0f, (float)surface->w, (float)surface->h);
++#endif
+                 /* By definition the clear ignores the clip rect */
+                 SDL_SetClipRect(surface, NULL);
+                 SDL_FillRect(surface, NULL, SDL_MapRGBA(surface->format, r, g, b, a));
