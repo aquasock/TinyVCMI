@@ -59,6 +59,9 @@ static int shown = 0;   /* the raster has been started */
 /* sdl2-tinyvcmi-doublebuffer.patch: the rectangle drawn since the last
    present, or false when nothing was drawn. */
 extern SDL_bool SDL_TinyVCMIDirtyRect(SDL_Rect *out);
+/* sdl2-tinyvcmi-dirtyblit.patch: the blit and fill entry points mark the
+   window surface's changes, which is how VCMI's drawing is seen at all. */
+extern void SDL_TinyVCMIWatchSurface(SDL_Surface *surface);
 
 static int TINYVCMI_Available(void)
 {
@@ -330,6 +333,10 @@ int TINYVCMI_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
     if (!window->surface || window->surface->pixels != page[0]) {
         return SDL_SetError("TinyVCMI: window surface is not the draw page");
     }
+    /* Only drawing into this surface is carried to the other page.  It is
+       registered here because SDL creates the surface after the framebuffer
+       call that handed out the pixels. */
+    SDL_TinyVCMIWatchSurface(window->surface);
 
     /* Vsync: at most one frame a vertical blank.  VCMI's frame limiter
        sleeps only with vsync off, and its default has it on, trusting the
@@ -363,10 +370,14 @@ int TINYVCMI_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
     tv_dcache_wbinval();
 
     if (!shown) {
+        /* Both pages start level, so the first interval on page 1 shows the
+           first frame rather than what was in that page before. */
+        SDL_memcpy(page[1], page[0], PAGE_BYTES);
+        tv_dcache_wbinval();
         TV_VID_BASE = (uint32_t)(uintptr_t)page[0];
         TV_VID_CTRL = 1;
         shown = 1;
-        SDL_TinyVCMIDirtyRect(&dirty);   /* the first frame is the whole screen */
+        (void)SDL_TinyVCMIDirtyRect(&dirty);   /* the first frame is the whole screen */
         return 0;
     }
 

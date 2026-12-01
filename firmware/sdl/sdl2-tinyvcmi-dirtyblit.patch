@@ -1,0 +1,83 @@
+--- a/src/video/SDL_surface.c
++++ b/src/video/SDL_surface.c
+@@ -698,6 +698,27 @@
+     return src->map->blit(src, srcrect, dst, dstrect);
+ }
+ 
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++/* TinyVCMI: the display is double-buffered (firmware/sdl/SDL_tinyvcmivideo.c)
++ * and the page the raster shows is brought level with the page the program
++ * drew by copying what changed.  A program that blits into its window surface
++ * -- which is how VCMI draws, rather than through the renderer -- never
++ * reaches the renderer's command queue, so the rectangle has to be recorded
++ * here, where the drawing actually lands.  The driver registers the window
++ * surface with SDL_TinyVCMIWatchSurface once, and this marks only that one. */
++void SDL_TinyVCMIMarkRect(SDL_Surface *dst, const SDL_Rect *r);
++
++static void tinyvcmi_mark_blit(SDL_Surface *dst, const SDL_Rect *r)
++{
++    if (r) {
++        SDL_TinyVCMIMarkRect(dst, r);
++    } else if (dst) {
++        const SDL_Rect whole = { 0, 0, dst->w, dst->h };
++        SDL_TinyVCMIMarkRect(dst, &whole);
++    }
++}
++#endif
++
+ int SDL_UpperBlit(SDL_Surface *src, const SDL_Rect *srcrect,
+                   SDL_Surface *dst, SDL_Rect *dstrect)
+ {
+@@ -769,10 +790,15 @@
+     }
+ 
+     if (r_dst.w > 0 && r_dst.h > 0) {
++        int rc;
+         if (dstrect) { /* update output parameter */
+             *dstrect = r_dst;
+         }
+-        return SDL_LowerBlit(src, &r_src, dst, &r_dst);
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++        tinyvcmi_mark_blit(dst, &r_dst);
++#endif
++        rc = SDL_LowerBlit(src, &r_src, dst, &r_dst);
++        return rc;
+     }
+ 
+ end:
+--- a/src/video/SDL_fillrect.c
++++ b/src/video/SDL_fillrect.c
+@@ -22,6 +22,23 @@
+ 
+ #include "SDL_video.h"
+ #include "SDL_blit.h"
++
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++/* TinyVCMI: a fill into the window surface is a change to the page the
++ * program drew, which the driver carries to the page the raster shows
++ * (src/video/SDL_surface.c has the same hook for blits). */
++void SDL_TinyVCMIMarkRect(SDL_Surface *dst, const SDL_Rect *r);
++static void tinyvcmi_mark_blit(SDL_Surface *dst, const SDL_Rect *r)
++{
++    if (r) {
++        SDL_TinyVCMIMarkRect(dst, r);
++    } else if (dst) {
++        const SDL_Rect whole = { 0, 0, dst->w, dst->h };
++        SDL_TinyVCMIMarkRect(dst, &whole);
++    }
++}
++#endif
++
+ #include "SDL_cpuinfo.h"
+ 
+ #ifdef __SSE__
+@@ -253,6 +270,9 @@
+         }
+     }
+ 
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++    tinyvcmi_mark_blit(dst, rect);
++#endif
+     return SDL_FillRects(dst, rect, 1, color);
+ }
+ 

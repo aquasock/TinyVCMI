@@ -2312,3 +2312,36 @@ The flicker fix's own cost on VCMI is unmeasured: `sdl_test`'s own workload pres
 - User Test: NOT RUN
 
 ---
+
+## 66 COMMIT Unreleased 2026-12-01T12:08:20-07:00
+
+#### Coming From:
+
+Unreleased 080eb55
+
+#### Purpose:
+
+Correct the pace cost that entry 65's double buffer added, by recording the dirty rectangle where VCMI's drawing actually lands, and hand the cycle on with the picture accepted.
+
+#### Outcome:
+
+The picture is accepted and the pace cost is mostly gone: the operator reports no graphical faults on the menu and a general improvement, the adventure map at low frame rate but correct, and a scenario playing faster than the menu, with a trailing mouse cursor as the one visible fault left. Entry 65 marked the dirty rectangle in SDL's renderer command queue, which was wrong twice over, and both mistakes were caught by the operator's eye rather than by any check here. First, `SW_QueueCopy` marks when a command is queued, before the run-time skip of the zero-copy patch decides the copy is a no-op, so every VCMI frame marked the whole screen and paid a full 3.7 MB DDR3 copy — the pace regression the operator reported. A guard that reproduced the skip's condition was written and deployed, and it produced a black screen but for the cursor: VCMI never draws through the renderer at all, it blits into its screen surface, so the present copy was the only thing carrying a frame to the other page and suppressing it carried nothing. That build was reverted within the cycle. The correction is that the rectangle is taken at the surface entry points instead: `firmware/sdl/sdl2-tinyvcmi-dirtyblit.patch` marks the destination at the end of `SDL_UpperBlit` and in `SDL_FillRect`, and the driver registers the window surface with `SDL_TinyVCMIWatchSurface`. The second mistake was in that registration: the first version compared `dst` with the window surface, and VCMI's screen surface is a different `SDL_Surface` made over the same memory by `SDL_CreateRGBSurfaceFrom(texturePixels, ...)`, so every one of VCMI's blits was discarded and the picture returned to black but for the cursor, which reaches the surface through the renderer. The watch is now by pixels rather than by surface, which is what identifies the frame either surface writes to; the present copy is still guarded, since with the blit marked its work is already recorded. `firmware/sdl/SDL_tinyvcmivideo.c` also seeds both pages at the first present, so the interval on the second page shows the first frame rather than what that page held, and registers the window surface inside the present, since SDL creates it after the framebuffer call that hands out the pixels. All three SDL patches are checked to apply to a fresh SDL2-2.32.10 tree and to reproduce the build tree byte for byte, and `tools/build_sdl2.sh` applies them in order. Open and not explained: the mouse cursor trails, several cursor images left along its path, which the operator saw on the scenario screen and which the previous single-buffered driver did not show; this entry does not name its cause. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled log entry was altered, and checked this entry's six sections and their canonical order, prose in Outcome and Next Steps, allowed Status values, and that the active log holds 66 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+The trailing cursor is the first item: the cursor is drawn by VCMI into the screen surface after `presentScreenTexture` and before `SDL_RenderPresent`, so it should be marked and carried like any other blit, and either its drawing or its erase of the previous position takes a path the mark does not reach, which reading `CursorHandler::render` from `firmware/vcmi/vcmi-1.7.5-ae350.patch` and its upstream source will settle. The pace wants measuring rather than judging: entry 65's `tools/profile_flicker.py` and VCMI's own present cost can both be recorded now that the rectangle is the drawn region, so that the menu's low frame rate and the scenario's better one have numbers beside them. `build/toolchain/gcc-posix` still carries `/home/vash` as its assembler path and every firmware rebuild in this cycle needed the `-B` wrapper in `/tmp`, which no script in the repository documents. `tools/tang_vcmi_up.sh` still samples the training state once. This repository still has no `board_gate.sh`, `vid8_check.py` or `audio_check.py`, and the capture card showed its "No Video" screen often enough in entry 65 that a picture check would need the detector `tools/profile_flicker.py` carries. `nextpnr-mathieufro` remains the default in `tools/openflow_env.sh` and is refused by the sweep rather than used. TOOL-081's tick unit, TOOL-083's audio side, and the map-view drawing cost of entry 56 all stand open.
+
+#### Files Modified:
+
+- firmware/sdl/SDL_tinyvcmivideo.c
+- firmware/sdl/sdl2-tinyvcmi-doublebuffer.patch
+- firmware/sdl/sdl2-tinyvcmi-dirtyblit.patch
+- tools/build_sdl2.sh
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

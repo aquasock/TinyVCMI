@@ -1,6 +1,6 @@
 --- a/src/render/software/SDL_render_sw.c
 +++ b/src/render/software/SDL_render_sw.c
-@@ -50,6 +50,67 @@
+@@ -50,6 +50,118 @@
      SDL_Surface *window;
  } SW_RenderData;
  
@@ -18,6 +18,7 @@
 + */
 +static SDL_Rect tinyvcmi_dirty;
 +static SDL_bool tinyvcmi_dirty_any = SDL_FALSE;
++static SDL_Surface *SW_ActivateRenderer(SDL_Renderer *renderer);
 +
 +static void tinyvcmi_mark(float x, float y, float w, float h)
 +{
@@ -53,6 +54,55 @@
 +    }
 +}
 +
++/* The one surface whose drawing is carried to the other page: the window
++ * surface, registered by the driver.  Marks from anywhere else are ignored,
++ * so SDL's own blits elsewhere cost nothing. */
++static void *tinyvcmi_watched_pixels = NULL;
++
++void SDL_TinyVCMIWatchSurface(SDL_Surface *surface)
++{
++    tinyvcmi_watched_pixels = surface ? surface->pixels : NULL;
++}
++
++/* Called from src/video/SDL_surface.c and SDL_fillrect.c: the program drew
++ * into the window surface.  This is how VCMI's drawing is seen at all, since
++ * it blits into its screen surface rather than through the renderer. */
++void SDL_TinyVCMIMarkRect(SDL_Surface *dst, const SDL_Rect *r)
++{
++    /* Matched on the pixels, not the surface: the program's screen surface is
++     * made with SDL_CreateRGBSurfaceFrom over the page's memory, so it is a
++     * different SDL_Surface from the window's while drawing into the same
++     * frame.  Comparing surfaces would discard every draw the program makes. */
++    if (!dst || !r || dst->pixels != tinyvcmi_watched_pixels) {
++        return;
++    }
++    tinyvcmi_mark((float)r->x, (float)r->y, (float)r->w, (float)r->h);
++}
++
++/* A copy the run-time skip in SW_QueueCopy drops must not mark: VCMI presents
++ * by copying its screen texture over the whole window, and with zero-copy
++ * that texture's surface IS the window surface, so the copy does nothing.
++ * Marking it would make every frame full-screen and cost a full DDR3 copy
++ * (the pace regression of 2026-12-01).  The drawing it would have stood in
++ * for is already marked at the blit. */
++static SDL_bool tinyvcmi_copy_is_noop(SDL_Renderer *renderer, SDL_Texture *texture,
++                                      const SDL_Rect *srcrect, const SDL_FRect *dstrect)
++{
++    SDL_Surface *src;
++    SDL_Surface *win;
++
++    if (!texture || texture->blendMode != SDL_BLENDMODE_NONE || !srcrect) {
++        return SDL_FALSE;
++    }
++    src = (SDL_Surface *)texture->driverdata;
++    win = SW_ActivateRenderer(renderer);
++    if (!src || !win || src->pixels != win->pixels || src->pitch != win->pitch) {
++        return SDL_FALSE;
++    }
++    return (srcrect->x == (int)dstrect->x && srcrect->y == (int)dstrect->y &&
++            srcrect->w == (int)dstrect->w && srcrect->h == (int)dstrect->h) ? SDL_TRUE : SDL_FALSE;
++}
++
 +/* Called by the video driver: what changed since the last present, cleared. */
 +SDL_bool SDL_TinyVCMIDirtyRect(SDL_Rect *out)
 +{
@@ -63,12 +113,13 @@
 +    tinyvcmi_dirty_any = SDL_FALSE;
 +    return SDL_TRUE;
 +}
++
 +#endif /* SDL_VIDEO_DRIVER_TINYVCMI */
 +
  static SDL_Surface *SW_ActivateRenderer(SDL_Renderer *renderer)
  {
      SW_RenderData *data = (SW_RenderData *)renderer->driverdata;
-@@ -218,6 +279,14 @@
+@@ -218,6 +330,14 @@
  
  static int SW_QueueDrawPoints(SDL_Renderer *renderer, SDL_RenderCommand *cmd, const SDL_FPoint *points, int count)
  {
@@ -83,7 +134,7 @@
      SDL_Point *verts = (SDL_Point *)SDL_AllocateRenderVertices(renderer, count * sizeof(SDL_Point), 0, &cmd->data.draw.first);
      int i;
  
-@@ -237,6 +306,14 @@
+@@ -237,6 +357,14 @@
  
  static int SW_QueueFillRects(SDL_Renderer *renderer, SDL_RenderCommand *cmd, const SDL_FRect *rects, int count)
  {
@@ -98,27 +149,39 @@
      SDL_Rect *verts = (SDL_Rect *)SDL_AllocateRenderVertices(renderer, count * sizeof(SDL_Rect), 0, &cmd->data.draw.first);
      int i;
  
-@@ -259,6 +336,9 @@
+@@ -259,6 +387,15 @@
  static int SW_QueueCopy(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL_Texture *texture,
                          const SDL_Rect *srcrect, const SDL_FRect *dstrect)
  {
 +#ifdef SDL_VIDEO_DRIVER_TINYVCMI
-+    tinyvcmi_mark(dstrect->x, dstrect->y, dstrect->w, dstrect->h);
++    /* VCMI's own drawing is marked at the blit (SDL_TinyVCMIMarkRect), since
++       it never comes through this queue.  What does arrive is its present
++       copy, which zero-copy makes a no-op; marking that would make every
++       frame full-screen. */
++    if (!tinyvcmi_copy_is_noop(renderer, texture, srcrect, dstrect)) {
++        tinyvcmi_mark(dstrect->x, dstrect->y, dstrect->w, dstrect->h);
++    }
 +#endif
      SDL_Rect *verts = (SDL_Rect *)SDL_AllocateRenderVertices(renderer, 2 * sizeof(SDL_Rect), 0, &cmd->data.draw.first);
  
      if (!verts) {
-@@ -293,6 +373,9 @@
+@@ -293,6 +430,15 @@
                            const SDL_Rect *srcrect, const SDL_FRect *dstrect,
                            const double angle, const SDL_FPoint *center, const SDL_RendererFlip flip, float scale_x, float scale_y)
  {
 +#ifdef SDL_VIDEO_DRIVER_TINYVCMI
-+    tinyvcmi_mark(dstrect->x, dstrect->y, dstrect->w, dstrect->h);
++    /* VCMI's own drawing is marked at the blit (SDL_TinyVCMIMarkRect), since
++       it never comes through this queue.  What does arrive is its present
++       copy, which zero-copy makes a no-op; marking that would make every
++       frame full-screen. */
++    if (!tinyvcmi_copy_is_noop(renderer, texture, srcrect, dstrect)) {
++        tinyvcmi_mark(dstrect->x, dstrect->y, dstrect->w, dstrect->h);
++    }
 +#endif
      CopyExData *verts = (CopyExData *)SDL_AllocateRenderVertices(renderer, sizeof(CopyExData), 0, &cmd->data.draw.first);
  
      if (!verts) {
-@@ -719,6 +802,9 @@
+@@ -719,6 +865,9 @@
                  const Uint8 g = cmd->data.color.g;
                  const Uint8 b = cmd->data.color.b;
                  const Uint8 a = cmd->data.color.a;
