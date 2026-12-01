@@ -2216,3 +2216,33 @@ This is a handoff. The next agent should put `build/ae350/h1/s13/ctrl.bin` on th
 - User Test: NOT RUN
 
 ---
+
+## 63 COMMIT Unreleased 2026-12-01T07:29:04-07:00
+
+#### Coming From:
+
+Unreleased 98725ca
+
+#### Purpose:
+
+Put the hand-over drain that entry 62 ported on the board for the first time, and establish whether it removes entry 31's read fault while VCMI runs on it.
+
+#### Outcome:
+
+The drain ran on the board and VCMI ran on it, with no trace of entry 31's fault; what the picture shows is a placement defect in the video path, and two of entry 62's statements are corrected here. `build/ae350/h1/s13/ctrl.bin` (`0d340b0a…3d40c6`, its `ctrl.fs` `5691ab33…754683` checking as all 306 DDR3 tables equal) was put on the card and brought up by hand in the order `tools/tang_vcmi_up.sh` intends -- tangload, `fpgabaud -raw 2000000` for the pre-hand-over diagnostics, the training check, the hand-over, then `fpgabaud -raw 5000000` -- and on two separate cold boots it trained identically: `training: done, error 0, lanes locked 1111, 422 trials; write alignment d 1 b 2`, followed by a hand-over with 25 and then 26 memory-test passes and `lane errors [0, 0, 0, 0]`; `h1/s9`, trained beside it, reports the per-lane detail s13's line only summarises, 7 CALIB pulses on every lane with passing windows of 52, 57, 45 and 49 taps. VCMI then initialized in 102348 ms, and the four sessions on drain images agree within 0.9 s (101480, 101733, 102348 and 102405 ms), so the drain costs nothing measurable, and it reached its main menu, read `H3bitmap.lod` and took input, with no `STALL`, no `NOBOOT` and no `BAD TRAP` in any run, the memory never overwritten and no read failing to return. The picture is a separate matter: the menu draws its correct art and colours and holds beyond the two minutes at which `h1/s9` degraded, but carries thin vertical lines that v0.2.0's accepted `docs/images/vcmi-adventure-map-v0.2.0.png` does not have, while `h1/s9` trained identically and then smeared into stripes after about two minutes. Both follow `pix_clk` hold violations into the video line buffer -- s9 at a worst skew of -3.14 ns with 12 violations in `soc.vid_late`, s13 at -1.05 ns with all three into `vpix.even_mem.0.1.CLKA`, against u2/s2's -0.96 ns and a clean picture -- and `fpga/ae350_ddr3/video_ddr3.v` infers `even_mem`/`odd_mem` from `posedge pix_clk` registers with no `no_rw_check` anywhere in `fpga/`, which is the condition VIDEO-004 records for exactly this artifact. Two corrections belong here: entry 62's Deployment: NOT RUN is superseded, this being the drain's first board run; and a reading made in conversation that h1's seeds 13 and 16 failed to train was wrong, an artifact of the gate below, s13 having trained on the first poll of a cold boot. `tools/tang_vcmi_up.sh` is itself defective and misreported `h1/s9` as untrained: it samples the training state about 0.1 s after requesting hand-over and fails anything not already `done`, then exits before `fpgabaud -raw 5000000`, which leaves the AE350's boot ROM to time out with no program offered; s9 trains perfectly and the script called it a failure, so the board was brought up by hand. The script was left unchanged deliberately, being a gate rather than the RTL it screens. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled log entry was altered, and checked this entry's six sections and their canonical order, prose in Outcome and Next Steps, allowed Status values, and that the active log holds 63 of the 100 entries the ring buffer allows, numbered 1 to 63 with `13` and `57` taken by VERSION records.
+
+#### Next Steps:
+
+The next cycle is the video line buffer, because it is the one defect seed roulette cannot fix: `even_mem` and `odd_mem` should be written from falling-edge registers with `no_rw_check`, as VIDEO-004 requires, with a simulation bench that fails on a rising-edge launch before a sweep trusts any image, since TOOL-083 records no seed in 36 that both closed every clock and had zero hold violations. `tools/tang_vcmi_up.sh`'s training gate needs its own small cycle, sampling until the state is terminal rather than once, so that any image it screens is judged on what it trained to. `h1`'s seed lottery stands as measured -- s13 trains and draws, s9 trains and smears, s16 loses lane 3 -- and the remaining closed-clock seeds were never retested to completion. Entry 31's fault is not yet under the load that provokes it: the menu leaves the CPU idle over a static frame buffer, whereas a moving hero has the video fetcher and the A25 reading at once, so a scenario must be played on a drain image before the fault can be called gone, and that test should wait for a clean picture rather than being run on one known to misaddress its line buffer.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: PASS
+- User Test: PASS
+
+---
