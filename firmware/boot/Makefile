@@ -11,7 +11,10 @@
 ROOT      := $(abspath ../..)
 BUILD     ?= $(ROOT)/build/firmware/boot
 
-RISCV_BIN ?= $(HOME)/tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin
+# Toolchains live in the shared Tang-Build checkout beside this repository;
+# TANG_TOOLS or RISCV_BIN overrides.
+TANG_TOOLS ?= $(abspath $(ROOT)/../Tang-Build/toolchain)
+RISCV_BIN ?= $(TANG_TOOLS)/xpack-riscv-none-elf-gcc-15.2.0-1/bin
 CROSS     ?= $(RISCV_BIN)/riscv-none-elf-
 CC        := $(CROSS)gcc
 OBJCOPY   := $(CROSS)objcopy

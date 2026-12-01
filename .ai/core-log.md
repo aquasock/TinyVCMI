@@ -2183,3 +2183,36 @@ None.
 - User Test: N/A
 
 ---
+
+## 62 COMMIT Unreleased 2026-11-30T23:10:44-07:00
+
+#### Coming From:
+
+Unreleased 92921e0
+
+#### Purpose:
+
+Port TinyExult's DDR3 hand-over drain, the fix for entry 31's read fault that entry 61's reference work identified, and hand the project on with its evidence.
+
+#### Outcome:
+
+The drain is ported, the simulation gate proves it, and an image exists that closes every clock, but none of it has run on the board. `fpga/ddr3_ctrl/ctrl_glue.v` now takes TinyExult's fix: command `0x3C 0x50` sets `hand_req` instead of `cpu_own`, which holds `ddr3_bist` in reset through its own `rst` term, counts the reads `ddr3_ctl` took from the test against the words it returned in `b_open`, and switches `sel_x` only when none is left, with the terms registered first so `cmd_ready` reaches two flops and not the counter's adder. `fpga/ddr3_ctrl/tb_ctrl.v` gained the `TB_HAND_READ` block that hands over mid-read-pass with three of the test's reads still in the controller, and `tools/sim_ddr3_ctrl.sh` gained two cases: `hand`, which passes with every word right, and `hand_mut`, the old immediate switch under `MUT_HAND`, which is required to fail and does — `ddr3_arb.v:207: a word returned with no read open`, the same assertion behind entry 31's STALL report. Every other case in that script still passes, including the six timing and mask mutants. The sweep's first attempt failed for an unrelated reason worth recording: `firmware/boot/Makefile` still named `$(HOME)/tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin`, which entry 60's sweep of `$HOME` references missed, so the boot ROM could not build; it now derives `TANG_TOOLS` from `ROOT` as `firmware/rt/rt.mk` already does. Timing is the open question and the evidence is mixed rather than bad. An A/B was built to separate the drain from the seed lottery: `build/ae350/h0` swept seeds 1 to 8 with `ctrl_glue.v` reverted to `HEAD` and is identical to `build/ae350/u2`, the sweep that shipped v0.2.0, on all eight seeds and to the hundredth of a megahertz, so that sweep is a valid baseline and the port did not disturb it. `build/ae350/h1` then swept 16 seeds with the drain: seeds 1 to 8 closed no clock set, while seeds 9, 13 and 16 closed every one. Seed 13 is the best — `pclk` 105.51, `bus_clk` 75.79, `pix_clk` 101.19, `mclk` 761.03 and `core.rx.clk` 60.23 MHz, every clock passing, three hold violations, `ctrl.fs` `5691ab33...754683` and `ctrl.bin` `0d340b0a...83d40c6` — and the DDR3 I/O tables equal the vendor's. So the drain costs netlist shape but not margin where it matters: neither `b_open` nor `hand_req` appears in the critical path of either failing clock, which are `soc.line_stall` in `ae350_sys.sv:498` and `core.fc`, both untouched by this cycle. Adding 48 lines moved ABC's global optimisation by 807 cells downward (85,613 to 84,806) and the new placement simply draws different seeds; with one seed in eight passing at baseline, drawing none in eight is a 34 per cent event, so the first batch proved nothing and the second found three. `.ai/core.md` was not changed. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled log entry was altered, validated the reference with every YAML block parsing and all 126 record IDs unique, checked this entry's six sections, ordering, prose, Status values, numbering and the active log's 62 of 100 entries.
+
+#### Next Steps:
+
+This is a handoff. The next agent should put `build/ae350/h1/s13/ctrl.bin` on the card and run it, which is the first time the drain has been on the board anywhere: `tools/tang_vcmi_up.sh` loads an image, checks DDR3 training and hands over, then `tools/tang_ae350run.py build/firmware/apps/vcmi/vcmi.elf` runs VCMI. What to look for is entry 31's fault, which the drain exists to remove — a program's memory overwritten by frame-buffer content, a STALL report, or a read that never returns — and in the ordinary case VCMI reaching its menu and drawing the adventure map, where TOOL-079 and VCMI-004 already record what frames cost. The image is screened only by its timing report, not by a board gate, so the picture and the audio are unverified; TinyExult's `tools/board_gate.sh`, `tools/vid8_check.py` and `tools/audio_check.py` are the tools TOOL-083 records and this repository has none of them. Two further items are ready to act on and were deferred as their own cycles: TOOL-082's placement reuse, which would take a seed sweep from forty minutes to about five and would have made this cycle's 24 seeds affordable, and TOOL-081's tick unit. Entry 58's remainder stands: the card's default `tinyvcmi.bin` is still the 2 Mbaud image while 5 Mbaud is the agreed default. `tools/tang_vcmi_up.sh` still soaks the memory test for 30 s and hands over with it running; with the drain in hardware that is harmless but now pointless, and it was left alone deliberately rather than changed in the same cycle as the RTL it exercises. The board is in 2-wire mode and free.
+
+#### Files Modified:
+
+- firmware/boot/Makefile
+- fpga/ddr3_ctrl/ctrl_glue.v
+- fpga/ddr3_ctrl/tb_ctrl.v
+- tools/sim_ddr3_ctrl.sh
+
+#### Status:
+
+- Build: PASS
+- Deployment: NOT RUN
+- User Test: NOT RUN
+
+---

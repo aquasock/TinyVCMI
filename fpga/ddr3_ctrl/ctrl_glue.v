@@ -26,10 +26,11 @@
 //                   0 the summary below, 1 each DQ q's failing words at
 //                   [16q +: 16], 2 lane l and beat b's at [16(8l + b) +: 16],
 //                   3 the log of the first eight failing words (ddr3_bist)
-//   0x3C 0x50       with CPU 1, once the controller owns the bus: hand the
-//                   controller to the x_ port for good, the test held in
-//                   reset, and, 2^HAND_LOG2 sys_clk later, when wr_core's
-//                   reply has left the pin, raise cpu_run; ignored otherwise
+//   0x3C 0x50       with CPU 1, once the controller owns the bus: hold the
+//                   test in reset, and once ddr3_ctl has returned every read
+//                   the test gave it, hand the controller to the x_ port for
+//                   good and, 2^HAND_LOG2 sys_clk later, when wr_core's reply
+//                   has left the pin, raise cpu_run; ignored otherwise
 //
 // With CPU 1 the x_ port is a second client of the controller, the AE350's
 // (fpga/ae350_ddr3/ahb_ddr3.v), held in reset (x_rst) until the hand-over.
@@ -115,6 +116,7 @@ module ctrl_glue #(
     reg [1:0] page = 2'd0;
     reg       bist_en = 1'b1, bist_clr = 1'b0;
     reg       cpu_own = 1'b0;           // the controller is the x_ port's, for good
+    reg       hand_req = 1'b0;          // 0x50 seen: the test held, its reads draining
     reg [7:0] cmd_p = 8'd0;
     always @(posedge pclk) begin
         tog_p <= {tog_p[1:0], ext_tog};
@@ -126,7 +128,7 @@ module ctrl_glue #(
                 4'h2: bist_en <= cmd_p[0];
                 4'h3: bist_clr <= 1'b1;
                 4'h4: page <= cmd_p[1:0];
-                4'h5: if (CPU != 0 && ctrl_own) cpu_own <= 1'b1;
+                4'h5: if (CPU != 0 && ctrl_own) hand_req <= 1'b1;
                 default: ;
             endcase
     end
@@ -173,6 +175,40 @@ module ctrl_glue #(
     assign x_rvalid  = rdata_valid && sel_x;
     assign x_rdata   = rdata_data;
     wire [31:0]  n_act, n_ref;
+    // The hand-over waits for the test's reads.  Switching sel_x while
+    // ddr3_ctl still held reads of the test's returned their words as the
+    // x_ port's, and ddr3_arb, which routes each word by a tag pushed when
+    // its read was taken, popped tags it had never pushed and stayed out of
+    // step for good: the CPU and the video then received each other's words
+    // (TinyExult DDR3-006, this repository's core-log entry 31).  So 0x50
+    // first holds the test in reset, which drops its request at the next
+    // edge, counts the reads ddr3_ctl took from it against the words it
+    // returned, and switches only once none is left.  The count's terms are
+    // registered first, so cmd_ready reaches two flops and not the counter's
+    // adder; a read taken in the last PCLK is in b_took, so the switch also
+    // waits for it.
+    reg       b_took = 1'b0, b_ret = 1'b0;
+    reg [7:0] b_open = 8'd0;            // the test's reads in ddr3_ctl
+    always @(posedge pclk) begin
+        b_took <= cmd_valid && cmd_ready && !cmd_we && !sel_x;
+        b_ret <= rdata_valid && !sel_x;
+        b_open <= b_open + b_took - b_ret;
+`ifdef MUT_HAND
+        // the mutant: the old hand-over, at once, with the test's reads
+        // still in flight; tools/sim_ddr3_ctrl.sh's hand-over during a read
+        // pass must fail it
+        if (hand_req)
+            cpu_own <= 1'b1;
+`else
+        if (hand_req && !cpu_own && !b_valid && !b_took && !b_ret && b_open == 8'd0)
+            cpu_own <= 1'b1;
+`endif
+        if (ld_rst) begin
+            b_took <= 1'b0;
+            b_ret <= 1'b0;
+            b_open <= 8'd0;
+        end
+    end
     ddr3_ctl ctl (
         .pclk(pclk), .rst(ld_rst),
         .cmd_valid(cmd_valid), .cmd_ready(cmd_ready), .cmd_we(cmd_we), .cmd_addr(cmd_addr),
@@ -215,7 +251,7 @@ module ctrl_glue #(
     wire [511:0] b_pin_err, b_beat_err, b_elog;
     wire [3:0]   b_n_log;
     ddr3_bist #(.AW(25), .N_LOG2(N_LOG2), .R_LOG2(R_LOG2)) bist (
-        .pclk(pclk), .rst(ld_rst || !bist_en || sel_x), .clr(bist_clr),
+        .pclk(pclk), .rst(ld_rst || !bist_en || sel_x || hand_req), .clr(bist_clr),
         .cmd_valid(b_valid), .cmd_ready(cmd_ready && !sel_x), .cmd_we(b_we), .cmd_addr(b_addr),
         .cmd_wdata(b_wdata), .cmd_wmask(b_wmask), .rdata_valid(rdata_valid && !sel_x), .rdata_data(rdata_data),
         .state(b_state), .passes(b_passes), .n_written(b_written), .n_checked(b_checked),

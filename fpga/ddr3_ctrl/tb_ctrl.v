@@ -574,6 +574,15 @@ module tb_ctrl;
     task cpu_client;
         reg [24:0] a;
         begin
+`ifdef TB_HAND_READ
+            // TB_HAND_READ: hand over in the middle of a read pass, with
+            // reads of the test's in ddr3_ctl, as tools/tang_vcmi_up.sh does
+            // (this repository's entry 31, TinyExult's DDR3-006): their words
+            // must not reach the x_ port
+            wait (dut.b_open > 8'd2);
+            $display("      handing over in test state %0d with %0d of its reads in the controller",
+                     dut.bist.state, dut.b_open);
+`endif
             @(posedge sys_clk) ext_cmd <= 8'h50;
             @(posedge sys_clk) ext_tog <= ~ext_tog;
             wait (!x_rst);
