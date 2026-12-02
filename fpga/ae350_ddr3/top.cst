@@ -143,6 +143,7 @@ IO_PORT "ddr_ras" IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
 IO_LOC "ddr_cs" P4;
 IO_PORT "ddr_cs" IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
 INS_LOC "cpu_pll" PLL_R[0];
+INS_LOC "blit_pll" PLL_R[2];
 INS_LOC "hdmi_pll27" PLL_R[1];
 INS_LOC "hdmi_pll" PLL_R[3];
 IO_LOC "tmds_clk_p" G15;

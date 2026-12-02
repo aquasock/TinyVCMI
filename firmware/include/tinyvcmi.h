@@ -58,6 +58,27 @@
 #define TV_VID_PAGE8_BYTES (TV_VID_STRIDE8 * 360u)   /* 230,400 at 2x, a quarter at 4x */
 #define TV_VIDEO_BASE  0x7f000000u /* 16 MiB below the block RAM */
 
+/* The blitter (fpga/ae350_ddr3/blit_stream.v), in the same unit: a copy, a
+ * fill and a colour-key blit between two places in the DDR3, on the 256-bit
+ * port beside the video and the CPU.  BLIT_DST and BLIT_SRC take byte
+ * addresses as BASE does and the hardware drops the low five bits; BLIT_LEN
+ * counts 256-bit words, eight pixels each, so one 1280-pixel line is 160 and
+ * a 1280x720 frame is 115,200.  Writing BLIT_LEN starts the blit and zero
+ * clears the done flag.  The engine does not write the D-cache back: it reads
+ * and writes the DDR3 itself, so call tv_dcache_wbinval first and expect the
+ * destination's cached lines to be stale afterwards. */
+#define TV_BLIT_DST    TV_VID_REG(0x1c)
+#define TV_BLIT_SRC    TV_VID_REG(0x20)
+#define TV_BLIT_LEN    TV_VID_REG(0x24)
+#define TV_BLIT_CTRL   TV_VID_REG(0x28) /* bits 2:0 the op */
+#define TV_BLIT_STATUS TV_VID_REG(0x2c) /* bit 0 busy, bit 1 done */
+#define TV_BLIT_KEY    TV_VID_REG(0x30)
+#define TV_BLIT_PIX    TV_VID_REG(0x34)
+#define TV_BLIT_COUNT  TV_VID_REG(0x38) /* pixels the last blit wrote */
+#define TV_BLIT_OP_COPY     0u
+#define TV_BLIT_OP_FILL     1u
+#define TV_BLIT_OP_COLORKEY 2u
+
 /* Read-latency counters (fpga/ae350_ddr3/exts_perf.sv, ddr3_perf.v), read
  * only but for TV_PERF_PF_DEPTH, counting from reset and wrapping; see
  * exts_perf.sv for each word.  TV_PERF_SNAP(0..7) and TV_PERF_SNAP_HI(8..11)

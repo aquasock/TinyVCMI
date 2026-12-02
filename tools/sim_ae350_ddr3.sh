@@ -72,6 +72,7 @@ vrun() {    # name, defines...
     local name=$1; shift
     iverilog -g2012 -Wall -Wno-timescale -s tb_video -o "$out/video_$name.vvp" "$@" \
         "$src/tb_video.v" "$src/ddr3_arb.v" "$src/video_ddr3.v" "$src/dvi_tx.v" \
+        "$src/ahb_ddr3.v" \
         >"$out/video_$name.build.log" 2>&1 || { cat "$out/video_$name.build.log"; return 2; }
     vvp -n "$out/video_$name.vvp" >"$out/video_$name.log" 2>&1
     grep -E "^(PASS|FAIL)" "$out/video_$name.log" | tail -1

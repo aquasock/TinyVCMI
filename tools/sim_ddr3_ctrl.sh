@@ -44,7 +44,7 @@ grep -q "^PASS" "$out/cpu.log"
 # the AE350 image's ddr3_arb and video fetcher beside the CPU's port: the
 # fetcher reads 40 lines the CPU wrote while the CPU's traffic runs
 run video +define+TB_CPU +define+TB_VIDEO "$root/fpga/ae350_ddr3/ddr3_arb.v" \
-    "$root/fpga/ae350_ddr3/video_ddr3.v"
+    "$root/fpga/ae350_ddr3/video_ddr3.v" "$root/fpga/ae350_ddr3/ahb_ddr3.v"
 grep -E '^PASS|^FAIL|CPU port|video beside' "$out/video.log"
 grep -q "^PASS" "$out/video.log"
 
@@ -53,12 +53,14 @@ grep -q "^PASS" "$out/video.log"
 # drain them before the switch, and the old immediate switch (MUT_HAND) must
 # fail, its stray words reaching ddr3_arb
 run hand +define+TB_CPU +define+TB_VIDEO +define+TB_HAND_READ \
-    "$root/fpga/ae350_ddr3/ddr3_arb.v" "$root/fpga/ae350_ddr3/video_ddr3.v"
+    "$root/fpga/ae350_ddr3/ddr3_arb.v" "$root/fpga/ae350_ddr3/video_ddr3.v" \
+    "$root/fpga/ae350_ddr3/ahb_ddr3.v"
 grep -E '^PASS|^FAIL|handing over|CPU port|video beside' "$out/hand.log"
 grep -q "^PASS" "$out/hand.log"
 # (ddr3_arb's own check stops the simulation, so its exit status is not 0)
 run hand_mut +define+TB_CPU +define+TB_VIDEO +define+TB_HAND_READ +define+MUT_HAND \
-    "$root/fpga/ae350_ddr3/ddr3_arb.v" "$root/fpga/ae350_ddr3/video_ddr3.v" || true
+    "$root/fpga/ae350_ddr3/ddr3_arb.v" "$root/fpga/ae350_ddr3/video_ddr3.v" \
+    "$root/fpga/ae350_ddr3/ahb_ddr3.v" || true
 if grep -q "^PASS" "$out/hand_mut.log"; then
     echo "FAIL  the hand-over mutant passed: the bench cannot see entry 31"
     exit 1

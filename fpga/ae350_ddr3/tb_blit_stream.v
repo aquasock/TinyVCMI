@@ -42,11 +42,11 @@ module tb_blit_stream;
     wire         busy, done;
     wire [31:0]  pixels, clocks;
 
-    wire         d_valid, d_we;
+    wire         d_push, d_we;
     wire [24:0]  d_addr;
     wire [255:0] d_wdata;
     wire [31:0]  d_wmask;
-    reg          d_ready = 1'b1;
+    reg          d_full = 1'b0;
     reg          d_rvalid = 1'b0;
     reg  [255:0] d_rdata = 256'd0;
 
@@ -55,11 +55,15 @@ module tb_blit_stream;
         .start(start), .dst_addr(dst_addr), .src_addr(src_addr),
         .words(words), .op(op), .fill_pix(fill_pix), .key_pix(key_pix),
         .busy(busy), .done(done), .pixels(pixels), .clocks(clocks),
-        .d_valid(d_valid), .d_ready(d_ready), .d_we(d_we), .d_addr(d_addr),
+        .d_push(d_push), .d_full(d_full), .d_we(d_we), .d_addr(d_addr),
         .d_wdata(d_wdata), .d_wmask(d_wmask),
         .d_rvalid(d_rvalid), .d_rdata(d_rdata));
 
-    // ---- the array: 256-bit words, byte address >> 5 ----------------------
+    // ---- the array: 256-bit words, indexed by the port's own address ------
+    // The port's address is a 256-bit word address (video_ddr3.v reads a
+    // 1280-pixel line as 160 words at +1).  This bench used to model a byte
+    // address shifted by 5, which made the engine's own wrong scaling agree
+    // with the model and hid the fault; both are word addresses now.
     localparam integer MW = 1 << 19;
     reg [255:0] arr [0:MW-1];
 
@@ -101,11 +105,11 @@ module tb_blit_stream;
         // THROTTLE models the port shared with the video fetcher and the CPU:
         // with it above 1 the port refuses a request now and then, which is the
         // only way to see whether returns can outrun writes.
-        d_ready <= (THROTTLE <= 1) ? 1'b1 : ((cyc % THROTTLE) != 0);
+        d_full  <= (THROTTLE <= 1) ? 1'b0 : ((cyc % THROTTLE) == 0);
         if (rst) begin
             qh <= 0; qt <= 0;
         end else begin
-            if (d_valid && d_ready) begin
+            if (d_push && !d_full) begin
                 if (d_we) begin
                     // ddr3_ctl takes a mask bit of 1 as "do not write this
                     // byte", byte k being bit k, so the model must merge rather
@@ -113,10 +117,10 @@ module tb_blit_stream;
                     // broken colour-key look like a working one.
                     for (b = 0; b < 32; b = b + 1)
                         if (!d_wmask[b])
-                            arr[d_addr >> 5][8*b +: 8] <= d_wdata[8*b +: 8];
+                            arr[d_addr][8*b +: 8] <= d_wdata[8*b +: 8];
                 end
                 else begin
-                    q_idx[qt % 64] <= d_addr >> 5;
+                    q_idx[qt % 64] <= d_addr;
                     q_due[qt % 64] <= cyc + LAT;
                     qt <= qt + 1;
                 end
@@ -143,14 +147,14 @@ module tb_blit_stream;
             // COLORKEY needs a destination already holding something, so that
             // a kept pixel is distinguishable from one that was overwritten.
             for (k = 0; k < nwords; k = k + 1)
-                arr[(25'h0400000 >> 5) + k] = {8{pref(k)}};
+                arr[25'h20000 + k] = {8{pref(k)}};
 
             op = o; words = nwords;
             src_addr = 25'h0000000;
             // The destination must not overlap the source, or the copy overwrites
             // words it has not read yet: a 115,200-word source starting at 0 needs
             // more than word 115,200, so dst starts at word 131,072.
-            dst_addr = 25'h0400000;
+            dst_addr = 25'h20000;
             @(negedge clk); start = 1'b1; @(negedge clk); start = 1'b0;
             wait (done);
             repeat (2) @(negedge clk);
@@ -168,7 +172,7 @@ module tb_blit_stream;
                             nkey = nkey + 1;
                         end
                     end
-                if (arr[(25'h0400000 >> 5) + k] !== want) begin
+                if (arr[25'h20000 + k] !== want) begin
                     if (first < 0) first = k;
                     bad = bad + 1;
                 end
@@ -188,7 +192,7 @@ module tb_blit_stream;
                          name, nwords, pixels, clocks, ppc, nkey);
             if (bad && first >= 0 && first < 2)
                 $display("      word %0d: got %064x want %064x", first,
-                         arr[(25'h0400000 >> 5) + first], want);
+                         arr[25'h20000 + first], want);
             repeat (4) @(negedge clk);
         end
     endtask

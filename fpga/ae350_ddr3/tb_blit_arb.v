@@ -43,9 +43,12 @@ module tb_blit_arb;
     reg  [24:0]  c_addr_r = 25'd0;
     reg  [255:0] c_wdata_r = 256'd0;
     reg  [31:0]  c_wmask_r = 32'd0;
-    wire         b_valid, b_ready, b_we, b_rvalid;
+    // the blitter's own clock, and its crossing into the arbiter
+    reg          blit_clk = 1'b0;
+    always #4 blit_clk = ~blit_clk;        // 125 MHz, as blit_pll makes it
+    wire         b_valid, b_we, b_ret, b_full;
     wire [24:0]  b_addr;
-    wire [255:0] b_wdata;
+    wire [255:0] b_wdata, b_rdata;
     wire [31:0]  b_wmask;
     wire [255:0] a_rdata;
     wire         x_valid, x_we;
@@ -60,8 +63,9 @@ module tb_blit_arb;
     ddr3_arb arb (
         .pclk(pclk), .rst(rst),
         .v_valid(v_valid), .v_ready(v_ready), .v_addr(v_addr), .v_rvalid(v_rvalid),
-        .b_valid(b_valid), .b_ready(b_ready), .b_we(b_we), .b_addr(b_addr),
-        .b_wdata(b_wdata), .b_wmask(b_wmask), .b_rvalid(b_rvalid),
+        .bclk(blit_clk), .b_push(b_valid), .b_we(b_we), .b_addr(b_addr),
+        .b_wdata(b_wdata), .b_wmask(b_wmask), .b_full(b_full),
+        .b_rdata(b_rdata), .b_rvalid(b_ret),
         .c_valid(c_valid), .c_ready(c_ready), .c_we(c_we), .c_addr(c_addr_r),
         .c_wdata(c_wdata_r), .c_wmask(c_wmask_r), .c_rvalid(c_rvalid), .rdata(a_rdata),
         .x_valid(x_valid), .x_ready(x_ready), .x_we(x_we), .x_addr(x_addr),
@@ -90,10 +94,10 @@ module tb_blit_arb;
             if (x_valid && x_ready) begin
                 if (x_we) begin
                     // a write lands under its byte mask, as ddr3_ctl applies it
-                    wtmp = arr[x_addr >> 5];
+                    wtmp = arr[x_addr];
                     for (wb = 0; wb < 32; wb = wb + 1)
                         if (!x_wmask[wb]) wtmp[8*wb +: 8] = x_wdata[8*wb +: 8];
-                    arr[x_addr >> 5] <= wtmp;
+                    arr[x_addr] <= wtmp;
                 end else begin
                     xa[xt % 64]  <= x_addr;
                     xlat[xt % 64] <= cyc + 44;   // the array's read latency
@@ -168,7 +172,7 @@ module tb_blit_arb;
 
     // ---- the blitter ------------------------------------------------------
     reg          start = 1'b0;
-    reg  [24:0]  dst_addr = 25'h0400000, src_addr = 25'h0000000;
+    reg  [24:0]  dst_addr = 25'h20000, src_addr = 25'h0000000;
     reg  [31:0]  words = FRAME_WORDS;
     reg  [2:0]   op = 3'd0;
     reg  [31:0]  fill_pix = 32'hff204060, key_pix = 32'd0;
@@ -176,13 +180,13 @@ module tb_blit_arb;
     wire [31:0]  pixels, clocks;
 
     blit_stream #(.AW(25)) blit (
-        .clk(pclk), .rst(rst),
+        .clk(blit_clk), .rst(rst),
         .start(start), .dst_addr(dst_addr), .src_addr(src_addr),
         .words(words), .op(op), .fill_pix(fill_pix), .key_pix(key_pix),
         .busy(busy), .done(done), .pixels(pixels), .clocks(clocks),
-        .d_valid(b_valid), .d_ready(b_ready), .d_we(b_we), .d_addr(b_addr),
+        .d_push(b_valid), .d_full(b_full), .d_we(b_we), .d_addr(b_addr),
         .d_wdata(b_wdata), .d_wmask(b_wmask),
-        .d_rvalid(b_rvalid), .d_rdata(a_rdata));
+        .d_rvalid(b_ret), .d_rdata(b_rdata));
 
     // ---- run --------------------------------------------------------------
     integer k, bad;
@@ -202,7 +206,7 @@ module tb_blit_arb;
         mpx = pixels / (clocks / 100.0e6) / 1e6;
         bad = 0;
         for (k = 0; k < FRAME_WORDS; k = k + 1)
-            if (arr[(25'h0400000 >> 5) + k] !== pat(25'h0000000 + k * 32)) bad = bad + 1;
+            if (arr[25'h20000 + k] !== pat(k)) bad = bad + 1;
 
         $display("  blitter: %0d words, %0d clocks = %.2f ms, %.1f Mpx/s, %0d bad",
                  FRAME_WORDS, clocks, ms, mpx, bad);

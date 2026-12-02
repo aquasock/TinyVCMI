@@ -143,8 +143,8 @@ module tb_ctrl;
     ddr3_arb arb (
         .pclk(pclk), .rst(x_rst),
         .v_valid(v_valid), .v_ready(v_ready), .v_addr(v_addr), .v_rvalid(v_rvalid),
-        .b_valid(1'b0), .b_ready(), .b_we(1'b0), .b_addr(25'd0),
-        .b_wdata(256'd0), .b_wmask(32'd0), .b_rvalid(),
+        .bclk(pclk), .b_push(1'b0), .b_we(1'b0), .b_addr(25'd0),
+        .b_wdata(256'd0), .b_wmask(32'd0), .b_full(), .b_rdata(), .b_rvalid(),
         .c_valid(x_valid), .c_ready(x_ready), .c_we(x_we), .c_addr(x_addr),
         .c_wdata(x_wdata), .c_wmask(x_wmask), .c_rvalid(x_rvalid), .rdata(a_rdata),
         .x_valid(g_valid), .x_ready(g_ready), .x_we(g_we), .x_addr(g_addr),

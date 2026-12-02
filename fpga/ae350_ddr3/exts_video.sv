@@ -21,8 +21,12 @@
 //   0x10  LATE, read: lines shown since reset whose pixels were not all in
 //         the line buffer when the line began, as of the last vertical blank.
 //   0x14  ID, read: ID_VALUE.
-//   0x1c  BLIT_DST, read and write: the blitter's destination byte address.
-//   0x20  BLIT_SRC, read and write: its source byte address.
+//   0x1c  BLIT_DST, read and write: the blitter's destination, as the same
+//         byte address BASE takes; the low five bits are ignored and what the
+//         engine gets is byte address >> 5, the DDR3 port's 256-bit word
+//         address.  Taking the raw low 25 bits instead put the blitter at
+//         address 0 for 0x7f000000, since that byte address needs 31 bits.
+//   0x20  BLIT_SRC, read and write: its source, likewise.
 //   0x24  BLIT_LEN, read and write: writing it starts a blit of that many
 //         256-bit words (eight pixels each) and reads back the length given.
 //         Writing zero while busy clears the done flag.
@@ -163,11 +167,13 @@ module exts_video #(
                     hrdata <= {2'b01, base_line, 5'd0};
                 end
                 R_BDST: begin
-                    if (write) blit_dst <= hwdata[24:0];
+                    // BASE[29:5]: the port is addressed in 256-bit words, so a
+                    // byte address becomes a word address here, as BASE does.
+                    if (write) blit_dst <= hwdata[29:5];
                     hrdata <= {7'd0, blit_dst};
                 end
                 R_BSRC: begin
-                    if (write) blit_src <= hwdata[24:0];
+                    if (write) blit_src <= hwdata[29:5];
                     hrdata <= {7'd0, blit_src};
                 end
                 R_BLEN: begin

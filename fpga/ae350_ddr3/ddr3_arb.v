@@ -48,14 +48,20 @@ module ddr3_arb #(
     input  wire [24:0]   v_addr,
     output reg           v_rvalid = 1'b0,
 
-    // the blitter: reads and byte-masked writes, background to the video
-    input  wire          b_valid,
-    output wire          b_ready,
-    input  wire          b_we,
-    input  wire [24:0]   b_addr,
-    input  wire [255:0]  b_wdata,
-    input  wire [31:0]   b_wmask,
-    output reg           b_rvalid = 1'b0,
+    // The blitter runs on its own clock, bclk, because putting it in the pclk
+    // cone failed to close on every placement of five sweeps (core-log entries
+    // 73 and 74).  Both directions cross through Gray-pointer queues, one each
+    // way: a request and a returned word per clock, with no round trip and no
+    // shared level to get out of step.  The b_ side is bclk, the rest pclk.
+    input  wire          bclk,
+    input  wire          b_push,          // bclk: a request, taken unless b_full
+    input  wire          b_we,            // bclk: with b_push
+    input  wire [24:0]   b_addr,          // bclk: likewise
+    input  wire [255:0]  b_wdata,         // bclk: likewise
+    input  wire [31:0]   b_wmask,         // bclk: likewise
+    output wire          b_full,          // bclk: no room for b_push
+    output wire [255:0]  b_rdata,         // bclk: the head of the return queue
+    output wire          b_rvalid,        // bclk: ...and there is one
 
     // the CPU's bridge
     input  wire          c_valid,
@@ -110,30 +116,96 @@ module ddr3_arb #(
     // picks the request, and on eight seeds of eight pclk fell to 70 to 90 MHz
     // against 100, where the same design without a third client closed.  The
     // priority is static instead, so nothing rotates into the mux selection.
-    // The blitter's valid is taken through a flop first.  Raw, it came from a
-    // register across the die into the chain that decides c_ready and so the
-    // CPU's address register enable: on seed 8 of the sweep that chain was
-    // 13.59 ns, of which 6.9 ns was route, ending at 73.6 MHz.  Registered,
-    // the grant sees a local flop.  It costs the blitter a PCLK of latency on
-    // a request it was going to be refused anyway in that cycle.
-    // Only the valid bit is registered.  The payload needs no copy: the
-    // blitter holds its request until it sees b_ready, so b_addr, b_wdata and
-    // b_wmask are still and correct while b_valid is up.  Duplicating them
-    // here cost 314 flops for nothing.
-    reg  b_valid_q = 1'b0;
-    wire c_first = c_valid && !v_slot;
-    wire b_grant = b_valid_q && !c_valid && !v_slot;
-    // A one-entry skid: the blitter holds its request until it sees b_ready, so
-    // the flop takes a new one whenever the old one has been granted.
+    // The blitter's side of the mux used to be a valid bit taken through a
+    // flop, because raw it came from a register across the die into the chain
+    // that decides c_ready and so the CPU's address register enable: on seed 8
+    // of that sweep the chain was 13.59 ns, of which 6.9 ns was route, ending
+    // at 73.6 MHz.  It is now a queue's empty flag instead, which is a local
+    // flop by construction, and the payload comes out of the queue's own RAM.
+    // ---- the blitter's requests, across bclk -> pclk ---------------------
+    // A Gray-pointer queue, like the returns below and like ahb_ddr3's own
+    // crossing.  A four-phase handshake was tried here twice and failed twice:
+    // it deadlocked when each side waited for the other to lower its signal,
+    // and once the blitter lowered its request on acknowledgement, the
+    // acknowledgement level outlived it, so a request presented again in the
+    // next clock was taken a second time -- four reads in, one at the
+    // controller.  A queue has no such window, and it also removes the round
+    // trip, so the blitter can offer a request every clock.
+    //
+    // The payload goes in whole: 314 bits, one request.  It is a queue and not
+    // a capture register, so nothing is duplicated per side.
+    localparam integer BQ_W = 314;
+    wire          rq_we;                 // bclk -> pclk, the RAM's write port
+    wire [1:0]    rq_waddr;
+    wire [BQ_W-1:0] rq_wdata;
+    wire [2:0]    rq_wgray, rq_rgray;
+    wire          rq_empty;              // pclk
+    wire [BQ_W-1:0] rq_head;
+    wire          rq_room;               // bclk: room for a push decided now
+
+    // The queue's read side does not feed the arbiter's mux directly.  It feeds
+    // a one-entry holding register, and the mux reads that.  Taken straight off
+    // the RAM, the queue's output reached x_we, and through it `push`, the tag
+    // write and the three counts' decrements: on the first sweep with it wired
+    // that way pclk fell from 100.98 to 70.53, 71.00 and 74.01 MHz on three
+    // seeds, with the critical path running from arb.tag through the decrement
+    // chain.  The holding register puts a flop between the RAM and the mux,
+    // which is the shape that closed before the blitter had a clock of its own
+    // (entry 74's one-entry skid), while the queue keeps the freedom from the
+    // round trip that the handshakes never had.
+    reg  b_valid_q = 1'b0;               // pclk: a request is held for the arbiter
+    reg  b_we_h = 1'b0;
+    reg  [24:0]  b_addr_h = 25'd0;
+    reg  [255:0] b_wdata_h = 256'd0;
+    reg  [31:0]  b_wmask_h = 32'd0;
+    wire b_grant  = b_valid_q && !c_valid && !v_slot;   // the mux would choose it
+    // ...but it is only consumed when x_ can take it.  Clearing the holding
+    // register on b_grant alone lost the request whenever x_ was busy, which
+    // the bench would see as a copy that never completes.
+    wire b_load   = load_m && b_grant;
+    // Refill in the same clock the holding register empties, or it accepts one
+    // request every other clock.  `b_load` is in it for that; without it the
+    // register goes empty first and only refills the clock after, halving the
+    // rate the queue was added to keep.
+    wire rq_pop   = (b_load || !b_valid_q) && !rq_empty;
+
+    xfifo_w #(.W(BQ_W), .LOG2(2), .LEAD(1)) rq_w (
+        // The blitter holds b_push up until the queue takes it, so the push
+        // is qualified here: an unqualified one went in every clock the flag
+        // was high and overran the queue, which its own check caught.
+        .clk(bclk), .rst(rst), .push(b_push && rq_room),
+        .din({b_wmask, b_wdata, b_addr, b_we}),
+        .full(), .room(rq_room),
+        .q_we(rq_we), .q_waddr(rq_waddr), .q_wdata(rq_wdata),
+        .q_wgray(rq_wgray), .q_rgray(rq_rgray));
+
+    xfifo_r #(.W(BQ_W), .LOG2(2)) rq_r (
+        .wclk(bclk), .q_we(rq_we), .q_waddr(rq_waddr),
+        .q_wdata(rq_wdata), .q_wgray(rq_wgray),
+        .clk(pclk), .rst(rst),
+        .empty(rq_empty), .head(rq_head), .pop(rq_pop), .q_rgray(rq_rgray));
+
     always @(posedge pclk) begin
-        b_valid_q <= (b_valid_q || b_valid) && !b_grant;
-        if (rst)
+        if (rst) begin
             b_valid_q <= 1'b0;
+            b_we_h    <= 1'b0;
+        end else if (rq_pop) begin
+            b_valid_q <= 1'b1;
+            {b_wmask_h, b_wdata_h, b_addr_h, b_we_h} <= rq_head;
+        end else if (b_load) begin
+            b_valid_q <= 1'b0;           // loaded into x_ this clock
+        end
     end
+
+    wire c_first = c_valid && !v_slot;
+    // room, not full: full is registered and lags the pointer by a clock, which
+    // is right for a writer that decides several clocks ahead.  This one pushes
+    // the clock it sees the flag, so it needs the flag that is safe for that --
+    // the queue's own check caught the difference.
+    assign b_full = !rq_room;
 
     assign v_ready = !v_slot;
     assign c_ready = load && !v_slot && c_first;
-    assign b_ready = load && b_grant;
 `ifndef SYNTHESIS
     wire loaded = load_m && (v_slot || c_valid || b_valid_q);   // the invariant's, below
 `endif
@@ -143,10 +215,10 @@ module ddr3_arb #(
             x_valid <= 1'b1;
             x_vid <= v_slot;
             x_blt <= !v_slot && !c_first;
-            x_we <= v_slot ? 1'b0 : (c_first ? c_we : b_we);
-            x_addr <= v_slot ? v_slot_addr : (c_first ? c_addr : b_addr);
-            x_wdata <= c_first ? c_wdata : b_wdata;
-            x_wmask <= c_first ? c_wmask : b_wmask;
+            x_we <= v_slot ? 1'b0 : (c_first ? c_we : b_we_h);
+            x_addr <= v_slot ? v_slot_addr : (c_first ? c_addr : b_addr_h);
+            x_wdata <= c_first ? c_wdata : b_wdata_h;
+            x_wmask <= c_first ? c_wmask : b_wmask_h;
             if (v_slot)
                 v_slot <= 1'b0;
         end
@@ -180,10 +252,37 @@ module ddr3_arb #(
 `else
     wire [1:0] ret_owner = tag[2*t_r +: 2];
 `endif
+
+    wire          bq_we;
+    wire [1:0]    bq_waddr;
+    wire [255:0]  bq_wdata;
+    wire [2:0]    bq_wgray, bq_rgray;
+    wire          bq_empty;
+    wire [255:0]  bq_head;
+    wire          bq_full;               // not read: the bound above holds
+    wire          rb_push = x_rvalid && (ret_owner == OW_BLT);
+
+    xfifo_w #(.W(256), .LOG2(2), .LEAD(1)) bq_w (
+        .clk(pclk), .rst(rst), .push(rb_push), .din(x_rdata),
+        .full(bq_full), .room(),
+        .q_we(bq_we), .q_waddr(bq_waddr), .q_wdata(bq_wdata),
+        .q_wgray(bq_wgray), .q_rgray(bq_rgray));
+
+    // The reader is the blitter, and it always has room: blit_stream's own
+    // `room` invariant guarantees a free slot for every word it may have
+    // outstanding, so it takes one whenever there is one.
+    xfifo_r #(.W(256), .LOG2(2)) bq_r (
+        .wclk(pclk), .q_we(bq_we), .q_waddr(bq_waddr),
+        .q_wdata(bq_wdata), .q_wgray(bq_wgray),
+        .clk(bclk), .rst(rst),
+        .empty(bq_empty), .head(bq_head), .pop(b_rvalid), .q_rgray(bq_rgray));
+
+    assign b_rvalid = !bq_empty;
+    assign b_rdata  = bq_head;
+
     always @(posedge pclk) begin
         v_rvalid <= 1'b0;
         c_rvalid <= 1'b0;
-        b_rvalid <= 1'b0;
         rdata <= x_rdata;
         if (push) begin
             tag[2*t_w +: 2] <= push_owner;
@@ -192,7 +291,6 @@ module ddr3_arb #(
         if (x_rvalid) begin
             v_rvalid <= (ret_owner == OW_VID);
             c_rvalid <= (ret_owner == OW_CPU);
-            b_rvalid <= (ret_owner == OW_BLT);
             t_r <= t_r + 1'b1;
         end
         if (rst) begin
@@ -200,7 +298,6 @@ module ddr3_arb #(
             t_r <= 0;
             v_rvalid <= 1'b0;
             c_rvalid <= 1'b0;
-            b_rvalid <= 1'b0;
         end
     end
 

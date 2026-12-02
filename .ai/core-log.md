@@ -2645,3 +2645,46 @@ None.
 - User Test: NOT RUN
 
 ---
+
+## 76 COMMIT Unreleased 2026-12-02T00:47:45-07:00
+
+#### Coming From:
+
+Unreleased 3747cb9
+
+#### Purpose:
+
+Make the blitter's clock crossing work, so that the engine leaves the pclk cone that closes at 100.98 MHz without it and stopped at 92.32 MHz with it (entries 73 and 74).
+
+#### Outcome:
+
+The crossing works, and finding out why it kept failing turned up two real faults in the engine that neither bench could see. The crossing is now two Gray-pointer queues, one each way, using `xfifo_w` and `xfifo_r` from `ahb_ddr3.v` rather than anything new: requests go in with `b_push` and back off with `b_full` on the blitter's 125 MHz `bclk`, words come back on `b_rvalid` with the head of the return queue on `b_rdata`. Entry 75 recorded three handshake protocols failing; all three are now explained, and each failed for a different reason. A toggle read as a level let the blitter's counters run away. A four-phase handshake deadlocked, each side waiting for the other to lower its signal. With the blitter made to drop its request on acknowledgement, the acknowledgement level outlived the request, so a request presented again in the next clock counted as accepted twice, and four reads went in while one reached the controller. A queue has no such window, and it also removes the round trip, so a request can be offered every clock. Two bugs in the queue's own use were caught by its built-in checks rather than by reasoning: `full` is registered and lags the pointer by a clock, so a producer that pushes in the clock it samples that flag overran the queue, fixed by exposing the LEAD-aware `room` and qualifying the push with it; and `blit_stream`'s in-flight bound did not count the read being taken in the same clock, so five reads went out against a bound of four and the return queue, which that bound is what sizes, overflowed. The second is a fault in the engine, not in the crossing. The larger find is the address unit. The DDR3 port is addressed in 256-bit words, not bytes: `video_ddr3.v` reads a 1280-pixel line as 160 words at plus one each, and the framebuffer's `0x7f000000` in the A25's view is word `0x1f80000`, which is exactly the reset value `base_line`. `blit_stream` scaled its word index by 32 as though the port took byte addresses, and both benches modelled the same wrong convention, so the engine and its models agreed with each other and both were wrong. Against the real port a 1280x720 copy would have walked the framebuffer at 32 times the intended stride and left the page after about 3,600 words. `exts_video`'s descriptor registers had the same fault in a worse form: `BLIT_DST` and `BLIT_SRC` took `hwdata[24:0]` raw, and `0x7f000000` needs 31 bits, so a program writing the framebuffer address would have put the blitter at word 0. Both now shift like BASE does, `hwdata[29:5]`. The engine adds its running index directly. The benches are corrected to the port's real convention, and the correction is checked by mutation rather than asserted: putting the 32-times scaling back makes `tb_blit_stream` report 111,600 bad words of 115,200 on the full frame, the same "wrote almost nothing correct" signature entry 75 measured through the broken crossing. On timing, the first placement sweep of the queue-fed design made pclk worse, not better, at 70.53, 71.00 and 74.01 MHz on three seeds, and the critical path was not the crossing at all but `arb.tag` through the three counts' decrement chain, because the 314-bit queue RAM read fed `x_we` and through it `push`, which writes a tag and decrements a count. A one-entry holding register now sits between the queue's RAM and the arbiter's mux, which is the shape entry 74's skid had when the engine was still in the pclk cone, and it keeps the queue's freedom from the round trip. Two more bugs appeared in that register and were fixed before placing it again: clearing it when the mux would grant it rather than when the request register could actually take it lost requests outright, and refilling it only in the clock after it emptied halved the accepted rate. Sweep bl7 was started on the corrected design and had not finished a seed when this entry was written, and its synthesis predates the address fix, so whatever clocks it reports describe a design that would not copy correctly on the board; they answer the closure question and nothing else. Verified on the current tree: `tb_blit_arb` against the real arbiter with scanout and CPU traffic passes at 139.9 Mpx/s, 6.59 ms a frame, 0 bad words and all three error flags clear; `tb_blit_stream` passes all eight runs with 0 bad; `sim_ddr3_ctrl.sh` is 12 PASS and 0 FAIL; `tools/ddr3_write.py --check` reports every generated source current, including the new `blit_pll` at PLL_R[2], its `top.cst` placement and the 8.0 ns `blit_clk` constraint; `exts_video` elaborates in Yosys. Nothing is deployed and nothing was run on the board. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled entry was altered, and validated this entry's six sections and their canonical order, its one-sentence Purpose, prose in Outcome and Next Steps, its Status values, its sequential number 76, and that the active log holds 76 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+The engine is now correct and measured but nothing uses it: `firmware/sdl/SDL_tinyvcmivideo.c` still presents by `SDL_memcpy` across cacheable pages, rectangle by rectangle in `copy_rect` and `copy_complement`, which is the A25 doing the work the blitter was built to take. Wiring `TV_BLIT_DST`, `TV_BLIT_SRC` and `TV_BLIT_LEN`, the constants this cycle added to `firmware/include/tinyvcmi.h`, into those two functions is the step that turns 139.9 Mpx/s into frame rate, and it is the first thing to measure afterwards rather than assume: a 1280x720 copy is 115,200 words, which is 3.6 us at that rate, against the milliseconds the A25 spends on the same copy. The cache is the hazard to get right, because the blitter reads and writes the DDR3 directly and knows nothing of the D-cache, so a dirty page must be written back before a blit reads it and a blitted destination must be invalidated before the A25 reads it; the SDL path currently calls `tv_dcache_wbinval` once per present and that is not sufficient once the copy moves out of the CPU. Do the sweep once per real change and not per edit, since a sweep costs about forty minutes and its answer is only about closure. When a seed finally closes pclk, the timing question of entries 73, 74 and this one is answered and the board measurement of the map can follow. Audio remains deferred at the operator's direction.
+
+#### Files Modified:
+
+- firmware/include/tinyvcmi.h
+- fpga/ae350_ddr3/blit_stream.v
+- fpga/ae350_ddr3/ddr3_arb.v
+- fpga/ae350_ddr3/exts_video.sv
+- fpga/ae350_ddr3/open.sdc
+- fpga/ae350_ddr3/tb_blit_arb.v
+- fpga/ae350_ddr3/tb_blit_stream.v
+- fpga/ae350_ddr3/tb_video.v
+- fpga/ae350_ddr3/top.cst
+- fpga/ae350_ddr3/top.v
+- fpga/ddr3_ctrl/tb_ctrl.v
+- tools/ddr3_write.py
+- tools/sim_ae350_ddr3.sh
+- tools/sim_ddr3_ctrl.sh
+
+#### Status:
+
+- Build: PASS
+- Deployment: NOT RUN
+- User Test: NOT RUN
+
+---
