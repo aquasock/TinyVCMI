@@ -2584,3 +2584,34 @@ Closure is now the only thing between the engine and the board, and there are th
 - User Test: NOT RUN
 
 ---
+
+## 74 COMMIT Unreleased 2026-12-01T23:16:36-07:00
+
+#### Coming From:
+
+Unreleased 46bdecb
+
+#### Purpose:
+
+Shrink the engine and try eight more placements, on the reading of entry 73 that the blitter costs about nine MHz of `pclk` closure and that a smaller engine would raise the odds of a seed that closes.
+
+#### Outcome:
+
+Neither shrink helped and no seed closes, so this narrows the problem rather than solving it. Two changes went in, both justified by measurement: `ddr3_arb` now registers only the blitter's valid bit, because the payload needs no copy while the blitter holds its request until it sees `b_ready`, which removes 314 flops that entry 73 had added for nothing; and the returned-word FIFO dropped from eight to four entries, which against the free-port model does cost throughput, 400 to 333 Mpx/s, but against the real arbiter costs almost none, 174.9 to 174.6 Mpx/s, the port being the bottleneck. The engine still passes everything: copy, fill and colour-key are pixel-exact in `tb_blit_stream.v` including a full 115,200-word frame and 12,288 keyed pixels, and `tb_blit_arb.v` passes with 0 bad words and all three arbiter flags clear. Eight fresh seeds then gave `pclk` at 75.90, 78.86, 81.65, 81.84, 84.72, 84.77, 85.19 and 85.35 MHz, none closing, and `bus_clk` failed on two of the eight. That is no better than the 92.32 MHz best of entry 73 and worse than its 85 to 92 spread, and the flop count barely moved, 38,282 to 38,281, so the shrink did not reach the registers that matter. Reading the best seed's critical path says why: it runs from `v_slot` through the idling register into the blitter's write-enable chain and back across 3.25 ns of route to the arbiter's blitter address register enable, 11.72 ns in all, which is control fan-out between two blocks that are now far apart rather than logic depth. Taken with the four successive attempts of entry 73, each of which moved the path to a new place without moving the closure, the evidence now points away from micro-optimisation: `pclk` in this image is limited by the placing and routing of a design that was already near its limit, and adding a second high-traffic client to the arbiter cannot be paid for by removing a few hundred flops. The disk problem of entry 73 is gone: the operator cleared the build directories of TinyGBA, TinyVCMI, TinySNES and Tang-PSX, 436 GB in all, and the sweep ran to all eight seeds. That also removed the routed JSONs and nextpnr logs of entries 70 to 73, so their critical paths can no longer be re-read; their per-seed clocks are in those entries and in the commits, and this entry's are in `build/ae350/bl5`. The boot ROM's `build/firmware/boot/boot.hex` is likewise regenerated rather than kept, by `make -C firmware/boot BUILD=$PWD/build/firmware/boot`. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled entry was altered, and validated this entry's six sections and their canonical order, its one-sentence Purpose, prose in Outcome and Next Steps, its two eligible paths, its Status values, its sequential number 74, and that the active log holds 74 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+The remaining choice is between giving up the shared clock and giving up the third client, and the operator should pick. Giving the blitter its own clock domain is the option the evidence favours: the engine already runs on `pclk` and drives `ddr3_arb`'s client port, so a domain of its own needs a request/return crossing into that port rather than a redesign, and it takes 2,151 cells of blitter logic out of the `pclk` cone that has been failing for four sweeps. The alternative is to stop sharing `ddr3_arb` at all and have the blitter hold its own slice of time on the controller, which is a change to `ctrl_glue` rather than to the arbiter. Either is a larger cycle than another seed sweep, and neither should be started without the operator's decision because they pull in different directions. What does not change: the engine's function and its 175 Mpx/s beside live scanout are measured and reproducible, so the work is not at risk, only the image that would carry it. Audio stays deferred at the operator's direction.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/blit_stream.v
+- fpga/ae350_ddr3/ddr3_arb.v
+
+#### Status:
+
+- Build: FAIL
+- Deployment: NOT RUN
+- User Test: NOT RUN
+
+---

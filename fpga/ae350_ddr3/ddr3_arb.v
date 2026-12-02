@@ -116,20 +116,17 @@ module ddr3_arb #(
     // 13.59 ns, of which 6.9 ns was route, ending at 73.6 MHz.  Registered,
     // the grant sees a local flop.  It costs the blitter a PCLK of latency on
     // a request it was going to be refused anyway in that cycle.
-    reg  b_valid_q = 1'b0, b_we_q = 1'b0;
-    reg  [24:0] b_addr_q = 25'd0;
-    reg  [255:0] b_wdata_q = 256'd0;
-    reg  [31:0] b_wmask_q = 32'd0;
+    // Only the valid bit is registered.  The payload needs no copy: the
+    // blitter holds its request until it sees b_ready, so b_addr, b_wdata and
+    // b_wmask are still and correct while b_valid is up.  Duplicating them
+    // here cost 314 flops for nothing.
+    reg  b_valid_q = 1'b0;
     wire c_first = c_valid && !v_slot;
     wire b_grant = b_valid_q && !c_valid && !v_slot;
     // A one-entry skid: the blitter holds its request until it sees b_ready, so
     // the flop takes a new one whenever the old one has been granted.
     always @(posedge pclk) begin
         b_valid_q <= (b_valid_q || b_valid) && !b_grant;
-        b_we_q    <= b_we;
-        b_addr_q  <= b_addr;
-        b_wdata_q <= b_wdata;
-        b_wmask_q <= b_wmask;
         if (rst)
             b_valid_q <= 1'b0;
     end
@@ -146,10 +143,10 @@ module ddr3_arb #(
             x_valid <= 1'b1;
             x_vid <= v_slot;
             x_blt <= !v_slot && !c_first;
-            x_we <= v_slot ? 1'b0 : (c_first ? c_we : b_we_q);
-            x_addr <= v_slot ? v_slot_addr : (c_first ? c_addr : b_addr_q);
-            x_wdata <= c_first ? c_wdata : b_wdata_q;
-            x_wmask <= c_first ? c_wmask : b_wmask_q;
+            x_we <= v_slot ? 1'b0 : (c_first ? c_we : b_we);
+            x_addr <= v_slot ? v_slot_addr : (c_first ? c_addr : b_addr);
+            x_wdata <= c_first ? c_wdata : b_wdata;
+            x_wmask <= c_first ? c_wmask : b_wmask;
             if (v_slot)
                 v_slot <= 1'b0;
         end

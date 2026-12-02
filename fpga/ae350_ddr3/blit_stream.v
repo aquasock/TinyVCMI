@@ -45,7 +45,7 @@ module blit_stream #(
     // What it does cost is registers -- the returned-word FIFO is DEPTH deep
     // and eight pixels wide, so 32 was 8,192 flops, 42 per cent of the whole
     // image's -- which is why 8 is the default.
-    parameter integer DEPTH = 8
+    parameter integer DEPTH = 4
 ) (
     input  wire          clk,
     input  wire          rst,
