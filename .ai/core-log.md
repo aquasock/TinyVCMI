@@ -2448,3 +2448,34 @@ The next piece is the engine's present: the 8-bit mode needs a path that turns t
 - User Test: NOT RUN
 
 ---
+
+## 70 COMMIT Unreleased 2026-12-01T19:21:16-07:00
+
+#### Coming From:
+
+Unreleased 0ee0b34
+
+#### Purpose:
+
+Measure whether a MiSTer-Noodles-class copy engine can supply the adventure map's frames from the 256-bit DDR3 port, since the operator's capture shows the port's cost is drawing rather than the CPU and the engine is this project's own code.
+
+#### Outcome:
+
+A copy and fill engine on the DDR3's 256-bit port is correct and fast enough, measured in simulation, and nothing is committed to the board yet. `fpga/ae350_ddr3/blit_stream.v` issues reads to `ddr3_arb`'s client port with 32 outstanding, writes each returned word ahead of asking for the next, and holds a request until the port takes it; it comes from MiSTer-Noodles' design and its DDR-003 record, and `fpga/ae350_ddr3/tb_blit_stream.v` drives it against a model of that port. The measurements, every one of them with 0 bad words out of the whole destination compared word for word: a 115,200-word 1280x720 copy runs in 230,447 clocks at a 44-clock read latency, 4.00 pixels a clock and 400 Mpx/s, 2.3 ms a frame; a fill of the same size is 4097 clocks, 8.00 pixels a clock; and with the port refusing requests one clock in two, one in three and one in four the copy runs at 2.00, 2.67 and 3.00 pixels a clock, 200 to 300 Mpx/s and 3.1 to 4.6 ms a frame, still 0 bad. For comparison MiSTer-Noodles measures 80.1 to 81.2 Mpx/s for uncapped blits on its 64-bit port, so this port carries two to five times the traffic and the 30 fps target is not in question. Four defects were found and fixed by the bench rather than by reasoning, and one of them was a wrong design claim of this cycle's own: a one-entry skid for returned words looked sufficient because `ddr3_arb` returns read data in request order, but the port is shared with the video fetcher and the CPU, and with the port refused one clock in two the engine hung because a returned word had nowhere to land and was lost. The returns therefore go into a FIFO, and it must be as deep as the reads allowed in flight, because `room` is tested when a read is offered and its word arrives later: sized at four against 32 it stalled at one refusal in three, and at 32 it passes every case. The other three were the read address being offered from the registered `issued` during the cycle that read was accepted, so word 0 was fetched twice and every write after it slid by one; a write being offered from the FIFO head in the same cycle the head was popped, which wrote word 0 twice; and `words` being 16 bits, which wrapped on a frame's 115,200. The engine synthesises for GW5AST-138 under `synth_gowin` with 0 errors, 1,723 cells and 128 `RAM16SDP4`. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled entry was altered, and validated this entry's six sections and their canonical order, its one-sentence Purpose, prose in Outcome and Next Steps, its two eligible paths, its Status values, its sequential number 70, and that the active log holds 70 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+The engine is a spike that answers a throughput question; it is not yet a blitter. Before it can drive VCMI's drawing it needs the operations the engine of MiSTer-Noodles already has and this one does not: colour-key, the two blends, and a descriptor batch, which is where `rtl/blit_copy64.sv` and `sprite_batch.sv` in `/run/media/vash/GIT/MiSTer-Noodles` should be ported rather than rewritten, together with their keyed and scalar half-word writes, which need the byte-mask read-modify-write path `ddr3_arb` already carries. Then it must be wired beside the video fetcher into that arbiter, which is the real contention test the model here only approximates: the 200 to 300 Mpx/s under refusal is a model's figure, not the board's, and the arbiter's own behaviour when a blitter reads and writes continuously against scanout is unmeasured. The SDL side is `MiSTer-GemRB`'s `sdl-renderer/noodles/SDL_render_noodles.c`, 3,357 lines, which is the drop-in renderer backend VCMI would use in place of the software one. Audio is deferred at the operator's direction and TinyVCMI still has none; TinyExult's `i2s_out.sv` is the proven starting point when it is taken up. The 8-bit indexed mode of entry 69 stays in the fabric but is not VCMI's path, because VCMI's screen and the map's tile blits are 32-bit copies and a 32-bit-to-8-bit present would add work rather than remove it.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/blit_stream.v
+- fpga/ae350_ddr3/tb_blit_stream.v
+
+#### Status:
+
+- Build: PASS
+- Deployment: NOT RUN
+- User Test: NOT RUN
+
+---

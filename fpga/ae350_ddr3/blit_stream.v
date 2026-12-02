@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-3.0-only
+`default_nettype none
+
+// A screen-to-screen copy and fill engine on the DDR3's 256-bit port: the first
+// engine of the MiSTer-Noodles class ported to TinyVCMI.  Both repositories are
+// this project's own work under GPL-3.0, so this is our own logic moving to a
+// wider port rather than a re-derivation.
+//
+// Noodles is a 2D GPU driven by a command ring whose SDL2 renderer backend
+// (MiSTer-GemRB's sdl-renderer/noodles) makes it a drop-in for VCMI in place of
+// the software renderer.  Its copy engine, rtl/blit_copy64.sv, was written for
+// a 64-bit Avalon port and measured 80.1 to 81.2 Mpx/s on hardware; the record
+// behind that number is Noodles' DDR-003, and its lessons are built in here:
+//
+//   * One request outstanding at a time is latency-bound, and no port width
+//     fixes that.  A walking engine on this 256-bit port measured 28.6 Mpx/s --
+//     slower than Noodles' 80 on a quarter of the width -- so this keeps
+//     several reads in flight.
+//   * A request is held until the port takes it.  Asserting it for one cycle
+//     and dropping it when the port is busy loses it, which is a deadlock.
+//   * Reads must not starve writes: a word that has come back is written ahead
+//     of asking for the next one.
+//   * Completion counts words the port wrote, not requests it accepted.
+//
+// What this port does not simplify, and the bench proved it must not, is the
+// buffering of returned words.  ddr3_arb gives read data back in request order,
+// which made a one-entry skid look sufficient, but the port is shared with the
+// video fetcher and the CPU: a word can return while the write port is busy and
+// the skid is still occupied, and it is then lost.  With the port refused one
+// clock in two the copy hung, because a lost word never reaches the count it is
+// waiting for.  So the returns land in a small FIFO, as Noodles' engine has.
+//
+// The FIFO's head is written at dst + written*32: the k-th word written goes to
+// the k-th destination word, which is what an in-order copy wants and is why no
+// destination addresses need storing.
+//
+// One word is eight 32-bit pixels, so a 1280-pixel row is 160 words and a whole
+// 1280x720 frame is 115,200.  The copy preserves all 32 bits, as Noodles'
+// BLIT_COPY does.  Colour-key, blend and the descriptor batches come next.
+module blit_stream #(
+    parameter integer AW = 25,
+    parameter integer DEPTH = 32          // reads allowed in flight
+) (
+    input  wire          clk,
+    input  wire          rst,
+
+    input  wire          start,
+    input  wire [AW-1:0] dst_addr,
+    input  wire [AW-1:0] src_addr,
+    input  wire [31:0]   words,
+    input  wire [2:0]    op,              // 0 COPY, 1 FILL
+    input  wire [31:0]   fill_pix,
+
+    output reg           busy = 1'b0,
+    output reg           done = 1'b0,
+    output reg  [31:0]   pixels = 32'd0,  // pixels the port wrote
+    output reg  [31:0]   clocks = 32'd0,
+
+    // ddr3_arb's c_ port
+    output reg           d_valid = 1'b0,
+    input  wire          d_ready,
+    output reg           d_we = 1'b0,
+    output reg  [AW-1:0] d_addr = 25'd0,
+    output reg  [255:0]  d_wdata = 256'd0,
+    output reg  [31:0]   d_wmask = 32'd0,
+    input  wire          d_rvalid,
+    input  wire [255:0]  d_rdata
+);
+    // The FIFO must be able to hold every read that may be outstanding, not
+    // just a few: `room` is tested when a read is offered but the word arrives
+    // later, and by then the port may have been refused long enough for the
+    // FIFO to fill.  Sized smaller than DEPTH, the engine stalled with the port
+    // refused one clock in three -- a returned word overdue and nowhere to
+    // land.  With FQ == DEPTH the `room` test alone guarantees a slot.
+    localparam integer FQ = DEPTH;
+
+    localparam integer FW = $clog2(FQ + 1);   // occupancy needs one more bit
+    reg [255:0] fq_d [0:FQ-1];
+    reg [FW-1:0] fq_w = {FW{1'b0}}, fq_r = {FW{1'b0}};
+    wire [FW-1:0] fq_occ   = fq_w - fq_r;
+    wire          fq_empty = (fq_occ == {FW{1'b0}});
+    wire          fq_full  = (fq_occ == FQ[FW-1:0]);
+
+    reg [31:0] issued  = 32'd0;           // reads the port took
+    reg [31:0] ret     = 32'd0;           // words that came back
+    reg [31:0] written = 32'd0;           // words the port wrote
+
+    wire taken    = d_valid && d_ready;
+    wire free_now = !d_valid || d_ready;
+
+    // Reads outstanding plus words waiting to be written bound how many reads
+    // may be in the air: a returning word must have a free FIFO slot.
+    wire [31:0] outstanding = issued - ret;
+    wire        room = ((outstanding + fq_occ) < DEPTH) && !fq_full;
+
+    // Every pointer below is the value after this cycle's acceptance, so a
+    // request offered and taken in one cycle cannot be offered twice.  Reading
+    // the registered value is the mistake the first rewrite made: during the
+    // cycle a read is accepted it offered that same read again, so word 0 was
+    // fetched twice and every write after it slid by one.
+    wire [31:0] wr_n = written + ((taken && d_we) ? 32'd1 : 32'd0);
+    wire [31:0] rd_n = issued + ((taken && !d_we) ? 32'd1 : 32'd0);
+    // The FIFO's head is being written this cycle; it must not be offered a
+    // second time, which is the other fault the bench caught (word 0 written
+    // twice, then everything shifted).
+    wire        pop  = taken && d_we && (op != 3'd1) && !fq_empty;
+    wire        have = !(fq_empty || pop);
+
+    always @(posedge clk) begin
+        done <= 1'b0;
+        if (busy) clocks <= clocks + 1'b1;
+
+        if (start && !busy) begin
+            busy    <= 1'b1;
+            clocks  <= 32'd0;
+            pixels  <= 32'd0;
+            issued  <= 32'd0;
+            ret     <= 32'd0;
+            written <= 32'd0;
+            fq_w    <= {FW{1'b0}};
+            fq_r    <= {FW{1'b0}};
+            d_valid <= 1'b0;
+            d_we    <= 1'b0;
+        end else if (busy) begin
+            // Offer at most one request, only when the port can take it.  Once
+            // d_valid is up and not taken it is left alone; that is what stops
+            // a request being lost.
+            if (free_now) begin
+                if (op == 3'd1 && written < words) begin
+                    d_valid <= 1'b1;                      // a fill needs no source
+                    d_we    <= 1'b1;
+                    d_addr  <= dst_addr + {wr_n, 5'd0};
+                    d_wdata <= {8{fill_pix}};
+                    d_wmask <= {32{1'b1}};
+                end else if (op != 3'd1 && have) begin    // write the FIFO's head
+                    d_valid <= 1'b1;
+                    d_we    <= 1'b1;
+                    d_addr  <= dst_addr + {wr_n, 5'd0};
+                    d_wdata <= fq_d[fq_r % FQ];
+                    d_wmask <= {32{1'b1}};
+                end else if (op != 3'd1 && issued < words && room) begin
+                    d_valid <= 1'b1;                      // the next read
+                    d_we    <= 1'b0;
+                    d_addr  <= src_addr + {rd_n, 5'd0};
+                end else
+                    d_valid <= 1'b0;
+            end
+
+            // A returned word always lands: `room` guarantees a free slot.
+            if (d_rvalid) begin
+                fq_d[fq_w % FQ] <= d_rdata;
+                fq_w <= fq_w + 1'b1;
+                ret  <= ret + 1'b1;
+            end
+            if (pop)
+                fq_r <= fq_r + 1'b1;
+
+            if (taken && !d_we)                           // a read the port took
+                issued <= issued + 1'b1;
+            if (taken && d_we) begin
+                written <= written + 1'b1;
+                pixels  <= pixels + 32'd8;
+                if (!done && (written + 32'd1) >= words) begin
+                    busy <= 1'b0;
+                    done <= 1'b1;
+                end
+            end
+        end
+
+        if (rst) begin
+            busy <= 1'b0; done <= 1'b0; d_valid <= 1'b0; d_we <= 1'b0;
+            issued <= 32'd0; ret <= 32'd0; written <= 32'd0;
+            fq_w <= {FW{1'b0}}; fq_r <= {FW{1'b0}};
+            pixels <= 32'd0; clocks <= 32'd0;
+        end
+    end
+endmodule
+
+`default_nettype wire
