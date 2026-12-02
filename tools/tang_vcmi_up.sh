@@ -3,12 +3,22 @@
 #
 # Bring TinyVCMI's AE350 image up in 2-wire mode, ready for ae350run:
 #
-#   tools/tang_vcmi_up.sh [card image]      (default tinyvcmi5.bin)
+#   tools/tang_vcmi_up.sh [card image]      (default tinyvcmi.bin)
+#
+# The default is the card's own default image, build/ae350/n1/s6/ctrl.bin since
+# core-log entry 65 (4,780,726 bytes).  It is not tinyvcmi5.bin, which is byte
+# for byte build/ae350/u2/s2, the v0.2.0 image that entry 63 recorded drawing
+# thin vertical lines and that predates the line-buffer launch fix of entry 64;
+# bringing that up would screen a picture already known to be wrong.
 #
 # 1. tangload the image from /root/cores/console138k.
 # 2. Check the DDR3 training and memory test over fpgapipe, at 2 Mbaud:
 #    before hand-over the link is the DDR3 diagnostics' UART, which answers
-#    at 2 Mbaud on an image whose AE350 UART is built for 5 (PROT-004).
+#    at 2 Mbaud on an image whose AE350 UART is built for 5 (PROT-004).  The
+#    training is sampled until it reaches its terminal state rather than once,
+#    since a single sample a moment after the load read two correct images as
+#    untrained (core-log entry 63); the test then gets TRAIN_WATCH seconds so
+#    its lane-error check is a real sample and not the first instant of a pass.
 # 3. Hand the controller and the UART to the AE350.
 # 4. Move the BL616's UART1 to the AE350 UART's rate (5 Mbaud for an image
 #    built with UART_DIV2 = 30, fpga/ae350_ddr3/ae350_sys.sv).  The image does
@@ -20,9 +30,10 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-image=${1:-tinyvcmi5.bin}
+image=${1:-tinyvcmi.bin}
 port=${TANG_PORT:-/dev/serial/by-id/usb-TinyTang_TinyTang_CDC_0.1.3-if00}
 baud=${TANG_BAUD:-5000000}
+train_watch=${TRAIN_WATCH:-10}
 logs=$root/build/runs/up-$(date +%Y%m%dT%H%M%S)
 mkdir -p "$logs"
 console() { timeout 120 python3 "$root/tools/tang_console.py" --port "$port" run "$@"; }
@@ -33,7 +44,8 @@ grep -aq 'core loaded' "$logs/tangload.log" ||
 console "fpgabaud -raw 2000000" > "$logs/baud-2m.log" 2>&1
 
 timeout 120 python3 "$root/tools/ddr3_write_probe.py" --port "$port" ctrl \
-	> "$logs/ctrl.log" 2>&1 || { echo "training check failed: $logs/ctrl.log" >&2; exit 1; }
+	--wait-train 60 --watch "$train_watch" > "$logs/ctrl.log" 2>&1 ||
+	{ echo "training check failed: $logs/ctrl.log" >&2; exit 1; }
 grep -aq 'training: done, error 0, lanes locked 1111' "$logs/ctrl.log" ||
 	{ echo "DDR3 did not train: $logs/ctrl.log" >&2; exit 1; }
 grep -a 'lane errors' "$logs/ctrl.log" | tail -1 | grep -q '\[0, 0, 0, 0\]' ||

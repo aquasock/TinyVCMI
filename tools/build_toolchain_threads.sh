@@ -187,8 +187,15 @@ export PATH=$xpack/bin:$PATH
 bld=$out/build-gcc
 mkdir -p "$bld" || exit 1
 cd "$bld" || exit 1
-# A build configured for another architecture is configured again.
-if [[ -f Makefile ]] && ! grep -q -- "with-arch=$march\b" config.status 2>/dev/null; then
+# A build configured for another architecture is configured again, and so is one
+# configured against a cross assembler that has since moved: the driver records
+# --with-as and --with-ld by absolute path, so a build made while the xPack lived
+# in a home directory keeps naming it after the toolchain moves to Tang-Build and
+# every compile falls back to a host assembler that cannot read RISC-V (core-log
+# entries 65 and 67).  Reconfiguring is the only way to change it, since those
+# paths are compiled into the driver.
+if [[ -f Makefile ]] && { ! grep -q -- "with-arch=$march\\b" config.status 2>/dev/null ||
+                          ! grep -qF -- "with-as=$xpack/bin/$target-as" config.status 2>/dev/null; }; then
     cd "$out" && rm -rf "$bld" && mkdir -p "$bld" && cd "$bld" || exit 1
 fi
 if [[ ! -f Makefile ]]; then

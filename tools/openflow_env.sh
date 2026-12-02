@@ -11,7 +11,14 @@ tinyvcmi_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tang_tools=$(cd "$(dirname "$tinyvcmi_root")/Tang-Build/toolchain" 2>/dev/null && pwd)
 tang_tools=${TANG_TOOLS:-${tang_tools:-$(dirname "$tinyvcmi_root")/Tang-Build/toolchain}}
 oss_suite=${OSS_CAD_SUITE:-$tang_tools/oss-cad-suite}
-nextpnr_himbaechel=${NEXTPNR_HIMBAECHEL:-$tang_tools/nextpnr-mathieufro/nextpnr-himbaechel}
+# nextpnr-reuse is the default because it is the only build that carries both
+# things an image here needs: the chipdb of tools/nextpnr_arcs.sh (TOOL-065's
+# LUT1 to LUT3 arcs and TOOL-070's LUT RAM data-input arc, so its timing covers
+# every path) and tools/nextpnr_reuse.patch (TOOL-082's placement reuse).  The
+# nextpnr-mathieufro build is the fork's stock binary and has neither, so a
+# sweep refuses it rather than quietly accepting a seed whose timing is
+# incomplete; it stays on disk as the upstream reference.
+nextpnr_himbaechel=${NEXTPNR_HIMBAECHEL:-$tang_tools/nextpnr-reuse/nextpnr-himbaechel}
 apicula_fork=${APICULA_FORK:-$(dirname "$tinyvcmi_root")/apicula-mathieufro}
 python_deps=${PYDEPS:-$tang_tools/pydeps}
 # Gowin's IDE is only an oracle here, but the simulations and the vendor traces

@@ -1390,6 +1390,10 @@ def main() -> int:
                     help="the read offset: a READ's burst 6 + this PCLK after it (0x3C 0x1r)")
     ct.add_argument("--test", choices=["on", "off"], help="run or stop the memory test")
     ct.add_argument("--clear", action="store_true", help="clear the test's counts and first error")
+    ct.add_argument("--wait-train", type=float, default=0, metavar="SECONDS",
+                    help="wait up to SECONDS for the training to reach its terminal state "
+                         "(done or an error) before reading it; a single sample taken just "
+                         "after a load can catch it a moment late (core-log entry 63)")
     ct.add_argument("--watch", type=float, default=0,
                     help="seconds to report the test's progress for, once a second")
     ct.add_argument("--diag", action="store_true",
@@ -1743,6 +1747,16 @@ def main() -> int:
                     slip_sweep(core, args, sets, locked)
         elif args.cmd == "ctrl":
             q = core.seq()
+            # A single sample taken a moment after a load can read the training
+            # before it has finished, which reported two correct images as
+            # untrained (core-log entry 63).  Its terminal state is `done`, set
+            # whether the search succeeded or failed, so wait for that or an
+            # error; the caller's thresholds then judge what it trained to.
+            if args.wait_train and not q["done"] and not q["err"]:
+                t0 = time.time()
+                while not q["done"] and not q["err"] and time.time() - t0 < args.wait_train:
+                    time.sleep(0.25)
+                    q = core.seq()
             print(f"training: {'done' if q['done'] else 'busy' if q['busy'] else 'idle'}, "
                   f"error {q['err']}, lanes locked {q['locked']:04b}, {q['tried']} trials; "
                   f"write alignment {'d %d b %d' % (q['walign'], q['wbeat']) if q['wfound'] else 'none'}; "

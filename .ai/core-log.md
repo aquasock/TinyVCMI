@@ -2377,3 +2377,36 @@ The next cycle on the picture is the 8-bit indexed page, VIDEO-004's design, bec
 - User Test: PASS
 
 ---
+
+## 68 COMMIT Unreleased 2026-12-01T17:01:35-07:00
+
+#### Coming From:
+
+Unreleased 66c52c5
+
+#### Purpose:
+
+Repair the build and measurement baseline that entries 65 to 67 recorded as broken, so that a plain firmware rebuild needs no undocumented workaround, the bring-up gate judges an image on what it trained to, and the shipped program carries no profiler overhead.
+
+#### Outcome:
+
+Four baseline defects are fixed and each was proved on the host or the board. `tools/build_toolchain_threads.sh` now reconfigures when the build recorded an assembler other than the shared one, because the GCC driver records `--with-as` and `--with-ld` by absolute path and this one still named `/home/vash/tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/riscv-none-elf-as` after the toolchain moved to `/run/media/vash/GIT/Tang-Build/toolchain`; rebuilt from its cached 15.2.0 tarball the driver now names the shared `riscv-none-elf-as`, contains no `/home/vash` path at all, still reports `Thread model: posix` and `_GLIBCXX_HAS_GTHREADS 1`, and a plain `make -C firmware/apps/thread_test` compiles, assembles and links to a 3,147,280-byte ELF with no `-B` wrapper, which removes the per-rebuild workaround entries 65 to 67 all needed. `tools/ddr3_write_probe.py` gained `ctrl --wait-train SECONDS`, which samples the training until it is `done` or has failed rather than once, and `tools/tang_vcmi_up.sh` uses it with `TRAIN_WATCH` (default 10 s) and now also watches the memory test for those seconds, since a single sample taken just after a load read two correct images as untrained (entry 63) and a check taken in the test's first instant is not a sample; the same script's default image was `tinyvcmi5.bin`, which is byte for byte `build/ae350/u2/s2`, the v0.2.0 image entry 63 recorded drawing thin vertical lines, and it now defaults to the card's `tinyvcmi.bin`, which is `build/ae350/n1/s6` (4,780,726 bytes) and carries entry 64's line-buffer fix. `tools/openflow_env.sh` now defaults `NEXTPNR_HIMBAECHEL` to `nextpnr-reuse`, the only build carrying both the patched chipdb (`ec0b7e93...`, TOOL-065 and TOOL-070) and `tools/nextpnr_reuse.patch`, where the old default `nextpnr-mathieufro` had neither and a sweep would have refused it. `firmware/apps/vcmi` was rebuilt with `PROFILE_HZ=0` on the new toolchain, 17,505,834 bytes of text and 335,564 of data with a new options stamp and no AMO, LR or SC. Deployed, the card's `tinyvcmi.bin` trained `error 0`, lanes `1111`, 422 trials, write alignment `d 1 b 2` and 7 CALIB pulses a lane, and over ten seconds the test ran 8 passes with 311,215,244 words checked and lane errors `[0, 0, 0, 0]`; the rebuilt VCMI then initialised in 98,783 ms, its library in 56,554 ms and its message handler in 9,227 ms, reached its main menu with no `STALL` and no `BAD TRAP`, and the user reported the menu up, with pace and flicker not reported. No RTL changed this cycle, so the RTL simulation gates were not re-run as evidence about unchanged logic; the deterministic generated-file check `tools/ddr3_write.py --check` passed on all three variants instead. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled entry was altered, and validated this entry's six sections and their canonical order, its one-sentence Purpose, prose in Outcome and Next Steps, its four eligible paths in Files Modified, its Status values, its sequential number 68, and that the active log holds 68 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+The pacing that entry 67 measured with the sampler at 1 kHz should now be read again on this quiet build, so the menu and adventure-map frame rates can be recorded against a program that carries no profiler, and the user's eye on flicker and on the trailing mouse cursor is still the judge of the picture; the mouse trail remains unexplained and reading `CursorHandler::render` in `firmware/vcmi/vcmi-1.7.5-ae350.patch` is where to start. The next large cycle is VIDEO-004's 8-bit indexed page, the only remaining lever that moves both slow screens, now that the build and the gate can be trusted; the scheduler's idle cost, where `check_guard`'s 64-word scan is 61 per cent of the scenario setup screen, is the smaller cycle beside it. This repository still has no `board_gate.sh`, `vid8_check.py` or `audio_check.py`, so a seed is accepted on its timing report and the operator's eye rather than by TOOL-083's gate, and TOOL-081's tick unit, TOOL-083's audio side and the map-view drawing cost of entry 56 all stand open.
+
+#### Files Modified:
+
+- tools/build_toolchain_threads.sh
+- tools/ddr3_write_probe.py
+- tools/openflow_env.sh
+- tools/tang_vcmi_up.sh
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
