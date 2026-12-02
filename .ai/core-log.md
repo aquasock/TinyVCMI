@@ -2615,3 +2615,33 @@ The remaining choice is between giving up the shared clock and giving up the thi
 - User Test: NOT RUN
 
 ---
+
+## 75 COMMIT Unreleased 2026-12-01T23:24:33-07:00
+
+#### Coming From:
+
+Unreleased fb9b358
+
+#### Purpose:
+
+Give the blitter its own clock domain, the option the operator chose after entry 74 showed that no placement closes with the engine in the pclk cone.
+
+#### Outcome:
+
+The clock side is built and the crossing is not correct, so the work is set aside rather than committed: the tree is back at `fb9b358` and the attempt is kept in a named git stash, `WIP: blitter own clock domain (CDC not yet correct)`, which is the only copy. What was built and is sound: `tools/ddr3_write.py` gains `BLIT_PLL`, an instance on the spare PLL_R[2] site and the 50 MHz board oscillator giving 125 MHz by an integer divisor, MDIV 25 over ODIV0 8, placed by `top.cst` and constrained in `open.sdc` at 8.0 ns, with an assertion that the two divisors are present. `ddr3_arb` gained the crossing as ports, `bclk` with `b_req`, `b_we`, `b_addr`, `b_wdata` and `b_wmask` on the blitter's side and `b_ack`, `b_ret` and `b_rdata` back, and `blit_stream`'s port changed to match; both files lint clean, and the engine itself passes every test it passed before, so the arithmetic, the FIFO and the ops are not in question. What does not work is the handshake. Three protocols were tried and all three failed in simulation in ways that are now understood: a toggle with a still payload let the blitter's counters run away because `d_ack` was read as a level and every cycle looked accepted; a level handshake then deadlocked because the blitter held `d_valid` until it saw the acknowledgement fall, while the arbiter held the acknowledgement until it saw `d_valid` fall; and after the blitter was made to drop `d_valid` in the cycle it was taken, the request path worked and the reply path did not, with 31 words returned tagged to the blitter and only one delivered across the pclk-to-bclk direction, so a whole 1280x720 copy finished in 3.7 ms and wrote almost nothing correct. That last measurement is the useful one: it says the return crossing, not the request crossing, is where the remaining fault lies, and that the request path as it stands can sustain well over the 175 Mpx/s the single-clock design reached. Nothing was synthesised, placed or deployed, and no sweep was run. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled entry was altered, and validated this entry's six sections and their canonical order, its one-sentence Purpose, prose in Outcome and Next Steps, that Files Modified is `None.` because nothing was committed, its Status values, its sequential number 75, and that the active log holds 75 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+Recover the attempt with `git stash pop` and fix the return path first, since it is now the only part known to be wrong: the arbiter toggles `br_tog` once per blitter word returned and the bclk side pulses `b_ret` on each edge, but only one pulse of thirty-one arrived, so the fault is either in the toggle's sampling or in the way `br_tog` is written inside the same always block that resets it. A four-entry asynchronous FIFO with Gray pointers, as `ahb_ddr3` already uses for its own crossing, is the form to prefer over a handshake for the returns, because returns are a stream and not a single handshaken event; the request path can keep the four-phase handshake that now works. Once both directions carry data, `tb_blit_arb.v` is the gate and it already reports bad words, so it will say whether the copy is exact before anything is placed. Then the closure question of entry 74 is answered by a sweep of eight seeds in the same way, and the engine leaves the pclk cone as this cycle intended. Audio remains deferred at the operator's direction.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: FAIL
+- Deployment: NOT RUN
+- User Test: NOT RUN
+
+---
