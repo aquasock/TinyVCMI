@@ -48,8 +48,9 @@ module blit_stream #(
     input  wire [AW-1:0] dst_addr,
     input  wire [AW-1:0] src_addr,
     input  wire [31:0]   words,
-    input  wire [2:0]    op,              // 0 COPY, 1 FILL
+    input  wire [2:0]    op,              // 0 COPY, 1 FILL, 2 COLORKEY
     input  wire [31:0]   fill_pix,
+    input  wire [31:0]   key_pix,         // COLORKEY: pixels equal in RGB are left alone
 
     output reg           busy = 1'b0,
     output reg           done = 1'b0,
@@ -72,6 +73,26 @@ module blit_stream #(
     // FIFO to fill.  Sized smaller than DEPTH, the engine stalled with the port
     // refused one clock in three -- a returned word overdue and nowhere to
     // land.  With FQ == DEPTH the `room` test alone guarantees a slot.
+    // COLORKEY costs no destination read.  ddr3_ctl's write mask suppresses a
+    // byte per bit, byte k being mask bit k, so a pixel's four bytes are four
+    // (compared on RGB only, as Noodles does: the X lane carries alpha)
+    // mask bits: setting them for a pixel that matches the key leaves that
+    // pixel's DDR3 contents untouched.  Noodles' engine retires keyed pixels as
+    // ordered half-word writes against a 64-bit port; this port's byte mask
+    // makes the same thing a mask computation.
+    function [31:0] keymask(input [255:0] w, input [31:0] key);
+        integer i;
+        begin
+`ifdef MUT_NOKEY
+            keymask = 32'd0;              // the mutant: never key anything out
+`else
+            for (i = 0; i < 8; i = i + 1)
+                keymask[4*i +: 4] =
+                    (w[32*i +: 24] == key[23:0]) ? 4'hf : 4'h0;  // RGB only
+`endif
+        end
+    endfunction
+
     localparam integer FQ = DEPTH;
 
     localparam integer FW = $clog2(FQ + 1);   // occupancy needs one more bit
@@ -131,13 +152,17 @@ module blit_stream #(
                     d_we    <= 1'b1;
                     d_addr  <= dst_addr + {wr_n, 5'd0};
                     d_wdata <= {8{fill_pix}};
-                    d_wmask <= {32{1'b1}};
+                    d_wmask <= 32'd0;
                 end else if (op != 3'd1 && have) begin    // write the FIFO's head
                     d_valid <= 1'b1;
                     d_we    <= 1'b1;
                     d_addr  <= dst_addr + {wr_n, 5'd0};
                     d_wdata <= fq_d[fq_r % FQ];
-                    d_wmask <= {32{1'b1}};
+                    // ddr3_ctl takes a mask bit of 1 as "suppress this byte" and
+                    // 0 as "write it", so a plain write is an all-zero mask and
+                    // a keyed pixel is suppressed by setting its four bits.
+                    d_wmask <= (op == 3'd2) ? keymask(fq_d[fq_r % FQ], key_pix)
+                                            : 32'd0;   // a mask bit of 0 writes
                 end else if (op != 3'd1 && issued < words && room) begin
                     d_valid <= 1'b1;                      // the next read
                     d_we    <= 1'b0;

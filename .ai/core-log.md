@@ -2479,3 +2479,34 @@ The engine is a spike that answers a throughput question; it is not yet a blitte
 - User Test: NOT RUN
 
 ---
+
+## 71 COMMIT Unreleased 2026-12-01T19:30:25-07:00
+
+#### Coming From:
+
+Unreleased 5a67b5d
+
+#### Purpose:
+
+Add the colour-key operation to the port engine, since the adventure map's measured drawing is a 32-bit copy and a colour-keyed tile blit and only the copy was implemented.
+
+#### Outcome:
+
+The engine now does colour-key as well as copy and fill, and on this port the operation costs nothing beyond the copy: `ddr3_ctl` takes a write mask in which bit *k* suppresses byte *k*, so a pixel equal to the key is left untouched by setting its four mask bits, and no destination read is needed at all. That is simpler than MiSTer-Noodles' engine, which retires keyed pixels as ordered half-word writes against a 64-bit port. The comparison is on RGB only, as Noodles' `docs/BLITTER.md` requires, because the X lane carries alpha and including it would stop opaque and transparent copies of one colour from matching. Measured with every destination word compared: `key 4096 words` is 32,768 pixels in 8,199 clocks, 4.00 px/clk, 0 bad, with 12,288 pixels actually keyed out; under a port refusing one request in two it is 2.00 px/clk and one in three 2.66, both 0 bad; the copy and fill results of entry 70 are unchanged and still 0 bad. The engine synthesises for GW5AST-138 with 0 errors and 2,151 cells, up from 1,723 for the extra mask logic. The bench earned its keep three more times and each fault was in the test rather than the engine: its model regenerated the source pattern instead of reading the array, so a source the test had set up specially was invisible; its destination overlapped the source once the model began reading memory, so a frame-sized copy overwrote words it had not fetched; and it ignored the write mask, without which a keyed pixel looked written and a broken colour-key passed. A fourth fault was the engine's, and the mask's polarity was inverted twice before the header in `ddr3_ctl.v` settled it: a mask bit of 1 suppresses a byte and 0 writes it, so a plain write is an all-zero mask, where the first version sent all ones and wrote nothing. The colour-key test is also made non-vacuous: it counts the keyed pixels and fails if there are none, which it did on the first attempt because the pattern never produced a pixel equal to the key, and a `MUT_NOKEY` mutant that ignores the key is confirmed to fail it at 12,288 bad words. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled entry was altered, and validated this entry's six sections and their canonical order, its one-sentence Purpose, prose in Outcome and Next Steps, its two eligible paths, its Status values, its sequential number 71, and that the active log holds 71 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+The blends and the descriptor batch are what remains of the engine before it can stand in for the whole SDL software renderer: `rtl/blit_blend.sv` and `sprite_batch.sv` in `/run/media/vash/GIT/MiSTer-Noodles` are the sources, and a blend is the first operation here that needs to read the destination, which is a read-modify-write the write mask cannot supply by itself. After that the engine goes beside the video fetcher into `ddr3_arb`, and only then is the contention figure a board measurement rather than a model's: the arbiter's behaviour when a blitter reads and writes continuously against scanout is the one thing simulation here cannot answer, and it is the next thing that could still say no. The SDL side is `MiSTer-GemRB`'s `SDL_render_noodles.c`, 3,357 lines, to be ported once the engine can express what VCMI's renderer asks for. Audio remains deferred at the operator's direction and TinyVCMI still has none.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/blit_stream.v
+- fpga/ae350_ddr3/tb_blit_stream.v
+
+#### Status:
+
+- Build: PASS
+- Deployment: NOT RUN
+- User Test: NOT RUN
+
+---
