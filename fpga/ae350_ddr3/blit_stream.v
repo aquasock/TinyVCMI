@@ -39,7 +39,13 @@
 // BLIT_COPY does.  Colour-key, blend and the descriptor batches come next.
 module blit_stream #(
     parameter integer AW = 25,
-    parameter integer DEPTH = 32          // reads allowed in flight
+    // Reads allowed in flight.  It buys nothing here beyond a point: against
+    // the real arbiter a 1280x720 copy measured 174.9 Mpx/s at DEPTH 8, 16 and
+    // 32 alike, because the port is the bottleneck rather than the latency.
+    // What it does cost is registers -- the returned-word FIFO is DEPTH deep
+    // and eight pixels wide, so 32 was 8,192 flops, 42 per cent of the whole
+    // image's -- which is why 8 is the default.
+    parameter integer DEPTH = 8
 ) (
     input  wire          clk,
     input  wire          rst,
@@ -103,16 +109,20 @@ module blit_stream #(
     wire          fq_full  = (fq_occ == FQ[FW-1:0]);
 
     reg [31:0] issued  = 32'd0;           // reads the port took
-    reg [31:0] ret     = 32'd0;           // words that came back
     reg [31:0] written = 32'd0;           // words the port wrote
+    // Reads outstanding, as a small counter rather than a 32-bit difference:
+    // its comparison gates every data register's clock enable, and through a
+    // 32-bit subtract that path was the pclk critical path at 82.9 MHz on seed
+    // 7 of the eight-seed sweep, with 3.5 ns of its 12.07 ns in one route.
+    reg [4:0]  inflight = 5'd0;
 
     wire taken    = d_valid && d_ready;
     wire free_now = !d_valid || d_ready;
 
-    // Reads outstanding plus words waiting to be written bound how many reads
-    // may be in the air: a returning word must have a free FIFO slot.
-    wire [31:0] outstanding = issued - ret;
-    wire        room = ((outstanding + fq_occ) < DEPTH) && !fq_full;
+    // A read may go only if its word would have a free FIFO slot, so the reads
+    // outstanding plus the words waiting must stay under DEPTH.
+    wire [5:0]  pipe = {1'b0, inflight} + {2'b00, fq_occ};
+    wire        room = (pipe < DEPTH[5:0]);
 
     // Every pointer below is the value after this cycle's acceptance, so a
     // request offered and taken in one cycle cannot be offered twice.  Reading
@@ -135,9 +145,9 @@ module blit_stream #(
             busy    <= 1'b1;
             clocks  <= 32'd0;
             pixels  <= 32'd0;
-            issued  <= 32'd0;
-            ret     <= 32'd0;
-            written <= 32'd0;
+            issued   <= 32'd0;
+            inflight <= 5'd0;
+            written  <= 32'd0;
             fq_w    <= {FW{1'b0}};
             fq_r    <= {FW{1'b0}};
             d_valid <= 1'b0;
@@ -175,13 +185,17 @@ module blit_stream #(
             if (d_rvalid) begin
                 fq_d[fq_w % FQ] <= d_rdata;
                 fq_w <= fq_w + 1'b1;
-                ret  <= ret + 1'b1;
             end
             if (pop)
                 fq_r <= fq_r + 1'b1;
 
             if (taken && !d_we)                           // a read the port took
                 issued <= issued + 1'b1;
+            // outstanding reads: up on a read taken, down on a word back
+            if (taken && !d_we && !d_rvalid)
+                inflight <= inflight + 1'b1;
+            else if (!(taken && !d_we) && d_rvalid)
+                inflight <= inflight - 1'b1;
             if (taken && d_we) begin
                 written <= written + 1'b1;
                 pixels  <= pixels + 32'd8;
@@ -194,7 +208,7 @@ module blit_stream #(
 
         if (rst) begin
             busy <= 1'b0; done <= 1'b0; d_valid <= 1'b0; d_we <= 1'b0;
-            issued <= 32'd0; ret <= 32'd0; written <= 32'd0;
+            issued <= 32'd0; inflight <= 5'd0; written <= 32'd0;
             fq_w <= {FW{1'b0}}; fq_r <= {FW{1'b0}};
             pixels <= 32'd0; clocks <= 32'd0;
         end

@@ -86,6 +86,17 @@ module ae350_sys #(
     input  wire [255:0]  r_slot,
 
     // the video unit's registers (exts_video), to and from its pixel side
+    // the blitter's descriptor, held in exts_video at 0xe801001c
+    output wire [24:0]   blit_dst,
+    output wire [24:0]   blit_src,
+    output wire [31:0]   blit_len,
+    output wire [2:0]    blit_op,
+    output wire [31:0]   blit_key,
+    output wire [31:0]   blit_pix,
+    output wire          blit_start,
+    input  wire          blit_busy,
+    input  wire          blit_done,
+    input  wire [31:0]   blit_count,
     output wire          vid_enable,
     output wire          vid_mode8,
     output wire          vid_scale2,
@@ -267,6 +278,10 @@ module ae350_sys #(
         .hrdata(video_rdata),
         .hready(video_ready),
         .hresp(video_resp),
+        .blit_dst(blit_dst), .blit_src(blit_src), .blit_len(blit_len),
+        .blit_op(blit_op), .blit_key(blit_key), .blit_pix(blit_pix),
+        .blit_start(blit_start), .blit_busy(blit_busy), .blit_done(blit_done),
+        .blit_count(blit_count),
         .enable(vid_enable),
         .mode8(vid_mode8),
         .scale2(vid_scale2),

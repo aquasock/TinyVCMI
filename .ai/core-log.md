@@ -2545,3 +2545,42 @@ The arbiter now has the third client but nothing drives it yet: the engine is in
 - User Test: NOT RUN
 
 ---
+
+## 73 COMMIT Unreleased 2026-12-01T22:19:08-07:00
+
+#### Coming From:
+
+Unreleased b75049a
+
+#### Purpose:
+
+Find whether any placement closes with the blitter added to the AE350 image, since the engine's throughput is measured and the placement lottery is the remaining obstacle to it ever running on the board.
+
+#### Outcome:
+
+No placement closes: three sweeps of eight seeds each, twenty-four placements, and none meets `pclk` at 100 MHz, though the best of them reached 92.32 MHz. The baseline it is compared against is `build/ae350/n1/s6`, the card's image, which closes `pclk` at 100.98 MHz with `bus_clk` 75.27, `pix_clk` 101.40 and `core.rx.clk` 59.94 all passing, so the engine and its third arbiter client cost about nine MHz of closure on this design. The engine is real in the netlist rather than optimised away, at 87,976 cells and 38,282 registers with `blit_stream` present, and it is given a descriptor by new registers in `exts_video.sv` at 0xe801001c through 0xe8010038, which is also the first piece of the interface a program needs. Three defects were found and fixed between the sweeps, each one mine and each found by reading the routed critical path rather than by guessing: a round-robin register between the CPU and the blitter sat at the head of the request-selection mux, which was replaced with static priority and bought about eight MHz; a 32-bit `issued - ret` subtraction gated 25 address and 256 data clock enables and carried 3.5 ns of route in a 12.07 ns path, which became a five-bit in-flight counter; and the raw `b_valid` crossed the die into the chain that decides `c_ready` and so the CPU's address-register enable, which is now taken through a one-entry skid. A fourth defect was latent rather than slow: `ddr3_arb`'s `dbg` was declared 27 bits while its concatenation had grown to 30, so `b_err` was truncated away and `tb_blit_arb.v` read a neighbouring bit as `c_err` and reported a phantom fault, which is now 30 bits. The returned-word FIFO also went from 32 deep to 8: at 256 bits an entry, 32 was 8,192 flops of the design's 38,282, and measured throughput against the real arbiter was identical at 8, 16 and 32, 174.9 Mpx/s, because the port is the bottleneck rather than the latency. Everything the engine does still passes: copy, fill and colour-key are pixel-exact in `tb_blit_stream.v`, including a full 115,200-word frame and 12,288 keyed pixels, and `tb_blit_arb.v` holds 174.9 Mpx/s with 0 bad words beside scanout and CPU traffic with all three arbiter flags clear, while `tools/sim_ddr3_ctrl.sh` passes with every mutant failing. The sweeps' build directories were removed after their results were recorded because the disk filled to 100 per cent and the last sweep could not finish all eight seeds, which is why four of its seeds report no result. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled entry was altered, and validated this entry's six sections and their canonical order, its one-sentence Purpose, prose in Outcome and Next Steps, its eight eligible paths, its Status values, its sequential number 73, and that the active log holds 73 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+Closure is now the only thing between the engine and the board, and there are three ways at it, none of them a sure thing. The cheapest is more seeds: the design has closed on as few as one seed in thirty-two before, and the best of these twenty-four was 92.32 MHz, so a wider sweep may yet find one, at about thirty-five minutes a round with eight in parallel. The second is to make the engine smaller, which is where the remaining fat is: its 256-bit write data and 32-bit mask registers sit beside the arbiter's own, the 2,048-flop FIFO could be halved again while throughput stays port-bound, and the copy walks one word a cycle where a burst of eight would need fewer comparison and selection levels. The third is to accept that a blitter on this die cannot share this image's `pclk` and to give it its own clock domain, which costs a crossing and is a larger change than either. The disk is at 100 per cent of 938 GB and needs the operator's attention before another sweep runs; `build/` is excluded from the repository, so nothing here is lost from the record beyond the routed JSONs, whose per-seed clocks are kept in `build/sweep-summary`. Audio stays deferred at the operator's direction.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/ae350_sys.sv
+- fpga/ae350_ddr3/blit_stream.v
+- fpga/ae350_ddr3/ddr3_arb.v
+- fpga/ae350_ddr3/exts_video.sv
+- fpga/ae350_ddr3/tb_blit_arb.v
+- fpga/ae350_ddr3/tb_video.v
+- fpga/ae350_ddr3/top.v
+- fpga/ddr3_ctrl/tb_ctrl.v
+- tools/ae350_ddr3_sweep.sh
+- tools/ddr3_write.py
+
+#### Status:
+
+- Build: FAIL
+- Deployment: NOT RUN
+- User Test: NOT RUN
+
+---

@@ -79,8 +79,12 @@ module ddr3_arb #(
     input  wire          x_rvalid,
     input  wire [255:0]  x_rdata,
 
-    // {c_err, v_err, x_vid, v_slot, x_valid, x_ready, c_fl[5:0], v_fl[5:0], t_w, t_r}
-    output wire [17+2*TAG_LOG2:0] dbg
+    // {b_err, c_err, v_err, x_blt, x_vid, v_slot, x_valid, x_ready,
+    //  c_fl[5:0], v_fl[5:0], t_w, t_r}: three flags and five state bits, two
+    // six-bit counts and two TAG_LOG2 counters.  The width must follow the
+    // concatenation or it silently truncates the top bits -- which is exactly
+    // what happened when b_err was added and the declaration was not.
+    output wire [19+2*TAG_LOG2:0] dbg
 );
     reg  x_vid = 1'b0;                  // the request held is the video's
     reg  x_blt = 1'b0;                  // ...or the blitter's, not the CPU's
@@ -95,38 +99,60 @@ module ddr3_arb #(
 `else
     wire load_m = load;
 `endif
-    // Priority: the video's slot always wins, because a starved scanout is a
-    // torn line on the screen.  The CPU and the blitter then alternate, so a
-    // blitter that would otherwise stream continuously cannot starve the CPU's
-    // writes, and vice versa.  MiSTer-Noodles gives its blitter exactly this
-    // shape -- background to scanout -- for the same reason.
-    reg  rr = 1'b0;                     // who has the last non-video grant
-    wire b_first = b_valid && (rr || !c_valid);
-    wire c_first = c_valid && !b_first;
-    wire b_grant = b_first && !v_slot;
+    // Priority: the video's slot first, because a starved scanout is a torn
+    // line, and then the CPU, because its writes are the A25 waiting on its
+    // own instruction fetch while the blitter is pure background.  That is the
+    // shape MiSTer-Noodles uses -- its blitter "only ever uses bandwidth the
+    // reader is not asking for".
+    //
+    // A round-robin between the CPU and the blitter was tried first and cost
+    // the pclk closure: the rotating register sat at the head of the path that
+    // picks the request, and on eight seeds of eight pclk fell to 70 to 90 MHz
+    // against 100, where the same design without a third client closed.  The
+    // priority is static instead, so nothing rotates into the mux selection.
+    // The blitter's valid is taken through a flop first.  Raw, it came from a
+    // register across the die into the chain that decides c_ready and so the
+    // CPU's address register enable: on seed 8 of the sweep that chain was
+    // 13.59 ns, of which 6.9 ns was route, ending at 73.6 MHz.  Registered,
+    // the grant sees a local flop.  It costs the blitter a PCLK of latency on
+    // a request it was going to be refused anyway in that cycle.
+    reg  b_valid_q = 1'b0, b_we_q = 1'b0;
+    reg  [24:0] b_addr_q = 25'd0;
+    reg  [255:0] b_wdata_q = 256'd0;
+    reg  [31:0] b_wmask_q = 32'd0;
+    wire c_first = c_valid && !v_slot;
+    wire b_grant = b_valid_q && !c_valid && !v_slot;
+    // A one-entry skid: the blitter holds its request until it sees b_ready, so
+    // the flop takes a new one whenever the old one has been granted.
+    always @(posedge pclk) begin
+        b_valid_q <= (b_valid_q || b_valid) && !b_grant;
+        b_we_q    <= b_we;
+        b_addr_q  <= b_addr;
+        b_wdata_q <= b_wdata;
+        b_wmask_q <= b_wmask;
+        if (rst)
+            b_valid_q <= 1'b0;
+    end
 
     assign v_ready = !v_slot;
     assign c_ready = load && !v_slot && c_first;
     assign b_ready = load && b_grant;
 `ifndef SYNTHESIS
-    wire loaded = load_m && (v_slot || c_valid || b_valid);   // the invariant's, below
+    wire loaded = load_m && (v_slot || c_valid || b_valid_q);   // the invariant's, below
 `endif
 
     always @(posedge pclk) begin
-        if (load_m && (v_slot || c_valid || b_valid)) begin
+        if (load_m && (v_slot || c_valid || b_valid_q)) begin
             x_valid <= 1'b1;
             x_vid <= v_slot;
             x_blt <= !v_slot && !c_first;
-            x_we <= v_slot ? 1'b0 : (c_first ? c_we : b_we);
-            x_addr <= v_slot ? v_slot_addr : (c_first ? c_addr : b_addr);
-            x_wdata <= c_first ? c_wdata : b_wdata;
-            x_wmask <= c_first ? c_wmask : b_wmask;
+            x_we <= v_slot ? 1'b0 : (c_first ? c_we : b_we_q);
+            x_addr <= v_slot ? v_slot_addr : (c_first ? c_addr : b_addr_q);
+            x_wdata <= c_first ? c_wdata : b_wdata_q;
+            x_wmask <= c_first ? c_wmask : b_wmask_q;
             if (v_slot)
                 v_slot <= 1'b0;
         end
-        // the round robin turns to whoever was not served
-        if (!rst && load_m && !v_slot && (c_valid || b_valid))
-            rr <= c_first;
         if (x_valid && x_ready)
             x_valid <= 1'b0;
         if (v_valid && !v_slot) begin
@@ -137,7 +163,6 @@ module ddr3_arb #(
             x_valid <= 1'b0;
             v_slot <= 1'b0;
             x_blt <= 1'b0;
-            rr <= 1'b0;
         end
     end
 
@@ -204,6 +229,11 @@ module ddr3_arb #(
         c_fl <= c_fl + c_inc - c_dec;
         v_fl <= v_fl + v_inc - v_dec;
         b_fl <= b_fl + b_inc - b_dec;
+`ifndef SYNTHESIS
+        if (c_dec && c_fl == 6'd0 && !c_err)
+            $display("  c_err at %0t: a CPU word returned with none outstanding (r_own=%b x_blt=%b x_vid=%b)",
+                     $time, r_own, x_blt, x_vid);
+`endif
         if (c_dec && c_fl == 6'd0) c_err <= 1'b1;
         if (v_dec && v_fl == 6'd0) v_err <= 1'b1;
         if (b_dec && b_fl == 6'd0) b_err <= 1'b1;

@@ -55,7 +55,7 @@ module tb_blit_arb;
     wire [255:0] x_wdata;
     reg  [255:0] x_rdata = 256'd0;
     wire [31:0]  x_wmask;
-    wire [27:0]  arb_dbg;
+    wire [29:0]  arb_dbg;
 
     ddr3_arb arb (
         .pclk(pclk), .rst(rst),
@@ -209,8 +209,8 @@ module tb_blit_arb;
         $display("  1280x720 at that rate: %.1f fps", 1000.0 / ms);
         $display("  CPU meanwhile: %0d writes and %0d reads accepted", n_cw, n_cr);
         $display("  arbiter: b_err=%0d c_err=%0d v_err=%0d",
-                 arb_dbg[27], arb_dbg[26], arb_dbg[25]);
-        if (bad == 0 && arb_dbg[27] === 1'b0 && arb_dbg[26] === 1'b0)
+                 arb_dbg[29], arb_dbg[28], arb_dbg[27]);
+        if (bad == 0 && arb_dbg[29] === 1'b0 && arb_dbg[28] === 1'b0)
             $display("PASS  blitter: whole frame correct beside scanout and CPU traffic");
         else
             $display("FAIL  blitter: %0d bad words, b_err=%0d c_err=%0d",
