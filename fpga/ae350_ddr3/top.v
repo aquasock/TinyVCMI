@@ -80,24 +80,6 @@ module top (
         .SSCPOL(1'b0), .SSCON(1'b0), .SSCMDSEL(7'b0), .SSCMDSEL_FRAC(3'b0),
         .LOCK(cpu_lock), .CLKOUT0(bus_clk), .CLKOUT1(core_clk));
 
-    wire blit_clk, blit_lock;
-    PLL #(
-        .FCLKIN("50"), .IDIV_SEL(1), .FBDIV_SEL(1), .MDIV_SEL(25), .ODIV0_SEL(8),
-        .CLKOUT0_EN("TRUE")
-    ) blit_pll (
-        .CLKIN(sys_clk), .CLKFB(1'b0), .RESET(1'b0), .PLLPWD(1'b0),
-        .RESET_I(1'b0), .RESET_O(1'b0),
-        .FBDSEL(6'b0), .IDSEL(6'b0), .MDSEL(7'b0), .MDSEL_FRAC(3'b0),
-        .ODSEL0(7'b0), .ODSEL0_FRAC(3'b0), .ODSEL1(7'b0), .ODSEL2(7'b0),
-        .ODSEL3(7'b0), .ODSEL4(7'b0), .ODSEL5(7'b0), .ODSEL6(7'b0),
-        .DT0(4'b0), .DT1(4'b0), .DT2(4'b0), .DT3(4'b0),
-        .ICPSEL(6'b0), .LPFRES(3'b0), .LPFCAP(2'b0),
-        .PSSEL(3'b0), .PSDIR(1'b0), .PSPULSE(1'b0),
-        .ENCLK0(1'b1), .ENCLK1(1'b0), .ENCLK2(1'b0), .ENCLK3(1'b0),
-        .ENCLK4(1'b0), .ENCLK5(1'b0), .ENCLK6(1'b0),
-        .SSCPOL(1'b0), .SSCON(1'b0), .SSCMDSEL(7'b0), .SSCMDSEL_FRAC(3'b0),
-        .LOCK(blit_lock), .CLKOUT0(blit_clk));
-
 
     // HDMI clocks.  pix_clk5 and pix_clk are kept by name for the SDC and
     // for tools/ae350_clock_check.py, which finds the pixel clock's route.
@@ -164,9 +146,9 @@ module top (
     wire [31:0] c_wmask;
     wire v_valid, v_ready, v_rvalid;            // the video fetcher into ddr3_arb
     wire [24:0] v_addr;
-    wire b_push, b_full, b_we, b_rvalid;        // the blitter into ddr3_arb
+    wire b_valid, b_ready, b_we, b_rvalid;      // the blitter into ddr3_arb
     wire [24:0] b_addr;
-    wire [255:0] b_wdata, b_rdata;
+    wire [255:0] b_wdata;
     wire [31:0] b_wmask;
     wire [24:0] blit_dst, blit_src;             // its descriptor, from exts_video
     wire [31:0] blit_len, blit_key, blit_pix, blit_count;
@@ -1271,9 +1253,8 @@ module top (
     ddr3_arb arb (
         .pclk(pclk), .rst(x_rst),
         .v_valid(v_valid), .v_ready(v_ready), .v_addr(v_addr), .v_rvalid(v_rvalid),
-        .bclk(blit_clk), .b_push(b_push), .b_we(b_we), .b_addr(b_addr),
-        .b_wdata(b_wdata), .b_wmask(b_wmask), .b_full(b_full),
-        .b_rdata(b_rdata), .b_rvalid(b_rvalid),
+        .b_valid(b_valid), .b_ready(b_ready), .b_we(b_we), .b_addr(b_addr),
+        .b_wdata(b_wdata), .b_wmask(b_wmask), .b_rvalid(b_rvalid),
         .c_valid(c_valid), .c_ready(c_ready), .c_we(c_we), .c_addr(c_addr),
         .c_wdata(c_wdata), .c_wmask(c_wmask), .c_rvalid(c_rvalid), .rdata(a_rdata),
         .x_valid(x_valid), .x_ready(x_ready), .x_we(x_we), .x_addr(x_addr),
@@ -1286,18 +1267,17 @@ module top (
         .x_valid(x_valid), .x_ready(x_ready), .x_we(x_we), .x_rvalid(x_rvalid),
         .rd_load(ctrl_rd), .v_valid(v_valid), .v_ready(v_ready), .v_rvalid(v_rvalid),
         .arb_dbg(arb_dbg), .p_open(p_open), .snap(perf_snap), .snap_tog(perf_snap_tog));
-    // the blitter, on the DDR3 port beside the video and the CPU, and on its
-    // own 125 MHz clock: in the pclk cone it failed to close on every
-    // placement of five sweeps (core-log entries 73 and 74), and the crossing
-    // is two queues, one each way, which carry a request and a word per clock.
+    // the blitter, on the DDR3 port beside the video and the CPU, in the pclk
+    // cone: it held its own clock domain for two cycles and the domain is
+    // reverted (core-log entry 77).
     blit_stream blit (
-        .clk(blit_clk), .rst(x_rst),
+        .clk(pclk), .rst(x_rst),
         .start(blit_start), .dst_addr(blit_dst), .src_addr(blit_src),
         .words(blit_len), .op(blit_op), .fill_pix(blit_pix), .key_pix(blit_key),
         .busy(blit_busy), .done(blit_done), .pixels(blit_count), .clocks(),
-        .d_push(b_push), .d_full(b_full), .d_we(b_we), .d_addr(b_addr),
+        .d_valid(b_valid), .d_ready(b_ready), .d_we(b_we), .d_addr(b_addr),
         .d_wdata(b_wdata), .d_wmask(b_wmask),
-        .d_rvalid(b_rvalid), .d_rdata(b_rdata));
+        .d_rvalid(b_rvalid), .d_rdata(a_rdata));
     // 1280x720 from the DDR3: the fetcher on PCLK, the raster on pix_clk
     vid_fetch vfetch (
         .pclk(pclk), .rst(x_rst), .req_tog(req_tog), .req_addr(req_addr), .req_len(req_len),

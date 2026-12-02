@@ -2688,3 +2688,44 @@ The engine is now correct and measured but nothing uses it: `firmware/sdl/SDL_ti
 - User Test: NOT RUN
 
 ---
+
+## 77 COMMIT Unreleased 2026-12-02T11:51:12-07:00
+
+#### Coming From:
+
+Unreleased bf0fe8e
+
+#### Purpose:
+
+Answer the pclk closure question that the blitter's separate clock domain was chosen to settle (entries 74 to 76), and repair what that work exposed.
+
+#### Outcome:
+
+The clock domain was the wrong lever, and two real defects had been hiding behind it. First, `blit_clk` was emitted as a plain wire in the generated `fpga/ae350_ddr3/top.v`, so `synth_gowin` dropped the net's name, `open.sdc`'s 8.0 ns constraint matched nothing, and `tools/ddr3_pin_seed.sh` refused every seed of the first sweep with "a constraint matched nothing"; the 125 MHz domain had therefore never been timed in any build, and entries 75 and 76's blitter-domain figures were measured unconstrained. `tools/ddr3_write.py` now emits `(* keep *) wire blit_clk` beside the keep that pclk and pix_clk already carry, and a netlist check confirmed the name survives synthesis. With the constraint finally binding, the eight seeds of `build/ae350/bl8` closed nothing, best pclk 71.66 MHz against entry 73's 92.32 on the single-clock design, and blit_clk reached 125 MHz on no seed, its best path 11.47 ns from `blit.d_push` into the arbiter and carrying 1.85 ns of clock skew on `blit_clk` itself because `blit_pll` sits at PLL_R[2], whose CLKOUT0 does not reach the global clock network (TOOL-075). The operator chose to revert the domain, so `ddr3_arb` and `blit_stream` return to the `b_valid` and `b_ready` handshake while keeping entry 76's two substantive fixes, the port's 256-bit word addressing and the in-flight count that includes the read offered in the same clock, and the PLL, its placement, its constraint and the crossing benches went with the domain. After the revert `build/ae350/bl9` gave 90.00 MHz at best, back to entry 73's level, and on seven of its eight seeds the critical path was route-dominated, 3.15 ns of logic against 8.19 to 10.55 ns of routing, running from `xport.cmd_valid` into the arbiter while `arb` held 701 sites spread over a 13,500-site box. `tools/ae350_place.py` now constrains `arb`, `xport` and `perf` into one region beside the AE350, which they reach only through asynchronous queues, and `build/ae350/bl10` produced the first image in this project to close every clock with the blitter present, seed 2 at pclk 105.63, bus_clk 80.09, pix_clk 102.92, mclk 454.13 and core.rx.clk 60.99 MHz with zero hold violations and all 306 DDR3 pad-set tables equal to the vendor reference. The board then found the second defect. Seed 2 trained exactly as qualified, error 0, lanes 1111, 422 trials and d 1 b 2, and handed over, but `video_test` read the video ID as 00000000; entry 76 had added the blitter's eight registers to `fpga/ae350_ddr3/exts_video.sv` as 4'd8 to 4'd15 while leaving the register enum declared `localparam [2:0]`, so they truncated mod 8 and aliased the video's own, BLIT_DST onto CTRL, BLIT_KEY onto ID and BLIT_CNT onto NONE, which would have let a program writing the blitter's destination set the video's enable, mode8 and scale2. The width is now four bits, the symptom reproduced on `build/ae350/bl9`'s image as well as on seed 2, and it is invisible to the benches because `tb_video.v` models BASE and PAL writes directly and never instantiates `exts_video`. Widening the enum changed the netlist enough that `build/ae350/bl11` closed nothing, best pclk 88.95 MHz with five seeds also missing bus_clk, so a second seed sample of `build/ae350/bl12` was started and was still placing when this entry was written. Verified on the committed tree: `tools/sim_ddr3_ctrl.sh` 12 PASS and 0 FAIL and `tools/sim_ae350_ddr3.sh` 21 PASS and 0 FAIL, both exit 0; the boundary check reports 469 DFFN and 18 DFFNS on the CLKDIV with no LUT driving a clock; and `tools/ddr3_write.py --check` reports all three source sets current. `tools/ddr3_write.py --vendor --ctrl` rebuilt the vendor reference at `build/ddr3_ctrl/vendor/impl/pnr/probe.fs`, which is not committed, and its absence had made `ddr3_image_check.py` report "image differs from the vendor reference" when no reference file existed at all. Entry 76's next step stands unchanged, because nothing in firmware yet drives TV_BLIT_. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled entry was altered, and validated this entry's six sections and their canonical order, its one-sentence Purpose, prose in Outcome and Next Steps, its Status values, its sequential number 77, and that the active log holds 77 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+Finish the second seed sample of `build/ae350/bl12` and report its clocks before any further timing claim, since bl11's eight seeds are one sample and the spread on identical source has already ranged from 63 to 105 MHz. Whatever it shows, the video register file needs a bench of its own, because the truncation that cost this cycle's board test exists only in `exts_video`'s decode and no simulation instantiates that module; a testbench that writes and reads every offset from 0x00 to 0x38 and checks that BLIT_DST does not disturb CTRL would have caught it and would catch the next one. Once a seed closes the corrected netlist, take it to the board and check DDR3 training from a cold start before trusting it, because the two closing-seed claims so far are both invalidated, one by the aliased registers and one by the enum fix that came after it. The blitter still has no caller: wiring TV_BLIT_DST, TV_BLIT_SRC and TV_BLIT_LEN into `SDL_tinyvcmivideo.c`'s `copy_rect` and `copy_complement` is what turns its measured 139.9 Mpx/s into frame time, and the D-cache order that move requires, a flush before the blit rather than after the copy, has to be got right in the same change. Audio remains deferred at the operator's direction.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/blit_stream.v
+- fpga/ae350_ddr3/ddr3_arb.v
+- fpga/ae350_ddr3/exts_video.sv
+- fpga/ae350_ddr3/open.sdc
+- fpga/ae350_ddr3/tb_blit_arb.v
+- fpga/ae350_ddr3/tb_blit_stream.v
+- fpga/ae350_ddr3/tb_video.v
+- fpga/ae350_ddr3/top.cst
+- fpga/ae350_ddr3/top.v
+- fpga/ddr3_ctrl/tb_ctrl.v
+- tools/ae350_place.py
+- tools/ddr3_write.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

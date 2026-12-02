@@ -41,6 +41,18 @@ X0, Y0, X1, Y1 = 105, 0, 180, 50
 REGION = "ae350"
 PX0, PY0, PX1 = 140, 55, 180
 PIXEL = "pixel"
+# The arbiter, the CPU bridge's PCLK half and the latency counters share one
+# combinational pclk interface -- cmd_valid, cmd_ready, cmd_we, cmd_addr,
+# cmd_wdata, cmd_wmask out of xport into arb, and arb's rdata back -- and left
+# to itself the placer smeared them across the die: on seed 5 of build/ae350/bl9
+# arb held 701 sites over a 13,500-site box, 5 per cent density, and the pclk
+# critical path was xport.cmd_valid to arb.c_wmask at 3.15 ns of logic against
+# 8.19 ns of routing.  That is the same signature as entries 73, 74 and 76.
+# The box is placed beside the AE350 region, which xport meets through the
+# bridge's asynchronous queues, and it clears the pixel region.  1,086 sites
+# among arb, xport and perf fill it to about 40 per cent.
+AX0, AY0, AX1, AY1 = 50, 0, 104, 50
+ARB = "arbhub"
 FABRIC = "fabric"
 X_LAST = 180
 CLOCK = "bus_clk"
@@ -50,6 +62,7 @@ ctx.createRectangularRegion(REGION, X0, Y0, X1, Y1)
 Y_LAST = max(ctx.getBelLocation(b).y for b in ctx.getBels())
 ctx.createRectangularRegion(FABRIC, 0, 0, X_LAST, Y_LAST)
 ctx.createRectangularRegion(PIXEL, PX0, PY0, PX1, Y_LAST)
+ctx.createRectangularRegion(ARB, AX0, AY0, AX1, AY1)
 
 
 def clock_net(cell):
@@ -72,7 +85,7 @@ def gather(prefixes, clock, taken, exclude=()):
             continue
         if name.startswith(exclude) and not name.startswith(prefixes):
             continue
-        if name.startswith(prefixes) or clock_net(cell) == clock:
+        if name.startswith(prefixes) or (clock and clock_net(cell) == clock):
             got.add(name)
     for _ in range(4):
         grown = 0
@@ -93,11 +106,18 @@ def gather(prefixes, clock, taken, exclude=()):
 
 inside = gather(("soc.",), CLOCK, set(), exclude=("xport.",))
 pixel = gather(("vpix.", "hdmi."), PIX_CLOCK, inside)
+# The pclk hub, after soc and pix_clk so that its cells are not taken first.
+# No clock criterion here: matching on clock=None would take every cell with no
+# CLK port, since clock_net returns None for those too, and that pulled 54,591
+# cells instead of the 1,086 the hub actually holds.
+hub = gather(("arb.", "xport.", "perf."), None, inside | pixel)
 for name in inside:
     ctx.constrainCellToRegion(name, REGION)
 for name in pixel:
     ctx.constrainCellToRegion(name, PIXEL)
-inside |= pixel
+for name in hub:
+    ctx.constrainCellToRegion(name, ARB)
+inside |= pixel | hub
 movable = logic + ("ALU", "DFF", "DFFE", "DFFS", "DFFSE", "DFFR", "DFFRE", "DFFP", "DFFPE",
                    "DFFC", "DFFCE", "DFFN", "DFFNE", "DFFNS", "DFFNSE", "DFFNR", "DFFNRE",
                    "DFFNP", "DFFNPE", "DFFNC", "DFFNCE", "RAM16SDP1", "RAM16SDP2", "RAM16SDP4")
@@ -105,6 +125,7 @@ rest = [name for name, cell in ctx.cells
         if name not in inside and cell.bel is None and cell.type in movable]
 for name in rest:
     ctx.constrainCellToRegion(name, FABRIC)
-print(f"ae350_place: {len(inside) - len(pixel)} cells kept in X{X0}..{X1} Y{Y0}..{Y1} beside "
+print(f"ae350_place: {len(inside) - len(pixel) - len(hub)} cells kept in X{X0}..{X1} Y{Y0}..{Y1} beside "
       f"the AE350, {len(pixel)} in X{PX0}..{PX1} Y{PY0}.. beside the HDMI bank, "
+      f"{len(hub)} in X{AX0}..{AX1} Y{AY0}..{AY1} as the pclk hub, "
       f"{len(rest)} more in X0..{X_LAST}")

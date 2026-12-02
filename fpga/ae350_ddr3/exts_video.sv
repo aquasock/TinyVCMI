@@ -88,8 +88,13 @@ module exts_video #(
     input  wire        in_vbl,          // pix_clk
     input  wire [15:0] late             // pix_clk, still during the blank
 );
-    localparam [2:0] R_CTRL = 3'd0, R_STATUS = 3'd1, R_FRAMES = 3'd2,
-                     R_BASE = 3'd3, R_LATE = 3'd4, R_ID = 3'd5, R_PAL = 3'd6,
+    // Four bits: entry 76 added the blitter's eight registers as 4'd8 to 4'd15
+    // and left this declaration at [2:0], so they truncated mod 8 and aliased
+    // the video's own -- R_BDST onto R_CTRL, R_BKEY onto R_ID and R_BCNT onto
+    // R_NONE.  A program reading the ID got blit_key, which resets to zero, and
+    // writing BLIT_DST set the video's enable, mode8 and scale2 instead.
+    localparam [3:0] R_CTRL = 4'd0, R_STATUS = 4'd1, R_FRAMES = 4'd2,
+                     R_BASE = 4'd3, R_LATE = 4'd4, R_ID = 4'd5, R_PAL = 4'd6,
                      R_BDST = 4'd8, R_BSRC = 4'd9, R_BLEN = 4'd10, R_BCTL = 4'd11,
                      R_BSTAT = 4'd12, R_BKEY = 4'd13, R_BPIX = 4'd14, R_BCNT = 4'd15,
                      R_NONE = 4'd7;

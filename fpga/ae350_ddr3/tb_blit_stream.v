@@ -42,11 +42,11 @@ module tb_blit_stream;
     wire         busy, done;
     wire [31:0]  pixels, clocks;
 
-    wire         d_push, d_we;
+    wire         d_valid, d_we;
     wire [24:0]  d_addr;
     wire [255:0] d_wdata;
     wire [31:0]  d_wmask;
-    reg          d_full = 1'b0;
+    reg          d_ready = 1'b0;
     reg          d_rvalid = 1'b0;
     reg  [255:0] d_rdata = 256'd0;
 
@@ -55,7 +55,7 @@ module tb_blit_stream;
         .start(start), .dst_addr(dst_addr), .src_addr(src_addr),
         .words(words), .op(op), .fill_pix(fill_pix), .key_pix(key_pix),
         .busy(busy), .done(done), .pixels(pixels), .clocks(clocks),
-        .d_push(d_push), .d_full(d_full), .d_we(d_we), .d_addr(d_addr),
+        .d_valid(d_valid), .d_ready(d_ready), .d_we(d_we), .d_addr(d_addr),
         .d_wdata(d_wdata), .d_wmask(d_wmask),
         .d_rvalid(d_rvalid), .d_rdata(d_rdata));
 
@@ -105,11 +105,11 @@ module tb_blit_stream;
         // THROTTLE models the port shared with the video fetcher and the CPU:
         // with it above 1 the port refuses a request now and then, which is the
         // only way to see whether returns can outrun writes.
-        d_full  <= (THROTTLE <= 1) ? 1'b0 : ((cyc % THROTTLE) == 0);
+        d_ready <= (THROTTLE <= 1) ? 1'b1 : ((cyc % THROTTLE) != 0);
         if (rst) begin
             qh <= 0; qt <= 0;
         end else begin
-            if (d_push && !d_full) begin
+            if (d_valid && d_ready) begin
                 if (d_we) begin
                     // ddr3_ctl takes a mask bit of 1 as "do not write this
                     // byte", byte k being bit k, so the model must merge rather

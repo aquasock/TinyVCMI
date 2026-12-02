@@ -70,20 +70,18 @@ module blit_stream #(
     output reg  [31:0]   pixels = 32'd0,  // pixels the port wrote
     output reg  [31:0]   clocks = 32'd0,
 
-    // The DDR3 port, through ddr3_arb: requests go into a queue with d_push
-    // and back off with d_full, and a read's word arrives with d_rvalid high
-    // and d_rdata holding it.
-    //
-    // Both directions are queues rather than handshakes, and that is a
-    // measurement, not a preference.  A four-phase handshake was tried on the
-    // request path first: it deadlocked when each side waited for the other to
-    // lower its signal, and once that was fixed the acknowledgement level
-    // outlived the request, so a request presented again in the next clock was
-    // counted as accepted a second time -- four reads went in and one reached
-    // the controller.  A queue has no such window: push and full are one
-    // clock's decision, and throughput is one request per clock.
-    output reg           d_push = 1'b0,
-    input  wire          d_full,
+    // ddr3_arb's b_ port, in the pclk cone.  The engine held its own 125 MHz
+    // clock for two cycles of work (core-log entries 75 and 76): the crossing
+    // was built and correct, but it did not buy pclk back -- eight seeds gave
+    // 63 to 72 MHz against the 92.32 MHz this shape reached in entry 73 -- and
+    // blit_pll sits at PLL_R[2], whose CLKOUT0 does not reach the global clock
+    // network (TOOL-075), so its own domain ran on general routing at 1.85 ns
+    // of skew and could not be accepted on a timing report (TOOL-083).  Entry
+    // 77 reverted the domain and kept this file's two real fixes: the port is
+    // addressed in 256-bit words, and the read offered in a cycle counts
+    // against the in-flight bound.
+    output reg           d_valid = 1'b0,
+    input  wire          d_ready,
     output reg           d_we = 1'b0,
     output reg  [AW-1:0] d_addr = 25'd0,
     output reg  [255:0]  d_wdata = 256'd0,
@@ -134,11 +132,11 @@ module blit_stream #(
     // 7 of the eight-seed sweep, with 3.5 ns of its 12.07 ns in one route.
     reg [4:0]  inflight = 5'd0;
 
-    // The queue takes the request whenever it is not full.  free_now says the
-    // offer registers may be loaded again: either nothing is pending, or the
-    // one pending was taken this clock.
-    wire taken    = d_push && !d_full;
-    wire free_now = !d_push || !d_full;
+    // The request is held until the arbiter takes it.  free_now says the offer
+    // registers may be loaded again: either nothing is pending, or the one
+    // pending was taken this clock.
+    wire taken    = d_valid && d_ready;
+    wire free_now = !d_valid || d_ready;
 
     // A read may go only if its word would have a free FIFO slot, so the reads
     // outstanding plus the words waiting must stay under DEPTH.
@@ -176,21 +174,21 @@ module blit_stream #(
             written  <= 32'd0;
             fq_w    <= {FW{1'b0}};
             fq_r    <= {FW{1'b0}};
-            d_push <= 1'b0;
+            d_valid <= 1'b0;
             d_we    <= 1'b0;
         end else if (busy) begin
             // Offer at most one request, only when the port can take it.  Once
-            // d_push is up and the queue full it is left alone; that is what stops
-            // a request being lost.
+            // d_valid is up and not taken it is left alone, with its address,
+            // data and mask still; that is what stops a request being lost.
             if (free_now) begin
                 if (op == 3'd1 && written < words) begin
-                    d_push <= 1'b1;                      // a fill needs no source
+                    d_valid <= 1'b1;                     // a fill needs no source
                     d_we    <= 1'b1;
                     d_addr  <= dst_addr + wr_n[AW-1:0];
                     d_wdata <= {8{fill_pix}};
                     d_wmask <= 32'd0;
                 end else if (op != 3'd1 && have) begin    // write the FIFO's head
-                    d_push <= 1'b1;
+                    d_valid <= 1'b1;
                     d_we    <= 1'b1;
                     d_addr  <= dst_addr + wr_n[AW-1:0];
                     d_wdata <= fq_d[fq_r % FQ];
@@ -200,11 +198,11 @@ module blit_stream #(
                     d_wmask <= (op == 3'd2) ? keymask(fq_d[fq_r % FQ], key_pix)
                                             : 32'd0;   // a mask bit of 0 writes
                 end else if (op != 3'd1 && issued < words && room) begin
-                    d_push <= 1'b1;                      // the next read
+                    d_valid <= 1'b1;                     // the next read
                     d_we    <= 1'b0;
                     d_addr  <= src_addr + rd_n[AW-1:0];
                 end else
-                    d_push <= 1'b0;
+                    d_valid <= 1'b0;
             end
 
             // A returned word always lands: `room` guarantees a free slot.
@@ -233,7 +231,7 @@ module blit_stream #(
         end
 
         if (rst) begin
-            busy <= 1'b0; done <= 1'b0; d_push <= 1'b0; d_we <= 1'b0;
+            busy <= 1'b0; done <= 1'b0; d_valid <= 1'b0; d_we <= 1'b0;
             issued <= 32'd0; inflight <= 5'd0; written <= 32'd0;
             fq_w <= {FW{1'b0}}; fq_r <= {FW{1'b0}};
             pixels <= 32'd0; clocks <= 32'd0;
