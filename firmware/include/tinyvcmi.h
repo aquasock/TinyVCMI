@@ -36,19 +36,26 @@
  * The top 16 MiB of the DDR3 below the block RAM are kept for frame
  * buffers: the runtime's heap stops below TV_VIDEO_BASE. */
 #define TV_VID_REG(offset) (*(volatile uint32_t *)(0xe8010000u + (offset)))
-#define TV_VID_CTRL    TV_VID_REG(0x00) /* bit 0: show the frame buffer */
-#define TV_VID_STATUS  TV_VID_REG(0x04) /* bit 0 vblank, bit 1 BASE pending */
+#define TV_VID_CTRL    TV_VID_REG(0x00) /* bit 0 show, bit 1 8-bit mode, bit 2 that at 2x */
+#define TV_VID_STATUS  TV_VID_REG(0x04) /* bit 0 vblank, bit 1 BASE pending, bit 2 PAL pending */
 #define TV_VID_FRAMES  TV_VID_REG(0x08) /* vertical blanks since reset */
 #define TV_VID_BASE    TV_VID_REG(0x0c) /* frame buffer byte address */
 #define TV_VID_LATE    TV_VID_REG(0x10) /* lines shown before they were in */
 #define TV_VID_ID      TV_VID_REG(0x14) /* TV_VID_ID_VALUE */
-#define TV_VID_ID_VALUE  0x54565631u /* "TVV1" */
+#define TV_VID_PAL     TV_VID_REG(0x18) /* {index, 0xRRGGBB} in the 8-bit mode */
+#define TV_VID_ID_VALUE  0x54565632u /* "TVV2": the 8-bit mode at 4x or 2x, and PAL */
 #define TV_VID_STATUS_VBLANK  0x01u
 #define TV_VID_STATUS_PENDING 0x02u
+#define TV_VID_STATUS_PAL     0x04u
+#define TV_VID_CTRL_ENABLE    0x01u
+#define TV_VID_CTRL_INDEX8    0x02u /* a 320x180 byte page, shown at 4x */
+#define TV_VID_CTRL_SCALE2    0x04u /* with INDEX8: a 640x360 byte page, shown at 2x */
 #define TV_VID_WIDTH   1280u
 #define TV_VID_HEIGHT  720u
 #define TV_VID_STRIDE  (TV_VID_WIDTH * 4u)
 #define TV_VID_FRAME_BYTES (TV_VID_STRIDE * TV_VID_HEIGHT)
+#define TV_VID_STRIDE8  640u              /* a byte a pixel, at 2x */
+#define TV_VID_PAGE8_BYTES (TV_VID_STRIDE8 * 360u)   /* 230,400 at 2x, a quarter at 4x */
 #define TV_VIDEO_BASE  0x7f000000u /* 16 MiB below the block RAM */
 
 /* Read-latency counters (fpga/ae350_ddr3/exts_perf.sv, ddr3_perf.v), read

@@ -87,6 +87,11 @@ module ae350_sys #(
 
     // the video unit's registers (exts_video), to and from its pixel side
     output wire          vid_enable,
+    output wire          vid_mode8,
+    output wire          vid_scale2,
+    output wire [31:0]   vid_pal_data,
+    output wire          vid_pal_tog,
+    input  wire          vid_pal_ack,
     output wire [24:0]   vid_base,
     output wire          vid_base_tog,
     input  wire          vid_base_ack,
@@ -263,6 +268,11 @@ module ae350_sys #(
         .hready(video_ready),
         .hresp(video_resp),
         .enable(vid_enable),
+        .mode8(vid_mode8),
+        .scale2(vid_scale2),
+        .pal_data(vid_pal_data),
+        .pal_tog(vid_pal_tog),
+        .pal_ack(vid_pal_ack),
         .base_line(vid_base),
         .base_tog(vid_base_tog),
         .base_ack(vid_base_ack),
@@ -484,6 +494,8 @@ module ae350_sys #(
     // read-back's four way toggles}.
     wire [31:0] stall_state = {sd_req, sd_post, sd_post_ok, sd_ack, ddr_dbg,
                                vid_base_tog, vid_base_ack, vid_in_vbl,
+                               vid_mode8, vid_scale2, vid_pal_data, vid_pal_tog,
+                               vid_pal_ack,
                                vid_enable, exts_sel, exts_trans, exts_write,
                                q_wgray, q_rgray, ram_write, ram_size, r_tog};
 

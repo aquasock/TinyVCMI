@@ -30,8 +30,24 @@
 // mixes two buffers.  With enable low nothing is fetched and the picture is
 // black.
 //
-// Simulation-only: MUT_PAIR writes each pixel pair swapped; the video bench
-// (tb_video.v) must fail it.
+// Simulation-only: MUT_PAIR writes each pixel pair swapped, MUT_ROW8 asks
+// for source line y / 8 in the 8-bit mode and MUT_ROW2 for line y / 4 in its
+// 2x scale; the video bench (tb_video.v) must fail all three.
+//
+// The 8-bit indexed mode (mode8, with BASE taken at the first blank line)
+// shows a 320x180 frame of bytes, line y at BASE + 320 y, each byte an index
+// into a 256-entry palette of 0xRRGGBB, scaled four times in each direction:
+// visible line y asks for source line y / 4, ten words, and each byte is
+// written into the line buffer as two pixel pairs of its palette colour.
+// With scale2 as well the frame is 640x360 bytes, line y at BASE + 640 y,
+// scaled twice: twenty words, each byte one pixel pair.  Horizontal scaling
+// is the writer's, so the line buffers still hold a whole 1280-pixel line
+// and the display reads them exactly as the 32-bit mode does; the fetching
+// side reads a quarter of the bytes at 4x and half at 2x, and a line is
+// fetched once per group of four (or two) visible lines, so the video's
+// share of the DDR3 falls with it.  The palette is block RAM on the pixel
+// clock, written through pal_tog and pal_data ({index, 0xRRGGBB}) as BASE
+// is, and read two clocks behind the line-buffer writer.
 
 // ---- PCLK: the fetcher and the FIFO's write side ----------------------------
 module vid_fetch #(
@@ -41,6 +57,7 @@ module vid_fetch #(
     input  wire           rst,              // ctrl_glue's x_rst
     input  wire           req_tog,          // pix_clk
     input  wire [24:0]    req_addr,         // still from req_tog's move
+    input  wire [7:0]     req_len,          // its words: 160, or 20 or 10 in the 8-bit mode
     output reg            v_valid = 1'b0,
     input  wire           v_ready,
     output reg  [24:0]    v_addr = 25'd0,
@@ -79,7 +96,7 @@ module vid_fetch #(
         flight <= flight + take - v_rvalid;
         if (r_s[2] ^ r_s[1]) begin          // a new line: nothing of the last is left
             v_addr <= req_addr;
-            left <= WORDS;
+            left <= req_len;
         end
         v_valid <= (r_s[2] ^ r_s[1]) || (left_n != 8'd0 && used_n < 5'd8);
         if (v_rvalid) begin
@@ -148,6 +165,11 @@ module vid_pix #(
     input  wire           pix_rst,
     // the bus side's registers (exts_video), on bus_clk
     input  wire           enable,
+    input  wire           mode8,            // bus_clk: the 8-bit indexed mode
+    input  wire           scale2,           // bus_clk: with mode8, 640x360 at 2x
+    input  wire [31:0]    pal_data,         // bus_clk: {index, 0xRRGGBB}, still from pal_tog's move
+    input  wire           pal_tog,
+    output reg            pal_ack = 1'b0,
     input  wire [24:0]    base_line,
     input  wire           base_tog,
     output reg            base_ack = 1'b0,
@@ -157,6 +179,7 @@ module vid_pix #(
     // the fetcher
     output reg            req_tog = 1'b0,
     output reg  [24:0]    req_addr = 25'd0,
+    output reg  [7:0]     req_len = 8'd0,
     input  wire [2047:0]  f_mem,            // PCLK; a word is still once f_wg says it is in
     input  wire [3:0]     f_wg,             // PCLK
     output reg  [3:0]     f_rg = 4'd0,
@@ -166,6 +189,7 @@ module vid_pix #(
     output reg            hs = 1'b0,
     output reg            vs = 1'b0
 );
+    localparam [7:0] WORDS8 = WORDS[7:0];       // a 32-bit line's words, as req_len carries them
     localparam integer H_ACTIVE = 1280, H_TOTAL = 1650, HS_START = 1390, HS_END = 1430;
     localparam integer V_ACTIVE = 720,  V_TOTAL = 750,  VS_START = 725,  VS_END = 730;
 
@@ -175,7 +199,12 @@ module vid_pix #(
 
     // ---- the registers, synchronised ----
     reg [1:0]  en_s = 2'b00;
+    reg [1:0]  m8_s = 2'b00;
+    reg        m8_cur = 1'b0;               // this frame's mode
+    reg [1:0]  m2_s = 2'b00;
+    reg        m2_cur = 1'b0;               // and its 8-bit scale: 2x, not 4x
     reg [2:0]  bt_s = 3'd0;
+    reg [2:0]  pt_s = 3'd0;
     reg [24:0] base_pend = 25'h1f80000, base_cur = 25'h1f80000;   // BASE's reset value
     reg        pend = 1'b0;
 
@@ -193,9 +222,33 @@ module vid_pix #(
     reg        wbuf = 1'b0;
     reg [9:0]  wptr = 10'd0;                // pixel pair being written
     reg [255:0] wd = 256'd0;                // the word being written
-    reg [1:0]  wsub = 2'd0;                 // its pixel pair
+    reg [5:0]  wsub = 6'd0;                 // its pixel pair, or its byte at 4x
     reg        wv = 1'b0;                   // wd holds pairs not yet written
     reg [7:0]  words_in = 8'd0;             // of this request
+    reg        f_m8 = 1'b0;                 // this request is a line of the 8-bit mode
+    reg        f_m2 = 1'b0;                 // at 2x, a byte to a pair
+    reg [7:0]  f_len = 8'd0;                // and its words
+    // The writer runs two stages behind wv: stage 1 takes the pair, or in the
+    // 8-bit mode the byte, and stage 2 has the byte's palette colour, which
+    // is read from pal_mem below.  A 32-bit pair goes straight through both
+    // stages unchanged, so the 32-bit mode's timing moves by two clocks and
+    // nothing else, which is why every line-buffer write follows ram_in.
+    reg        s1_v = 1'b0, s2_v = 1'b0, s1_m8 = 1'b0, s2_m8 = 1'b0;
+    reg        s1_buf = 1'b0, s2_buf = 1'b0;
+    reg [9:0]  s1_ptr = 10'd0, s2_ptr = 10'd0;
+    reg [23:0] s1_e = 24'd0, s1_o = 24'd0, s2_e = 24'd0, s2_o = 24'd0;
+    reg [7:0]  s1_idx = 8'd0;
+    // the palette: written from pal_data, read by the writer, both on the
+    // pixel clock.  no_rw_check for the reason the line buffers carry it: a
+    // read of the entry being written may see either, and without it Yosys
+    // delays every write a clock through rising-edge registers at the RAM's
+    // pins, after ram_in, which brings the hold race back (VIDEO-005).
+    (* no_rw_check *)
+    reg [23:0] pal_mem [0:255];
+    reg [23:0] pal_q = 24'd0;
+    reg        pal_we = 1'b0;
+    reg [7:0]  pal_wa = 8'd0;
+    reg [23:0] pal_wd = 24'd0;
 
     // the line buffers: pixel pair p of buffer b at {b, p}, even and odd
     // no_rw_check: without it Yosys emulates read-first by delaying every
@@ -208,7 +261,10 @@ module vid_pix #(
     (* no_rw_check *)
     reg [23:0] odd_mem  [0:2047];
     reg [23:0] even_q = 24'd0, odd_q = 24'd0;
-    wire       pair_last = (wsub == 2'd3);
+    // at 2x a word's 32 bytes are 32 pixel pairs; at 4x its 16 even bytes are
+    // two pairs each, so a word is four pairs wide and 64 sub-steps
+    wire       pair_last = f_m2 ? (wsub[4:0] == 5'd31) :
+                           f_m8 ? (wsub == 6'd63) : (wsub[1:0] == 2'd3);
     wire       pop = filling && f_any && (!wv || pair_last);
 
     // Every input of the two line buffers -- write enable, address and data,
@@ -233,28 +289,55 @@ module vid_pix #(
     wire        lb_we;
     wire [10:0] lb_wa, lb_ra;
     wire [23:0] lb_wde, lb_wdo;
+    wire        pm_we;
+    wire [7:0]  pm_wa, pm_ra;
+    wire [23:0] pm_wd;
 `ifdef MUT_PAIR
-    wire [23:0] wde_now = wd[64*wsub + 32 +: 24];       // the pair swapped
-    wire [23:0] wdo_now = wd[64*wsub +: 24];
+    wire [23:0] wde_now = s1_o;                 // the pair swapped
+    wire [23:0] wdo_now = s1_e;
 `else
-    wire [23:0] wde_now = wd[64*wsub +: 24];
-    wire [23:0] wdo_now = wd[64*wsub + 32 +: 24];
+    wire [23:0] wde_now = s1_e;
+    wire [23:0] wdo_now = s1_o;
 `endif
-    vid_negff #(.W(1 + 1 + 10 + 24 + 24 + 11)) ram_in (
+    vid_negff #(.W(1 + 1 + 10 + 24 + 24 + 11 + 1 + 8 + 24 + 8)) ram_in (
         .clk(pix_clk),
-        .d({wv, wbuf, wptr, wde_now, wdo_now, cy[0], cx[10:1]}),
-        .q({lb_we, lb_wa, lb_wde, lb_wdo, lb_ra}));
+        .d({s2_v, s2_buf, s2_ptr, s2_m8 ? pal_q : s2_e, s2_m8 ? pal_q : s2_o,
+            cy[0], cx[10:1], pal_we, pal_wa, pal_wd, s1_idx}),
+        .q({lb_we, lb_wa, lb_wde, lb_wdo, lb_ra, pm_we, pm_wa, pm_wd, pm_ra}));
 
     // the visible line's next visible and its buffer
     wire       want = (cy == V_TOTAL - 1) || (cy < V_ACTIVE - 1);
     wire [9:0] ny = (cy == V_TOTAL - 1) ? 10'd0 : cy + 1'b1;
+    // the 8-bit mode's source line: the same frame stretched four times (or
+    // twice, at 2x) vertically, so a group of lines shares one fetched line
+`ifdef MUT_ROW8
+    wire [7:0] sy = {1'b0, ny[9:3]};            // the mutant: source line y / 8
+`else
+    wire [7:0] sy = ny[9:2];                    // the 8-bit mode's source line
+`endif
+`ifdef MUT_ROW2
+    wire [8:0] sy2 = {1'b0, ny[9:2]};           // the mutant: source line y / 4
+`else
+    wire [8:0] sy2 = ny[9:1];                   // the 2x scale's source line
+`endif
 
     // display pipeline: stage 1 has the buffers' outputs, stage 2 the pixel
     reg        de1 = 1'b0, hs1 = 1'b0, vs1 = 1'b0, odd1 = 1'b0, on1 = 1'b0;
 
     always @(posedge pix_clk) begin
         en_s <= {en_s[0], enable};
+        m8_s <= {m8_s[0], mode8};
+        m2_s <= {m2_s[0], scale2};
         bt_s <= {bt_s[1:0], base_tog};
+        pt_s <= {pt_s[1:0], pal_tog};
+        // a palette entry: pal_data has been still since pal_tog moved
+        pal_we <= 1'b0;
+        if (pt_s[2] ^ pt_s[1]) begin
+            pal_we <= 1'b1;
+            pal_wa <= pal_data[31:24];
+            pal_wd <= pal_data[23:0];
+            pal_ack <= pt_s[1];
+        end
         if (bt_s[2] ^ bt_s[1]) begin
             base_pend <= base_line;
             pend <= 1'b1;
@@ -268,6 +351,8 @@ module vid_pix #(
         if (line_start && cy == V_ACTIVE) begin     // the first blank line
             vbl_tog <= ~vbl_tog;
             in_vbl <= 1'b1;
+            m8_cur <= m8_s[1];
+            m2_cur <= m2_s[1];
             if (pend || (bt_s[2] ^ bt_s[1])) begin
                 base_cur <= (bt_s[2] ^ bt_s[1]) ? base_line : base_pend;
                 pend <= 1'b0;
@@ -279,9 +364,24 @@ module vid_pix #(
         if (line_start && cy < V_ACTIVE && en_s[1] && !done[cy[0]])
             late <= late + 1'b1;
 
-        // a fill is asked for at the start of a line, once the last is in
+        // a fill is asked for at the start of a line, once the last is in.
+        // In the 8-bit mode a line of source bytes is ten words (320 wide, at
+        // 4x) or twenty (640 wide, at 2x), and a group of visible lines
+        // shares it, so the fetcher is asked once per group.
         if (line_start && want && en_s[1] && !filling) begin
-            req_addr <= base_cur + {ny, 7'd0} + {ny, 5'd0};  // + 160 ny
+            if (m8_cur && m2_cur) begin
+                req_addr <= base_cur + {sy2, 4'd0} + {sy2, 2'd0};  // + 20 sy2
+                req_len <= 8'd20;
+            end else if (m8_cur) begin
+                req_addr <= base_cur + {sy, 3'd0} + {sy, 1'b0};    // + 10 sy
+                req_len <= 8'd10;
+            end else begin
+                req_addr <= base_cur + {ny, 7'd0} + {ny, 5'd0};    // + 160 ny
+                req_len <= WORDS8;
+            end
+            f_m8 <= m8_cur;
+            f_m2 <= m8_cur && m2_cur;
+            f_len <= !m8_cur ? WORDS8 : m2_cur ? 8'd20 : 8'd10;
             req_tog <= ~req_tog;
             filling <= 1'b1;
             wbuf <= ny[0];
@@ -290,16 +390,38 @@ module vid_pix #(
             words_in <= 8'd0;
         end
 
-        // the FIFO's words into the line buffer, a pixel pair a clock; the
-        // buffer's own write is in the pix_clk block below, from ram_in
+        // the FIFO's words into the line buffer; the buffer's own write is
+        // the pix_clk block below, from ram_in
         wg_s1 <= f_wg;
         wg_s2 <= wg_s1;
+        // stage 1: the pair, or the byte whose colour the pair will be
+        s1_v <= wv;
+        s1_buf <= wbuf;
+        s1_ptr <= wptr;
+        s1_m8 <= f_m8;
+        s1_idx <= f_m2 ? wd[8*wsub[4:0] +: 8] : wd[8*wsub[5:1] +: 8];
+`ifdef MUT_PAIR
+        s1_e <= wd[64*wsub[1:0] + 32 +: 24];    // the pair swapped
+        s1_o <= wd[64*wsub[1:0] +: 24];
+`else
+        s1_e <= wd[64*wsub[1:0] +: 24];
+        s1_o <= wd[64*wsub[1:0] + 32 +: 24];
+`endif
+        // stage 2: the palette's colour has been read (below); then the write
+        s2_v <= s1_v;
+        s2_buf <= s1_buf;
+        s2_ptr <= s1_ptr;
+        s2_m8 <= s1_m8;
+        s2_e <= s1_e;
+        s2_o <= s1_o;
         if (wv) begin
             wptr <= wptr + 1'b1;
             wsub <= wsub + 1'b1;
             if (pair_last) begin
                 wv <= 1'b0;
-                if (words_in == WORDS) begin
+                // done two clocks before the last pair is written: no buffer
+                // is read before the line after it begins
+                if (words_in == f_len) begin
                     filling <= 1'b0;
                     done[wbuf] <= 1'b1;
                 end
@@ -308,7 +430,7 @@ module vid_pix #(
         if (pop) begin
             wd <= f_mem[256*f_r[2:0] +: 256];
             wv <= 1'b1;
-            wsub <= 2'd0;
+            wsub <= 6'd0;
             words_in <= words_in + 1'b1;
             f_r <= f_r + 1'b1;
             f_rg <= b2g(f_r + 1'b1);
@@ -343,7 +465,9 @@ module vid_pix #(
     // pixel clock (tools/ae350_clock_check.py refuses one on two clocks), and
     // every input through ram_in from the falling edge.  Yosys infers a
     // single BRAM per memory from this shape, which is what the seed's BSRAM
-    // count already shows; no_rw_check above keeps it to exactly this.
+    // count already shows; no_rw_check above keeps it to exactly this.  The
+    // palette is the third memory, read one clock behind stage 1's index so
+    // its colour is in pal_q when stage 2 writes it.
     always @(posedge ram_clk) begin
         if (lb_we) begin
             even_mem[lb_wa] <= lb_wde;
@@ -351,6 +475,9 @@ module vid_pix #(
         end
         even_q <= even_mem[lb_ra];
         odd_q  <= odd_mem[lb_ra];
+        if (pm_we)
+            pal_mem[pm_wa] <= pm_wd;
+        pal_q <= pal_mem[pm_ra];
     end
 endmodule
 

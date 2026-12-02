@@ -23,9 +23,15 @@ module tb_video;
     reg rst = 1'b1, pix_rst = 1'b1;
 
     localparam [24:0] PAGE0 = 25'h1f80000, PAGE1 = 25'h1fa0000;   // 0x7f000000, 0x7f400000
+    // The 8-bit mode's two pages: 320x180 bytes at 4x, 640x360 at 2x, ten and
+    // twenty words a line, each word 32 palette indexes.
+    localparam [24:0] PAGE8A = 25'h1fc0000;   // 0x7f800000, the 4x source
+    localparam [24:0] PAGE8B = 25'h1fe0000;   // 0x7fc00000, the 2x source
+    localparam integer FBW8A = 1800;          // words in the 4x source, 180 lines of 10
+    localparam integer FBW8B = 7200;          // words in the 2x source, 360 lines of 20
     localparam integer FBW = 115200;        // words in a frame
     localparam integer NL = 64;
-    localparam integer FRAMES = 4;
+    localparam integer FRAMES = 6;          // frames 1 to 3 in 32-bit, 4 at 4x, 5 at 2x
 
     integer errs = 0;
     task fail(input [8*90-1:0] what);
@@ -45,13 +51,31 @@ module tb_video;
     function [255:0] fb_word(input [24:0] a);
         integer page, w, i, p;
         begin
-            page = (a >= PAGE1) ? 1 : 0;
-            w = a - (page ? PAGE1 : PAGE0);
-            for (i = 0; i < 8; i = i + 1) begin
-                p = w * 8 + i;
-                fb_word[32*i +: 32] = {8'h5a, pix_fn(page, p % 1280, p / 1280)};  // the X byte is ignored
+            if (a >= PAGE8B) begin
+                w = a - PAGE8B;
+                for (i = 0; i < 32; i = i + 1)
+                    fb_word[8*i +: 8] = idx8(32 * (w % 20) + i, w / 20, 2);
+            end else if (a >= PAGE8A) begin
+                w = a - PAGE8A;
+                for (i = 0; i < 32; i = i + 1)
+                    fb_word[8*i +: 8] = idx8(32 * (w % 10) + i, w / 10, 4);
+            end else begin
+                page = (a >= PAGE1) ? 1 : 0;
+                w = a - (page ? PAGE1 : PAGE0);
+                for (i = 0; i < 8; i = i + 1) begin
+                    p = w * 8 + i;
+                    fb_word[32*i +: 32] = {8'h5a, pix_fn(page, p % 1280, p / 1280)};  // the X byte is ignored
+                end
             end
         end
+    endfunction
+    // The 8-bit source: a byte per pixel at x / scale of the shown line.  The
+    // mode is in the pattern so a 2x frame cannot pass on a 4x page.
+    function [7:0] idx8(input integer x, input integer y, input integer sc);
+        idx8 = 8'((x * 7 + y * 13 + (sc == 4 ? 3 : 9)) & 255);
+    endfunction
+    function [23:0] pal8(input [7:0] i);
+        pal8 = {8'(i ^ 8'h5a), 8'(i * 3 + 1), 8'(i * 5 + 2)};
     endfunction
 
     // ---- the DUT ---------------------------------------------------------
@@ -80,15 +104,20 @@ module tb_video;
 
     wire          req_tog;
     wire [24:0]   req_addr;
+    wire [7:0]    req_len;
     wire [2047:0] f_mem;
     wire [3:0]    f_wg, f_rg;
     vid_fetch fetch (
-        .pclk(pclk), .rst(rst), .req_tog(req_tog), .req_addr(req_addr),
+        .pclk(pclk), .rst(rst), .req_tog(req_tog), .req_addr(req_addr), .req_len(req_len),
         .v_valid(v_valid), .v_ready(v_ready), .v_addr(v_addr),
         .v_rvalid(v_rvalid), .v_rdata(a_rdata),
         .f_mem(f_mem), .f_wg(f_wg), .f_rg(f_rg));
 
     reg          enable = 1'b0, base_tog = 1'b0;
+    reg          mode8 = 1'b0, scale2 = 1'b0;
+    reg  [31:0]  pal_data = 32'd0;
+    reg          pal_tog = 1'b0;
+    wire         pal_ack;
     reg  [24:0]  base_line = PAGE0;
     wire         base_ack, vbl_tog, in_vbl;
     wire [15:0]  late;
@@ -96,9 +125,11 @@ module tb_video;
     wire         de, hs, vs;
     vid_pix pixs (
         .pix_clk(pix_clk), .pix_rst(pix_rst),
-        .enable(enable), .base_line(base_line), .base_tog(base_tog), .base_ack(base_ack),
+        .enable(enable), .mode8(mode8), .scale2(scale2),
+        .pal_data(pal_data), .pal_tog(pal_tog), .pal_ack(pal_ack),
+        .base_line(base_line), .base_tog(base_tog), .base_ack(base_ack),
         .vbl_tog(vbl_tog), .in_vbl(in_vbl), .late(late),
-        .req_tog(req_tog), .req_addr(req_addr), .f_mem(f_mem), .f_wg(f_wg), .f_rg(f_rg),
+        .req_tog(req_tog), .req_addr(req_addr), .req_len(req_len), .f_mem(f_mem), .f_wg(f_wg), .f_rg(f_rg),
         .rgb(rgb), .de(de), .hs(hs), .vs(vs));
 
     // dvi_tx's encoders, behind its input register
@@ -139,7 +170,7 @@ module tb_video;
                     if (!x_wmask[k2]) dmem[ln][8*k2 +: 8] = x_wdata[8*k2 +: 8];
             end else begin
                 if (ln >= 0) rq_d[rq_w % 64] = dmem[ln];
-                else if (x_addr >= PAGE0 && x_addr < PAGE1 + FBW) begin
+                else if (x_addr >= PAGE0 && x_addr < PAGE8B + FBW8B) begin
                     rq_d[rq_w % 64] = fb_word(x_addr);
                     n_vreads = n_vreads + 1;
                 end else fail("a read of nothing");
@@ -203,11 +234,17 @@ module tb_video;
 
     // ---- the raster as the sink sees it -----------------------------------
     integer x = 0, y = 0, frame = -1, hcount = 0, de_lines = 0, show_page = 0;
+    reg [23:0] expect_px = 24'd0;
     integer pix_checked = 0, hs_at = -1, vs_line = -1, hs_len = 0;
     reg     de_d = 1'b0, vs_d = 1'b0, hs_d = 1'b0;
     reg [31:0] late_at_frame1 = 32'd0;
     reg [2:0] vbl_s = 3'd0;
     integer page_written = 0, page_pending = -1;
+    // The mode is latched at the first blank line, as BASE is, so what a frame
+    // shows follows the same rule: taken at the vsync that ends that blank.
+    reg     m8_show = 1'b0, m2_show = 1'b0;
+    reg     m8_pend = 1'b0, m2_pend = 1'b0;
+    reg     mode_pending = 1'b0;
     always @(posedge pix_clk) begin
         if (!pix_rst) begin
             hcount = hcount + 1;
@@ -228,8 +265,16 @@ module tb_video;
                 if (frame == 1) late_at_frame1 = late;
             end
             if (de) begin
-                if (frame >= 1 && rgb !== pix_fn(show_page, x, y)) begin
-                    fail("a pixel other than its page's");
+                if (frame >= 1) begin
+                    if (show_page <= 1)
+                        expect_px = pix_fn(show_page, x, y);
+                    else if (show_page == 2)
+                        expect_px = pal8(idx8(x >> 2, y >> 2, 4));
+                    else
+                        expect_px = pal8(idx8(x >> 1, y >> 1, 2));
+                    if (rgb !== expect_px) begin
+                        fail("a pixel other than its page's");
+                    end
                 end
                 if (frame >= 1) pix_checked = pix_checked + 1;
                 x = x + 1;
@@ -255,6 +300,11 @@ module tb_video;
             if (page_pending >= 0) begin
                 show_page = page_pending;
                 page_pending = -1;
+            end
+            if (mode_pending) begin
+                m8_show = m8_pend;
+                m2_show = m2_pend;
+                mode_pending = 1'b0;
             end
         end
     end
@@ -316,6 +366,16 @@ module tb_video;
         end
     endtask
 
+    // ---- PAL, as exts_video writes it --------------------------------
+    task write_pal(input [7:0] idx, input [23:0] col);
+        begin
+            @(negedge pclk);
+            wait (pal_ack == pal_tog);
+            pal_data = {idx, col};
+            pal_tog = ~pal_tog;
+        end
+    endtask
+
     integer n;
     initial begin
         for (n = 0; n < 3; n = n + 1) disp[n] = 0;
@@ -338,6 +398,20 @@ module tb_video;
         wait (frame == 2);
         wait (y == 500);
         write_base(PAGE0, 0);                     // frame 3 shows page 0
+        wait (frame == 3);
+        wait (y == 400);
+        // the palette first, so it is in the pixel side's RAM before the mode
+        // is taken at frame 3's blank; frame 4 is the 4x source at PAGE8A
+        for (n = 0; n < 256; n = n + 1) write_pal(n[7:0], pal8(n[7:0]));
+        m8_pend = 1'b1; m2_pend = 1'b0; mode_pending = 1'b1;
+        mode8 = 1'b1; scale2 = 1'b0;
+        write_base(PAGE8A, 2);
+        wait (frame == 4);
+        wait (y == 400);
+        // and frame 5 the 2x source at PAGE8B
+        m8_pend = 1'b1; m2_pend = 1'b1; mode_pending = 1'b1;
+        scale2 = 1'b1;
+        write_base(PAGE8B, 3);
         wait (frame == FRAMES);
         cpu_on = 1'b0;
         repeat (200) @(posedge pclk);
@@ -349,7 +423,7 @@ module tb_video;
         if (pix_checked != (FRAMES - 1) * 1280 * 720) fail("not every pixel was checked");
         if (n_cr < 1000) fail("too little CPU traffic");
         if (errs == 0)
-            $display("PASS  video: every pixel of every frame from its page, flips at the blank, TMDS decoded");
+            $display("PASS  video: every pixel of every frame from its page, 32-bit and 8-bit, flips at the blank, TMDS decoded");
         else
             $display("FAIL  video: %0d errors", errs);
         $finish;

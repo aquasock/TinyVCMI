@@ -155,6 +155,7 @@ module tb_ctrl;
     reg  [3:0]   f_rg = 4'd0, f_r = 4'd0, wg1 = 4'd0, wg2 = 4'd0;
     vid_fetch vfetch (
         .pclk(pclk), .rst(x_rst), .req_tog(vreq_tog), .req_addr(vreq_addr),
+        .req_len(8'd160),
         .v_valid(v_valid), .v_ready(v_ready), .v_addr(v_addr),
         .v_rvalid(v_rvalid), .v_rdata(a_rdata),
         .f_mem(f_mem), .f_wg(f_wg), .f_rg(f_rg));

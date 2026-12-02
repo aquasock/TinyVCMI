@@ -59,13 +59,15 @@ done
 
 # The video path: fpga/ae350_ddr3/tb_video.v runs ddr3_arb, vid_fetch,
 # vid_pix and the TMDS encoders at their real clocks against the same kind
-# of request port, with CPU traffic beside them, checks every pixel of three
-# frames, two page flips, LATE and the TMDS symbols, and must pass; then
-# four mutants must fail: the arbiter routing a word by the wrong read's
-# tag, each pixel pair swapped, one disparity update's sign wrong, and
-# ready back in the arbiter's request-register enable, which reloads the
-# register in the cycle it retires a request and loses the one just
-# committed (ddr3_arb's own invariant must fail it).
+# of request port, with CPU traffic beside them, checks every pixel of five
+# frames -- three 32-bit pages, the 8-bit mode's 4x source and its 2x source
+# -- two page flips, LATE and the TMDS symbols, and must pass; then six
+# mutants must fail: the arbiter routing a word by the wrong read's tag, each
+# pixel pair swapped, one disparity update's sign wrong, ready back in the
+# arbiter's request-register enable (which reloads the register in the cycle it
+# retires a request and loses the one just committed, so ddr3_arb's own
+# invariant must fail it), and the 8-bit mode asking for source line y / 8 at
+# 4x or y / 4 at 2x rather than y / 4 and y / 2.
 vrun() {    # name, defines...
     local name=$1; shift
     iverilog -g2012 -Wall -Wno-timescale -s tb_video -o "$out/video_$name.vvp" "$@" \
@@ -76,7 +78,7 @@ vrun() {    # name, defines...
 }
 line=$(vrun base); echo "$line"; [[ $line == PASS* ]] || rc=1
 grep -E "^      " "$out/video_base.log"
-for m in tag:MUT_TAG pair:MUT_PAIR disparity:MUT_DISP load:MUT_LOAD; do
+for m in tag:MUT_TAG pair:MUT_PAIR disparity:MUT_DISP load:MUT_LOAD row8:MUT_ROW8 row2:MUT_ROW2; do
     line=$(vrun "${m%%:*}" "-D${m##*:}")
     if [[ $line == FAIL* ]]; then echo "PASS  the ${m%%:*} mutant fails: $line"
     else echo "FAIL  the ${m%%:*} mutant passes: $line"; rc=1; fi

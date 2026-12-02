@@ -2410,3 +2410,41 @@ The pacing that entry 67 measured with the sampler at 1 kHz should now be read a
 - User Test: PASS
 
 ---
+
+## 69 COMMIT Unreleased 2026-12-01T17:52:56-07:00
+
+#### Coming From:
+
+Unreleased 6ce2ab2
+
+#### Purpose:
+
+Build the 8-bit indexed video mode of VIDEO-004 into the fabric, so the A25 can write one byte a pixel into a small page that the fabric scales and colours, which is the lever the operator chose for raising the adventure map's frame rate.
+
+#### Outcome:
+
+The video unit now has an 8-bit indexed mode, simulated and synthesised, but nothing is deployed and the engine does not use it yet, so the port's picture and frame rate are unchanged. `fpga/ae350_ddr3/exts_video.sv` gains CTRL bits 1 and 2 and a PAL register at 0x18, each crossing to the pixel clock by a toggle as BASE does, STATUS bit 2 reporting a PAL still crossing, and the ID becoming "TVV2"; the mode and scale are latched at the first blank line with BASE, so a frame never mixes two of them. `fpga/ae350_ddr3/video_ddr3.v` takes those three inputs, and its writer becomes two stages: stage 1 takes a 32-bit pixel pair as before or, in the 8-bit mode, one byte, and stage 2 has that byte's colour from a new 256-entry palette in block RAM, which is read one clock behind stage 1's index so the colour is ready when stage 2 writes the line buffer. A line in the 8-bit mode is ten DDR3 words for a 320x180 page shown at 4x or twenty for 640x360 shown at 2x, the source line being the visible line's y over 4 or over 2, and each byte written into the line buffer as two pairs at 4x or one at 2x, so horizontal scaling is the writer's, the line buffers still hold a whole 1280-pixel line, and the video's share of the DDR3 falls with the fetch. `vid_fetch` takes the line's word count as `req_len` instead of its fixed 160, `tools/ddr3_write.py` wires the six new ports into `fpga/ae350_ddr3/top.v`, `ae350_sys.sv` carries them to it, and `firmware/include/tinyvcmi.h` names the registers, the ID and the page sizes. The evidence is simulation and synthesis only. `fpga/ae350_ddr3/tb_video.v` now checks five frames and 4,608,000 pixels across three 32-bit pages, the 4x source and the 2x source, comparing every pixel of the last two against its palette colour with CPU traffic beside it, and passes with 16,588,800 TMDS symbols decoded and LATE 1 before the first frame and 1 after; the two new mutants, `MUT_ROW8` asking for source line y / 8 at 4x and `MUT_ROW2` for y / 4 at 2x, each fail it at 10 pixel errors, and both are added to `tools/sim_ae350_ddr3.sh`, whose other four mutants and `tools/sim_ddr3_ctrl.sh` with its `req_len`-carrying bench still pass. `tools/ddr3_write.py --check` reports all three variants current, and the AE350 top synthesises with no error to 196 RAM16SDP4, so the three memories map to block RAM as before. What is not done is why this is not a completed cycle: the engine's present still writes 32-bit pixels, so an 8-bit page would hold the low bytes of a 32-bit image rather than palette indexes, and no image was built or loaded, because building one costs a placement sweep and would ship a mode nothing selects. Measurement behind the target: the operator's 4.2-second capture of the adventure map shows the screen presenting at exactly 10 per second on a 100 and 200 ms cadence with under 1 per cent of the frame changing per update, so the cost is not the pixels drawn but the 880-tile recomposite `MapViewCache::render` does while the map moves, which at AE350-006's measured 59.6 cycles per pixel for an 8-bit expand is about 72 ms of a 100 ms frame; the same expansion done once, into a 640x360 page, is about 18 ms. Entry 68's Outcome says the RTL gates were not re-run because no RTL changed, which this cycle makes stale rather than wrong: `tools/sim_ddr3_ctrl.sh` and `tests/host/run.sh` were run after it and passed 12 benches each with every mutant failing. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled entry was altered, and validated this entry's six sections and their canonical order, its one-sentence Purpose, prose in Outcome and Next Steps, its eight eligible paths, its Status values, its sequential number 69, and that the active log holds 69 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+The next piece is the engine's present: the 8-bit mode needs a path that turns the screen's 32-bit pixels into palette indexes once per frame instead of nothing, which means a fixed palette chosen from VCMI's own art, a conversion of the dirty rectangle's pixels to indexes into a 640x360 page, and a choice between keeping the two-page flip and writing the byte page direct; until that exists the mode is unreachable and the map stays at 10 per second. Only then does an image get built, by one seed through `tools/ae350_ddr3_sweep.sh` with `REUSE_FROM` naming `build/ae350/n1/s6`, and it is accepted on closing every clock with zero hold violations and on the operator's eye, since this mode adds a block RAM and a wider writer to the paths the pixel clock already strains. MiSTer-VCMI's patches 0004 and 0005 in `/run/media/vash/GIT/MiSTer-VCMI/patches` were read this cycle and their context matches `build/vcmi/src/client/mapView/MapViewCache.cpp` exactly, so 0004's batching of adjacent tile blits into runs is available as a cheap companion change, while 0005's full-frame reuse would replace a 32-bit copy measured at 145 ms a screen with the recomposite it removes and is not obviously a win here. The mouse trail and the label flicker of entries 66 and 67 remain unexplained and would be caught by the same unmarked-dirty-rectangle instrument that entry 66 proposed.
+
+#### Files Modified:
+
+- firmware/include/tinyvcmi.h
+- fpga/ae350_ddr3/ae350_sys.sv
+- fpga/ae350_ddr3/exts_video.sv
+- fpga/ae350_ddr3/tb_video.v
+- fpga/ae350_ddr3/top.v
+- fpga/ae350_ddr3/video_ddr3.v
+- fpga/ddr3_ctrl/tb_ctrl.v
+- tools/ddr3_write.py
+- tools/sim_ae350_ddr3.sh
+
+#### Status:
+
+- Build: PASS
+- Deployment: NOT RUN
+- User Test: NOT RUN
+
+---

@@ -431,10 +431,13 @@ SOC_WIRES = """\
     wire v_valid, v_ready, v_rvalid;            // the video fetcher into ddr3_arb
     wire [24:0] v_addr;
     wire vid_enable, vid_base_tog, vid_base_ack, vid_vbl_tog, vid_in_vbl;
+    wire vid_mode8, vid_scale2, vid_pal_tog, vid_pal_ack;
+    wire [31:0] vid_pal_data;
     wire [24:0] vid_base;
     wire [15:0] vid_late;
     wire req_tog;
     wire [24:0] req_addr;
+    wire [7:0] req_len;
     wire [2047:0] f_mem;
     wire [3:0] f_wg, f_rg;
     wire [23:0] vid_rgb;
@@ -457,6 +460,8 @@ SOC_INST = """
         .q_rgray(q_rgray), .r_tog(r_tog), .r_way(r_way), .r_slot(r_slot),
         .vid_enable(vid_enable), .vid_base(vid_base), .vid_base_tog(vid_base_tog),
         .vid_base_ack(vid_base_ack), .vid_vbl_tog(vid_vbl_tog), .vid_in_vbl(vid_in_vbl),
+        .vid_mode8(vid_mode8), .vid_scale2(vid_scale2), .vid_pal_data(vid_pal_data),
+        .vid_pal_tog(vid_pal_tog), .vid_pal_ack(vid_pal_ack),
         .vid_late(vid_late), .perf_snap(perf_snap), .perf_snap_tog(perf_snap_tog));
     ahb_ddr3_pclk #(.AW(25)) xport (
         .bus_clk(bus_clk), .pclk(pclk), .prst(x_rst),
@@ -482,15 +487,17 @@ SOC_INST = """
         .arb_dbg(arb_dbg), .p_open(p_open), .snap(perf_snap), .snap_tog(perf_snap_tog));
     // 1280x720 from the DDR3: the fetcher on PCLK, the raster on pix_clk
     vid_fetch vfetch (
-        .pclk(pclk), .rst(x_rst), .req_tog(req_tog), .req_addr(req_addr),
+        .pclk(pclk), .rst(x_rst), .req_tog(req_tog), .req_addr(req_addr), .req_len(req_len),
         .v_valid(v_valid), .v_ready(v_ready), .v_addr(v_addr),
         .v_rvalid(v_rvalid), .v_rdata(a_rdata),
         .f_mem(f_mem), .f_wg(f_wg), .f_rg(f_rg));
     vid_pix vpix (
         .pix_clk(pix_clk), .pix_rst(pix_rst),
         .enable(vid_enable), .base_line(vid_base), .base_tog(vid_base_tog),
+        .mode8(vid_mode8), .scale2(vid_scale2), .pal_data(vid_pal_data),
+        .pal_tog(vid_pal_tog), .pal_ack(vid_pal_ack),
         .base_ack(vid_base_ack), .vbl_tog(vid_vbl_tog), .in_vbl(vid_in_vbl), .late(vid_late),
-        .req_tog(req_tog), .req_addr(req_addr), .f_mem(f_mem), .f_wg(f_wg), .f_rg(f_rg),
+        .req_tog(req_tog), .req_addr(req_addr), .req_len(req_len), .f_mem(f_mem), .f_wg(f_wg), .f_rg(f_rg),
         .rgb(vid_rgb), .de(vid_de), .hs(vid_hs), .vs(vid_vs));
     dvi_tx hdmi (
         .pix_clk(pix_clk), .pix_clk5(pix_clk5),
