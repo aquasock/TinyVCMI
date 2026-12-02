@@ -2510,3 +2510,38 @@ The blends and the descriptor batch are what remains of the engine before it can
 - User Test: NOT RUN
 
 ---
+
+## 72 COMMIT Unreleased 2026-12-01T19:44:34-07:00
+
+#### Coming From:
+
+Unreleased 7e1f8fa
+
+#### Purpose:
+
+Put the port engine on the same arbiter as the screen, so the contention figure that all its earlier numbers rest on is the hardware arbiter's answer rather than a model's.
+
+#### Outcome:
+
+The blitter is now a client of `ddr3_arb` and keeps 175 Mpx/s while the screen and the CPU use the same port, with the picture it writes correct. `fpga/ae350_ddr3/ddr3_arb.v` gains a third client, `b_`, beside the video's `v_` and the CPU's `c_`, arbitrated as MiSTer-Noodles arbitrates its own: the video's one-entry slot still wins unconditionally, because a starved scanout is a torn line, and the CPU and the blitter then alternate through a round-robin register so neither can starve the other. The read tag widened from one bit to two, 01 the video, 10 the CPU and 11 the blitter, and the in-flight counts and the `b_err` flag follow it; the diagnostic word gained `x_blt` and `b_err`. `tools/ddr3_write.py` wires the new port into `fpga/ae350_ddr3/top.v` and `--check` reports all three variants current, and `tb_video.v` and `fpga/ddr3_ctrl/tb_ctrl.v` tie the client off. The measurement is `fpga/ae350_ddr3/tb_blit_arb.v`: the real `ddr3_arb` and the real `blit_stream.v`, with the arbiter's own controller side taking a request every second clock and returning reads 44 clocks later, the video asking for a line's 160 words every 2,222 clocks as the raster needs them, and the CPU posting a write every seven clocks and a read in four. A 1280x720 copy of 115,200 words took 527,040 clocks, 5.27 ms, 174.9 Mpx/s, 189.7 frames a second if a frame were one such copy, with 0 bad words out of the whole destination, 49,412 CPU writes and 16,471 reads accepted meanwhile and no error flag set on any of the three clients. That is 2.2 times MiSTer-Noodles' 80 Mpx/s on a 64-bit port, and it is the number that matters: the model's 400 Mpx/s with the port free and 200 to 300 under refusal become 175 beside a live scanout. The arbiter change is regression-tested rather than assumed: `tools/sim_ddr3_ctrl.sh` passes with every mutant failing, including the hand-over mutant, and `tb_video.v` passes with every pixel of five frames and 16,588,800 TMDS symbols correct, 857,066 CPU writes and 855,940 reads beside them and LATE unchanged. The bench again found its own faults before the design's: its controller model dropped writes so the array never held the frame, its destination was past the end of the array, and its CPU traffic overlapped the blitter's destination, which left one bad word that looked like an engine fault and was the bench's. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled entry was altered, and validated this entry's six sections and their canonical order, its one-sentence Purpose, prose in Outcome and Next Steps, its six eligible paths, its Status values, its sequential number 72, and that the active log holds 72 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+The arbiter now has the third client but nothing drives it yet: the engine is instantiated in the bench and not in `top.v`, and its descriptor has to come from somewhere, which is the command ring and the register interface that MiSTer-Noodles' `link_ring.sv` and `cmdq.sv` provide and this project has not. That interface is the next piece, together with the blends (`rtl/blit_blend.sv` there) that are the first operation needing a destination read; colour-key, copy and fill are done. After the interface, the SDL side is `MiSTer-GemRB`'s `SDL_render_noodles.c`, 3,357 lines, and only then can the adventure map be measured on the board with the engine drawing it, which is what the 30 fps claim finally rests on. The remaining risk has moved: it is no longer throughput, which is now measured beside real scanout, but whether a coherent placement exists with a blitter added to the AE350 image, since the image already fails to close on most seeds and the engine adds 2,151 cells and a second client's routing to the port. Audio stays deferred at the operator's direction.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/ddr3_arb.v
+- fpga/ae350_ddr3/tb_blit_arb.v
+- fpga/ae350_ddr3/tb_video.v
+- fpga/ae350_ddr3/top.v
+- fpga/ddr3_ctrl/tb_ctrl.v
+- tools/ddr3_write.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: NOT RUN
+- User Test: NOT RUN
+
+---

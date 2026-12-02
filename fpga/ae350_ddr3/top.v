@@ -146,6 +146,10 @@ module top (
     wire [31:0] c_wmask;
     wire v_valid, v_ready, v_rvalid;            // the video fetcher into ddr3_arb
     wire [24:0] v_addr;
+    wire b_valid, b_ready, b_we, b_rvalid;      // the blitter into ddr3_arb
+    wire [24:0] b_addr;
+    wire [255:0] b_wdata;
+    wire [31:0] b_wmask;
     wire vid_enable, vid_base_tog, vid_base_ack, vid_vbl_tog, vid_in_vbl;
     wire vid_mode8, vid_scale2, vid_pal_tog, vid_pal_ack;
     wire [31:0] vid_pal_data;
@@ -1241,6 +1245,8 @@ module top (
     ddr3_arb arb (
         .pclk(pclk), .rst(x_rst),
         .v_valid(v_valid), .v_ready(v_ready), .v_addr(v_addr), .v_rvalid(v_rvalid),
+        .b_valid(b_valid), .b_ready(b_ready), .b_we(b_we), .b_addr(b_addr),
+        .b_wdata(b_wdata), .b_wmask(b_wmask), .b_rvalid(b_rvalid),
         .c_valid(c_valid), .c_ready(c_ready), .c_we(c_we), .c_addr(c_addr),
         .c_wdata(c_wdata), .c_wmask(c_wmask), .c_rvalid(c_rvalid), .rdata(a_rdata),
         .x_valid(x_valid), .x_ready(x_ready), .x_we(x_we), .x_addr(x_addr),

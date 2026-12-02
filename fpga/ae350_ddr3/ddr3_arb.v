@@ -48,6 +48,15 @@ module ddr3_arb #(
     input  wire [24:0]   v_addr,
     output reg           v_rvalid = 1'b0,
 
+    // the blitter: reads and byte-masked writes, background to the video
+    input  wire          b_valid,
+    output wire          b_ready,
+    input  wire          b_we,
+    input  wire [24:0]   b_addr,
+    input  wire [255:0]  b_wdata,
+    input  wire [31:0]   b_wmask,
+    output reg           b_rvalid = 1'b0,
+
     // the CPU's bridge
     input  wire          c_valid,
     output wire          c_ready,
@@ -57,7 +66,7 @@ module ddr3_arb #(
     input  wire [31:0]   c_wmask,
     output reg           c_rvalid = 1'b0,
 
-    // both clients' read data, valid with v_rvalid or c_rvalid
+    // each client's read data, valid with v_rvalid, c_rvalid or b_rvalid
     output reg  [255:0]  rdata = 256'd0,
 
     // to ctrl_glue's x_ port
@@ -74,6 +83,7 @@ module ddr3_arb #(
     output wire [17+2*TAG_LOG2:0] dbg
 );
     reg  x_vid = 1'b0;                  // the request held is the video's
+    reg  x_blt = 1'b0;                  // ...or the blitter's, not the CPU's
     reg  v_slot = 1'b0;                 // the video's request, taken
     reg  [24:0] v_slot_addr = 25'd0;
     wire load = !x_valid;               // the register is free at this edge
@@ -85,23 +95,38 @@ module ddr3_arb #(
 `else
     wire load_m = load;
 `endif
+    // Priority: the video's slot always wins, because a starved scanout is a
+    // torn line on the screen.  The CPU and the blitter then alternate, so a
+    // blitter that would otherwise stream continuously cannot starve the CPU's
+    // writes, and vice versa.  MiSTer-Noodles gives its blitter exactly this
+    // shape -- background to scanout -- for the same reason.
+    reg  rr = 1'b0;                     // who has the last non-video grant
+    wire b_first = b_valid && (rr || !c_valid);
+    wire c_first = c_valid && !b_first;
+    wire b_grant = b_first && !v_slot;
+
     assign v_ready = !v_slot;
-    assign c_ready = load && !v_slot;
+    assign c_ready = load && !v_slot && c_first;
+    assign b_ready = load && b_grant;
 `ifndef SYNTHESIS
-    wire loaded = load_m && (v_slot || c_valid);      // the invariant's, below
+    wire loaded = load_m && (v_slot || c_valid || b_valid);   // the invariant's, below
 `endif
 
     always @(posedge pclk) begin
-        if (load_m && (v_slot || c_valid)) begin
+        if (load_m && (v_slot || c_valid || b_valid)) begin
             x_valid <= 1'b1;
             x_vid <= v_slot;
-            x_we <= !v_slot && c_we;
-            x_addr <= v_slot ? v_slot_addr : c_addr;
-            x_wdata <= c_wdata;
-            x_wmask <= c_wmask;
+            x_blt <= !v_slot && !c_first;
+            x_we <= v_slot ? 1'b0 : (c_first ? c_we : b_we);
+            x_addr <= v_slot ? v_slot_addr : (c_first ? c_addr : b_addr);
+            x_wdata <= c_first ? c_wdata : b_wdata;
+            x_wmask <= c_first ? c_wmask : b_wmask;
             if (v_slot)
                 v_slot <= 1'b0;
         end
+        // the round robin turns to whoever was not served
+        if (!rst && load_m && !v_slot && (c_valid || b_valid))
+            rr <= c_first;
         if (x_valid && x_ready)
             x_valid <= 1'b0;
         if (v_valid && !v_slot) begin
@@ -111,31 +136,41 @@ module ddr3_arb #(
         if (rst) begin
             x_valid <= 1'b0;
             v_slot <= 1'b0;
+            x_blt <= 1'b0;
+            rr <= 1'b0;
         end
     end
 
     // whose each read is: pushed as the controller takes a read, popped as
     // its word returns
     localparam integer TAGS = 1 << TAG_LOG2;
-    reg [TAGS-1:0]     tag = {TAGS{1'b0}};
+    // One owner per read, two bits: 01 the video, 10 the CPU, 11 the blitter.
+    // It was one bit while there were two clients; a third needs the second.
+    localparam [1:0] OW_VID = 2'b01, OW_CPU = 2'b10, OW_BLT = 2'b11;
+    reg [2*TAGS-1:0]   tag = {(2*TAGS){1'b0}};
     reg [TAG_LOG2-1:0] t_w = 0, t_r = 0;
     wire push = x_valid && x_ready && !x_we;
+    // who is being read this cycle, for the tag written with it
+    wire [1:0] push_owner = x_vid ? OW_VID : (x_blt ? OW_BLT : OW_CPU);
+    // and who the returning word belongs to
+`ifdef MUT_TAG
+    wire [1:0] ret_owner = tag[2*(t_r - 1'b1) +: 2];    // the tag before this word's
+`else
+    wire [1:0] ret_owner = tag[2*t_r +: 2];
+`endif
     always @(posedge pclk) begin
         v_rvalid <= 1'b0;
         c_rvalid <= 1'b0;
+        b_rvalid <= 1'b0;
         rdata <= x_rdata;
         if (push) begin
-            tag[t_w] <= x_vid;
+            tag[2*t_w +: 2] <= push_owner;
             t_w <= t_w + 1'b1;
         end
         if (x_rvalid) begin
-`ifdef MUT_TAG
-            v_rvalid <= tag[t_r - 1'b1];        // the tag before this word's
-            c_rvalid <= !tag[t_r - 1'b1];
-`else
-            v_rvalid <= tag[t_r];
-            c_rvalid <= !tag[t_r];
-`endif
+            v_rvalid <= (ret_owner == OW_VID);
+            c_rvalid <= (ret_owner == OW_CPU);
+            b_rvalid <= (ret_owner == OW_BLT);
             t_r <= t_r + 1'b1;
         end
         if (rst) begin
@@ -143,12 +178,14 @@ module ddr3_arb #(
             t_r <= 0;
             v_rvalid <= 1'b0;
             c_rvalid <= 1'b0;
+            b_rvalid <= 1'b0;
         end
     end
 
-    reg  [5:0] c_fl = 6'd0, v_fl = 6'd0;
-    reg        c_err = 1'b0, v_err = 1'b0;
-    wire       r_vid = tag[t_r];
+    reg  [5:0] c_fl = 6'd0, v_fl = 6'd0, b_fl = 6'd0;
+    reg        c_err = 1'b0, v_err = 1'b0, b_err = 1'b0;
+    wire [1:0] r_own = ret_owner;
+    wire       r_vid = (r_own == OW_VID), r_blt = (r_own == OW_BLT);
     // The counts' increments are registered first.  In front of the adders the
     // tag read (tag[t_r], a 32-bit select by a counter) and the push's x_ready
     // term were 2.8 ns over 100 MHz on ten seeds of twelve, and the counts are
@@ -156,24 +193,31 @@ module ddr3_arb #(
     // and identical once settled.  c_err and v_err read the count as it stands
     // before this cycle's change, which is the count the word returned into.
     reg        c_inc = 1'b0, c_dec = 1'b0, v_inc = 1'b0, v_dec = 1'b0;
+    reg        b_inc = 1'b0, b_dec = 1'b0;
     always @(posedge pclk) begin
-        c_inc <= push && !x_vid;
+        c_inc <= push && !x_vid && !x_blt;
         v_inc <= push && x_vid;
-        c_dec <= x_rvalid && !r_vid;
+        b_inc <= push && !x_vid && x_blt;
+        c_dec <= x_rvalid && !r_vid && !r_blt;
         v_dec <= x_rvalid && r_vid;
+        b_dec <= x_rvalid && r_blt;
         c_fl <= c_fl + c_inc - c_dec;
         v_fl <= v_fl + v_inc - v_dec;
+        b_fl <= b_fl + b_inc - b_dec;
         if (c_dec && c_fl == 6'd0) c_err <= 1'b1;
         if (v_dec && v_fl == 6'd0) v_err <= 1'b1;
+        if (b_dec && b_fl == 6'd0) b_err <= 1'b1;
         if (rst) begin
             c_fl <= 6'd0;
             v_fl <= 6'd0;
+            b_fl <= 6'd0;
             c_inc <= 1'b0;
             c_dec <= 1'b0;
             v_inc <= 1'b0;
             v_dec <= 1'b0;
             c_err <= 1'b0;
             v_err <= 1'b0;
+            b_err <= 1'b0;
         end
     end
 `ifndef SYNTHESIS
@@ -194,7 +238,8 @@ module ddr3_arb #(
             $finish;
     end
 `endif
-    assign dbg = {c_err, v_err, x_vid, v_slot, x_valid, x_ready, c_fl, v_fl, t_w, t_r};
+    assign dbg = {b_err, c_err, v_err, x_blt, x_vid, v_slot, x_valid, x_ready,
+                  c_fl, v_fl, t_w, t_r};
 
 `ifndef SYNTHESIS
     integer open_reads = 0;
