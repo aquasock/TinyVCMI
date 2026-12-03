@@ -23,11 +23,14 @@
 // limits itself to as many reads as its FIFO has room for (video_ddr3.v), so
 // it cannot hold the CPU off for longer than that many words.
 //
-// ddr3_ctl returns reads in the order it took them, so a FIFO of one bit per
+// ddr3_ctl returns reads in the order it took them, so a FIFO of two bits per
 // read taken says whose each returning word is.  It must hold every read the
 // controller can have in flight; TAGS is far above the controller's FIFO,
 // nxt, cur and the PHY's latency, and the simulation stops if it is ever
-// exceeded or a word returns with no read open.
+// exceeded or a word returns with no read open.  The owner is taken out of the
+// FIFO into a register one cycle ahead of the word it belongs to, so the tag
+// read and the enables it gates are separate paths; the comment at the FIFO
+// has the argument for why that lookahead is the right entry.
 //
 // dbg is for the board's stall dump (ae350_sys.sv): each client's reads in
 // flight, counted up as the controller takes one and down as its word
@@ -168,18 +171,41 @@ module ddr3_arb #(
     localparam integer TAGS = 1 << TAG_LOG2;
     // One owner per read, two bits: 01 the video, 10 the CPU, 11 the blitter.
     // It was one bit while there were two clients; a third needs the second.
-    localparam [1:0] OW_VID = 2'b01, OW_CPU = 2'b10, OW_BLT = 2'b11;
+    localparam [1:0] OW_VID = 2'b01, OW_CPU = 2'b10, OW_BLT = 2'b11,
+                     OW_NONE = 2'b00;    // an empty or stale entry: matches none
     reg [2*TAGS-1:0]   tag = {(2*TAGS){1'b0}};
     reg [TAG_LOG2-1:0] t_w = 0, t_r = 0;
     wire push = x_valid && x_ready && !x_we;
     // who is being read this cycle, for the tag written with it
     wire [1:0] push_owner = x_vid ? OW_VID : (x_blt ? OW_BLT : OW_CPU);
-    // and who the returning word belongs to
+    // and who the returning word belongs to, as a register.  Read straight out
+    // of the array it was one path from t_r through the 32-bit select and its
+    // compares into the clients' enables -- 4.04 ns of logic against 6.58 ns of
+    // routing over eight hops on seed 1 of entry 78's sweep, the last thing
+    // failing pclk once the blitter's own enables were fixed.  The register
+    // holds tag[t_r] at every cycle x_rvalid names a word:
+    //
+    //   t_r@(N-1) + x_rvalid@(N-1) = t_r@N,
+    //
+    // so reading the array one cycle early at that lookahead index is exactly
+    // reading the entry the next returning word will use.  Nothing else about
+    // the attribution moves: the rvalids still come up on the x_rvalid cycle and
+    // rdata is still taken straight from x_rdata, so no client sees a different
+    // read latency.
+    wire [TAG_LOG2-1:0] t_r_nx = t_r + x_rvalid;
 `ifdef MUT_TAG
-    wire [1:0] ret_owner = tag[2*(t_r - 1'b1) +: 2];    // the tag before this word's
+    wire [1:0] own_mem = tag[2*(t_r_nx - 1'b1) +: 2];   // the tag before this word's
 `else
-    wire [1:0] ret_owner = tag[2*t_r +: 2];
+    wire [1:0] own_mem = tag[2*t_r_nx +: 2];
 `endif
+    // A push that lands on the entry being read is not in the array yet -- an
+    // empty queue's first read, or the single entry a pop-and-push cycle
+    // retires -- so its owner comes from the push instead of from the array.
+    // Without this the register would hold the retired entry's owner for the
+    // read just queued, which is DDR3-006's fault by another route.
+    wire [1:0] ret_owner_nx =
+        (push && t_w == t_r_nx) ? push_owner : own_mem;
+    reg  [1:0] ret_owner = OW_NONE;
     always @(posedge pclk) begin
         v_rvalid <= 1'b0;
         c_rvalid <= 1'b0;
@@ -195,9 +221,11 @@ module ddr3_arb #(
             b_rvalid <= (ret_owner == OW_BLT);
             t_r <= t_r + 1'b1;
         end
+        ret_owner <= ret_owner_nx;
         if (rst) begin
             t_w <= 0;
             t_r <= 0;
+            ret_owner <= OW_NONE;
             v_rvalid <= 1'b0;
             c_rvalid <= 1'b0;
             b_rvalid <= 1'b0;
