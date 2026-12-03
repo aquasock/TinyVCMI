@@ -2880,3 +2880,32 @@ Two things in that order, and the first is not code. Run a much wider seed sampl
 - User Test: NOT RUN
 
 ---
+## 83 COMMIT Unreleased 2026-12-03T03:05:00-07:00
+
+#### Coming From:
+
+Unreleased f21883e
+
+#### Purpose:
+
+Sweep widely enough to find whether any placement closes every clock with the blitter in the design, and put the first such image on the board.
+
+#### Outcome:
+
+A seed closed and the image is on the board drawing correctly, which is the first time any image carrying the blitter has run. The question was settled empirically rather than by another optimisation: thirty-two placements were built in two batches of sixteen from the committed netlist of entry 82, and exactly one of them, seed 31 of `build/ae350/sweep16b`, meets every clock -- `pclk` 100.35 MHz against 100.00, `bus_clk` 78.05 against 75.01, `pix_clk` 88.83 against 74.25, `core.rx.clk` 59.83 against 50.00 and `mclk` 454.13 against 400.00. Over the thirty-two seeds `pclk` has a mean of 94.49, a median of 94.88, a minimum of 88.11, a maximum of 100.79 and a standard deviation of 3.54, with four more seeds inside 2 MHz of closing (`99.92`, `99.38`, `98.24`, `98.08`), so the rate is one in thirty-two and the distribution has a usable tail rather than a hard ceiling; that is consistent with TOOL-072's historical one-in-seventeen for this design before the blitter. The image checked clean on everything the flow can check without the board: `tools/ae350_clock_check.py` exit 0 with `bus_clk` on GB10 at all four AE350 taps and no unmeasured pixel-clock bridge, `tools/ddr3_image_check.py --vendor` reporting all 306 DDR3 tables equal with IOB 102 of 102, IOLOGIC 199 of 199, DQS 4 of 4 and DDRDLL 1 of 1, and `tools/ddr3_boundary_check.py` reporting 469 `DFFN` and 18 `DFFNS` on the CLKDIV with no LUT on a clock. The image is `build/ae350/sweep16b/s31/ctrl.fs`, SHA-256 `9e58889a117bb653596834c844940c12a4a63b3f1195556fc64c18f7983f6c76`, 38,020,408 bytes, and `ctrl.bin` `1d63f5769815f0ed0b0ac3c8059a819d00ca2ab4654305cbef8fa52159696dfd`, 4,748,982 bytes; it was put on the card with `tools/tang_console.py put` as `/root/cores/console138k/tinyvcmi-bl19s31.bin` in 3.6 s and brought up with `tools/tang_vcmi_up.sh tinyvcmi-bl19s31.bin`. The board reported `training: done, error 0, lanes locked 1111, 422 trials; write alignment d 1 b 2; rotations [0, 0, 0, 0]`, then ran the memory test to 25 passes with `lane errors [0, 0, 0, 0]` before the hand-over, and handed the controller and the UART to the AE350 with UART1 moved to 5 Mbaud. `firmware/apps/video_test` then ran over `tools/tang_ae350run.py` to completion: 3,601 frames and 3,601 flips in 60 s with `LATE 0` at every one-second report, `TinyVCMI VIDEO OK` and `TinyVCMI EXIT 0`, and the operator reported the picture perfect by eye. So the blitter's presence costs nothing the design cannot absorb at one placement in thirty-two, the DDR3 path is unaffected by it, and the video path is unaffected by it, which is what this image existed to establish; what it does not do is exercise the blitter, since nothing in firmware writes `TV_BLIT_DST`, `TV_BLIT_SRC` or `TV_BLIT_LEN` yet, so the engine is present in silicon and idle. Two things were left deliberately undone. The working tree carries an uncommitted change to `blit_stream.v` that registers the FIFO occupancy total (`pipe_q`) so the `room` compare reads a flop rather than an adder chain; it is gated already -- a simulation invariant asserting `pipe_q == inflight + fq_occ` every busy cycle never fires, `tb_blit_stream` passes all eight workloads across the THROTTLE 1, 2, 3 and 5 by LAT_INIT 0 and 12 matrix, and `tb_blit_arb` still reports 174.6 Mpx/s over exactly 527,690 clocks with 0 bad -- but it has not been swept, so it belongs to its own cycle and is not part of this image. And the card's default `/root/cores/console138k/tinyvcmi.bin` is untouched: it remains the 2 Mbaud image that entries 58 and 64 left, while `tinyvcmi5.bin` and this cycle's `tinyvcmi-bl19s31.bin` sit beside it, so making the blitter image the default is the operator's call and was not taken here. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled entry was altered, and validated this entry's six sections and their canonical order, its one-sentence Purpose, prose in Outcome and Next Steps, its Status values, its sequential number 83, and that the active log holds 83 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+Sweep the occupancy register as its own cycle, because the deployed image closes at one seed in thirty-two and that rate is the difference between a testbed and a lottery: build `blit_stream.v`'s `pipe_q` change at sixteen seeds and judge it against entry 78's about-3-MHz threshold and against the count of seeds that close, not against the best seed, since the whole point is to move the rate rather than one placement's peak. Then the engine needs a caller, which is the only thing standing between 174.6 Mpx/s and frame time: wire `TV_BLIT_DST`, `TV_BLIT_SRC` and `TV_BLIT_LEN` into `firmware/sdl/SDL_tinyvcmivideo.c`'s `copy_rect` and `copy_complement`, with the D-cache written back before the blit reads and the destination invalidated before the A25 reads it, since the blitter knows nothing of the A25's cache; and do it against this image or another that carries the blitter, which no earlier image does. Expect that change to be measurable on the board with `tools/profile_hotspots.py` against entry 80's recorded drawing cost, and remember the blitter's fill and colour-key are untested outside simulation. `soc.fb_char` remains the residual `bus_clk` endpoint at -2.57 ns on the census and passes on every seed today, so it is worth a small cycle only if `bus_clk` starts failing again. Audio remains deferred at the operator's direction. `build/ae350/bl10`, `bl13` through `bl19`, `bl16sta`, `bl16r`, `sweep16a` and `sweep16b` are uncommitted and can be deleted, except that `sweep16b/s31` is this image and `sweep16b`'s netlist is what the card's `tinyvcmi-bl19s31.bin` was built from.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
