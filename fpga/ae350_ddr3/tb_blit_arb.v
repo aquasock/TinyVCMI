@@ -74,7 +74,15 @@ module tb_blit_arb;
 
     // ---- the controller's side: a word every other clock, reads back late --
     reg [5:0] xq = 6'd0;                    // reads accepted, not yet returned
-    reg [5:0] xlat [0:63];
+    // 32 bits, because this holds an absolute cycle count: `cyc` runs for the
+    // whole frame, and `cyc + 44` truncated to 6 bits wraps modulo 64, which
+    // made the return test below fire almost at once.  The model then had a
+    // read latency of one or two clocks rather than the 44 it prints, so the
+    // engine looked port-bound at DEPTH 4 -- 174.6 Mpx/s -- when it is
+    // latency-bound, and the bench agreed with nothing on the board.  At the
+    // corrected 44 clocks DEPTH 4 gives 50.3 Mpx/s, against the 45.4 the
+    // board measures, and DEPTH 16 saturates the port at 174.6 (entry 87).
+    reg [31:0] xlat [0:63];
     reg [24:0] xa  [0:63];
     integer   xh = 0, xt = 0;
     integer   cyc = 0, wb;
@@ -175,7 +183,14 @@ module tb_blit_arb;
     wire         busy, done;
     wire [31:0]  pixels, clocks;
 
-    blit_stream #(.AW(25)) blit (
+    // DEPTH is named here rather than left to the module's default so that the
+    // bench measures the engine that ships; the default and this must agree.
+    // 4 is what ships: entry 87's 16-seed sweep showed that a deeper FIFO costs
+    // 44.6 MHz of pclk through `fq_d`'s read multiplexer, so the depth this
+    // bench reports 50.3 Mpx/s at is the one the board gets.
+    localparam integer DEPTH = 4;
+
+    blit_stream #(.AW(25), .DEPTH(DEPTH)) blit (
         .clk(pclk), .rst(rst),
         .start(start), .dst_addr(dst_addr), .src_addr(src_addr),
         .words(words), .op(op), .fill_pix(fill_pix), .key_pix(key_pix),

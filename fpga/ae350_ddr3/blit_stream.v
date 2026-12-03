@@ -39,12 +39,27 @@
 // BLIT_COPY does.  Colour-key, blend and the descriptor batches come next.
 module blit_stream #(
     parameter integer AW = 25,
-    // Reads allowed in flight.  It buys nothing here beyond a point: against
-    // the real arbiter a 1280x720 copy measured 174.9 Mpx/s at DEPTH 8, 16 and
-    // 32 alike, because the port is the bottleneck rather than the latency.
-    // What it does cost is registers -- the returned-word FIFO is DEPTH deep
-    // and eight pixels wide, so 32 was 8,192 flops, 42 per cent of the whole
-    // image's -- which is why 8 is the default.
+    // Reads allowed in flight, and the returned-word FIFO's depth with it: the
+    // two are the same number because `room` is tested when a read is offered
+    // but its word arrives later, so the FIFO must hold every read that can be
+    // outstanding.
+    //
+    // 4, not 16.  The engine is latency-bound, not port-bound: at 44 clocks of
+    // read latency 4 in flight reaches 50.3 Mpx/s, 8 reaches 98.1 and 16
+    // saturates the port at 174.6, and the board's 45.4 Mpx/s at 4 deep is the
+    // model's 50.3 (entries 86 and 87).  So more depth is what the throughput
+    // wants -- but this FIFO cannot supply it.  `fq_d` is a flat register array
+    // read as `fq_d[fq_r % FQ]`, so the read is a FQ:1 multiplexer in front of
+    // d_wdata; at FQ 16 that is four LUT levels and a long carry chain, and the
+    // 16-seed sweep of build/ae350/bl20 measured pclk at a mean of 49.86 MHz
+    // against entry 83's 94.49, with the critical path running through
+    // `blit.fq_d.0.63` itself.  Depth 16 costs 44.6 MHz and closes nothing.
+    //
+    // The fix is a circular buffer with a registered output stage, so a returning
+    // word is written into a RAM by the write pointer and read out of a flop,
+    // not selected by a wide mux into the write-data path.  That is a structural
+    // change and needs its own cycle and its own sweep; until then the depth
+    // stays where it is cheap and the engine runs at about 45 Mpx/s.
     parameter integer DEPTH = 4
 ) (
     input  wire          clk,

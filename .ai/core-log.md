@@ -3001,3 +3001,33 @@ Run VCMI itself on this driver, which this cycle did not: the 21.9 against 54.1 
 - User Test: NOT RUN
 
 ---
+## 87 COMMIT Unreleased 2026-12-03T08:41:29-07:00
+
+#### Coming From:
+
+Unreleased 8b666c5
+
+#### Purpose:
+
+Settle why the blitter moves a page at 45 Mpx/s on the board where its bench reported 174.6, and act on what that difference turns out to mean.
+
+#### Outcome:
+
+The bench was wrong and the engine's depth cannot be bought in its present shape, so the tree ends this cycle with the blitter exactly as entry 83 shipped it and two inherited claims corrected. The fault is in `fpga/ae350_ddr3/tb_blit_arb.v`, which models read latency as `reg [5:0] xlat [0:63]` holding `cyc + 44` where `cyc` is an absolute cycle counter: six bits cannot hold that, so the value truncates modulo 64 and the return test fires almost at once, giving the model a read latency of one or two clocks instead of the 44 it prints. With the array widened to 32 bits the bench reports 50.3 Mpx/s at `DEPTH` 4, 98.1 at 8 and 174.6 at 16, where the board measures 45.4, so simulation now agrees with hardware instead of contradicting it by four times. That invalidates two things the log rests on: entry 72's 174.6 Mpx/s, which entries 74, 76, 79, 80, 82 and 85 all quote as the engine's throughput beside scanout, was produced by a model with no read latency and is not a hardware figure; and entries 73 and 74's decision to cut the returned-word FIFO from 32 through 8 to 4, justified by throughput being "identical at 8, 16 and 32, because the port is the bottleneck", was an artifact of that same model, which is why the engine is latency-bound at 45 Mpx/s rather than port-bound. `tb_blit_stream.v` is not affected, its `q_due` being 32 bits, and all eight of its workloads still pass with 0 bad. Acting on the corrected model failed in a way worth recording: `DEPTH` 16 built and swept over sixteen seeds in `build/ae350/bl20` moved `pclk` to a mean of 49.86 MHz, median 50.25, minimum 39.59 and maximum 59.31, against entry 83's mean of 94.49, median 94.88 and maximum 100.79 of which one seed in thirty-two closed -- a loss of 44.6 MHz on the mean with no seed closing and every other clock falling with it, `bus_clk` to 51.26 to 69.36 and `core.rx.clk` to 32.52 to 65.41. The critical path names the cause: it runs from `arb.v_slot` into `blit.fq_d.0.63`, because `fq_d` is a flat register array read as `fq_d[fq_r % FQ]`, so a deep FIFO puts an FQ-way multiplexer and its carry chain directly in front of `d_wdata`; depth 16 is four LUT levels and sixteen registers wide, and it costs more timing than the whole engine did. The depth is therefore 4 again, with the module's comment recording the measurement and the structural fix it implies, and the diff to `blit_stream.v` is comment-only, which the board's state turns on: the card's `tinyvcmi.bin` is still seed 31 of `build/ae350/sweep16b` and still the current image, so nothing was rebuilt or deployed and the operator's instruction to hold the board was met, no program being run on it this cycle. The bench now names `DEPTH` explicitly at 4 so it measures the engine that ships rather than whatever the default becomes, and reports 50.3 Mpx/s with 0 bad words and all three arbiter flags clear. The gates are `tools/sim_ae350_ddr3.sh` 22 PASS and 0 FAIL and `tools/sim_ddr3_ctrl.sh` 12 PASS and 0 FAIL on the committed tree. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled log entry was altered, and checked this entry's six sections and their canonical order, a one-sentence Purpose, prose in Outcome and Next Steps, eligible paths in Files Modified, allowed Status values, and that the log holds 87 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+Give the returned-word FIFO a shape that can be deep, since the depth is what the throughput wants and the shape is the only thing refusing it: a circular buffer written by the write pointer and read out through a registered stage, so a returning word is read out of a flop rather than selected by an FQ-way multiplexer into `d_wdata`, which is the same divide the `inflight` counter and the `ret_owner` register already made on the arbiter side. Take it to `DEPTH` 16 with a sweep of sixteen seeds and judge it against entry 83's mean of 94.49 MHz and its one-in-thirty-two rate rather than against a best seed, since entry 87's message is that a depth change can cost 44 MHz if it is bought in the wrong place. A cheaper intermediate is worth measuring first if the sweep is expensive: `DEPTH` 8 is 98.1 Mpx/s in the corrected model, more than twice what ships, and would cost two LUT levels rather than four. Whatever the depth, the board is the arbiter of this engine from now on and every bench figure for it should be cross-checked against a `firmware/apps/blit_test` run, because the 45.4 against 50.3 agreement is the first time the two have ever matched and it is what exposed the `xlat` truncation; a bench change that moves the simulation number away from the board number is a defect until proved otherwise. VCMI itself remains unrun on the blitter driver of entry 86, because `build/vcmi`, `build/deps` and `build/toolchain` are all absent and running it means rebuilding gcc-posix, Boost, oneTBB, zlib, minizip, the SDL addons and the engine, which is its own cycle. The un-swept occupancy register of entry 84 and the closure rate of entry 85 stand where they were, and audio remains deferred at the operator's direction.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/blit_stream.v
+- fpga/ae350_ddr3/tb_blit_arb.v
+
+#### Status:
+
+- Build: PASS
+- Deployment: N/A
+- User Test: N/A
+
+---
