@@ -139,14 +139,23 @@ module blit_stream #(
     wire free_now = !d_valid || d_ready;
 
     // A read may go only if its word would have a free FIFO slot, so the reads
-    // outstanding plus the words waiting must stay under DEPTH.
-    wire [5:0]  pipe = {1'b0, inflight} + {2'b00, fq_occ};
-    // The read offered this cycle counts.  Without that, the fourth read was
-    // offered in the same clock the third was taken, from a pipe that did not
-    // yet include it: five reads went out against a bound of four, and the
-    // return queue -- which the bound is what sizes -- overflowed.
-    wire [5:0]  pipe_n = pipe + ((taken && !d_we) ? 6'd1 : 6'd0);
-    wire        room = (pipe_n < DEPTH[5:0]);
+    // outstanding plus the words waiting must stay under DEPTH.  The total is a
+    // register, not a sum computed each cycle: `inflight + fq_occ` is one adder
+    // over two counters and `+ this cycle's read` is a second, and with the
+    // compare after them the chain reached every offer register's clock enable.
+    // Entry 82's census named it after the cross-module loop was broken -- the
+    // pclk path ran `v_slot` through `blit.d_we` into
+    // `fq_r_DFFRE_Q_CE_LUT3_F_I1_LUT2_I0_F_ALU_COUT_2` and on to
+    // `blit.d_valid`, about 4 ns of it in that carry chain.  `pipe_q` holds
+    // `inflight + fq_occ` and moves by the increments that already move those
+    // counters, which is the shape entry 76 used for `inflight` itself and
+    // entry 29 for `lfsr_nx`.
+    //
+    // The two movers cannot both act in one cycle: a cycle's request is either a
+    // read (so nothing is popped) or a write (so nothing is taken as a read), and
+    // `pop` also requires the write to be taken.  So the update is a step of one
+    // either way, never a net of two.
+    reg [5:0]  pipe_q = 6'd0;
 
     // Every pointer below is the value after this cycle's acceptance, so a
     // request offered and taken in one cycle cannot be offered twice.  Reading
@@ -161,6 +170,33 @@ module blit_stream #(
     wire        pop  = taken && d_we && (op != 3'd1) && !fq_empty;
     wire        have = !(fq_empty || pop);
 
+    // The read offered this cycle still counts.  Without that, the fourth read
+    // was offered in the same clock the third was taken, from a total that did
+    // not yet include it: five reads went out against a bound of four, and the
+    // return queue -- which the bound is what sizes -- overflowed.
+    wire        read_taken = taken && !d_we;
+    // Written as two branches rather than with a negative literal: `-6'd1` is
+    // 6'd63 and the add only works modulo 64, which is correct here and reads as
+    // an error.
+    wire [5:0]  pipe_next = read_taken ? (pipe_q + 6'd1)
+                          : pop        ? (pipe_q - 6'd1)
+                          :              pipe_q;
+    wire        room = (pipe_q + {5'd0, read_taken}) < DEPTH[5:0];
+
+`ifndef SYNTHESIS
+    // The register must equal the sum it replaced, every cycle.  A miscounted
+    // in-flight bound is what overflowed the return queue before (the comment at
+    // `room`), and a bench that only checks pixels would see it as a rare wrong
+    // word rather than as a broken invariant.
+    always @(posedge clk) begin
+        if (!rst && busy && pipe_q !== ({1'b0, inflight} + {2'b00, fq_occ})) begin
+            $display("FAIL  blit_stream: pipe_q %0d != inflight %0d + fq_occ %0d at %0t",
+                     pipe_q, inflight, fq_occ, $time);
+            $finish;
+        end
+    end
+`endif
+
     always @(posedge clk) begin
         done <= 1'b0;
         if (busy) clocks <= clocks + 1'b1;
@@ -172,6 +208,7 @@ module blit_stream #(
             issued   <= 32'd0;
             inflight <= 5'd0;
             written  <= 32'd0;
+            pipe_q   <= 6'd0;
             fq_w    <= {FW{1'b0}};
             fq_r    <= {FW{1'b0}};
             d_valid <= 1'b0;
@@ -230,6 +267,8 @@ module blit_stream #(
             if (pop)
                 fq_r <= fq_r + 1'b1;
 
+            pipe_q <= pipe_next;
+
             if (taken && !d_we)                           // a read the port took
                 issued <= issued + 1'b1;
             // outstanding reads: up on a read taken, down on a word back
@@ -250,6 +289,7 @@ module blit_stream #(
         if (rst) begin
             busy <= 1'b0; done <= 1'b0; d_valid <= 1'b0; d_we <= 1'b0;
             issued <= 32'd0; inflight <= 5'd0; written <= 32'd0;
+            pipe_q <= 6'd0;
             fq_w <= {FW{1'b0}}; fq_r <= {FW{1'b0}};
             pixels <= 32'd0; clocks <= 32'd0;
         end

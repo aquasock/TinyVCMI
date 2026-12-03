@@ -2909,3 +2909,32 @@ None.
 - User Test: PASS
 
 ---
+## 84 COMMIT Unreleased 2026-12-03T03:14:00-07:00
+
+#### Coming From:
+
+Unreleased 83f7f07
+
+#### Purpose:
+
+Replace `blit_stream`'s combinational FIFO occupancy sum with a register, so that the bound which gates every offer register's clock enable reads a flop instead of an adder chain, and record it gated but unswept at the operator's direction.
+
+#### Outcome:
+
+The change is implemented and every gate passes, but it has not been swept, so it carries no measurement and is deliberately not part of the image entry 83 deployed. `fpga/ae350_ddr3/blit_stream.v` computed `pipe = inflight + fq_occ`, then `pipe_n = pipe + this cycle's read`, then compared the result against `DEPTH` for `room`, and that chain reached the clock enables of `d_addr`, `d_we`, `d_valid` and the FIFO pointers. Entry 82's census named it as what remained on the critical path once the cross-module loop was removed -- the worst `pclk` endpoint on seed 6 was `blit.d_valid.D` at 11.86 ns, and the nodes in it were `fq_r_DFFRE_Q_CE_LUT3_F_I1_LUT2_I0_F_ALU_COUT_2`, about 4 ns of carry chain with the comparison after it. `pipe_q` now holds `inflight + fq_occ` and moves by the same increments that already move those two counters, one step per cycle: a cycle's request is either a read, so nothing is popped, or a write, so nothing is taken as a read and `pop` needs the write to be taken, so the two movers cannot act together and the update is never a net of two. `room` is `(pipe_q + read_taken) < DEPTH`, which keeps -- and still enforces -- the rule the older comment records, that the read offered in the current clock counts, whose absence once put five reads in flight against a bound of four and overflowed the return queue. The equivalence is proved rather than argued: a simulation-only invariant asserts `pipe_q == inflight + fq_occ` on every clock while `busy`, and it has never fired, which matters because a miscounted in-flight bound is DDR3-006's family of faults and a bench checking pixels alone would see it as a rare wrong word rather than as a broken invariant. Verification, all on the committed tree: `tb_blit_stream` passes all eight workloads with 0 bad, and separately passes 64 runs with 0 bad across THROTTLE 1, 2, 3 and 5 by LAT_INIT 0 and 12, which is the port-refused matrix; `tb_blit_arb` reports 174.6 Mpx/s over exactly 527,690 clocks with 0 bad and `b_err`, `c_err` and `v_err` clear, byte-identical in cycle count to the design without this change, so throughput is untouched; `tools/sim_ddr3_ctrl.sh` reports 12 PASS and 0 FAIL; and `tools/sim_ae350_ddr3.sh` reports 22 cases with every one at its expected verdict, the bases and the skew case passing and all eighteen mutants failing. What is missing is the seed sweep that would say whether this moves the closure rate, and that is the whole point of the change: entry 83 measured one closing seed in thirty-two, and an interval estimate over sixteen further seeds would either show the rate improving or show it flat inside entry 78's about-3-MHz band, and only the sweep answers that. Nothing was deployed and nothing was built into an image; the board was left on the desktop and untouched by this cycle. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled entry was altered, and validated this entry's six sections and their canonical order, its one-sentence Purpose, prose in Outcome and Next Steps, its single eligible path, its Status values, its sequential number 84, and that the active log holds 84 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+Sweep this at sixteen seeds as the next cycle's first act, judging it by the count of seeds that close every clock rather than by the best seed, since closing one in thirty-two is what makes the blitter awkward to work with and moving one placement's peak by two megahertz would not: build it into a netlist, run it beside a repeat of entry 83's thirty-two seeds or a fresh sixteen, and compare the closure count and the `pclk` mean against the 94.49 mean and one-in-thirty-two rate recorded there, with entry 78's about-3-MHz threshold as the test of whether a mean shift is real. If it helps, keep it; if the mean is flat, the remaining lever inside the blitter is the depth of what `room` guards rather than its arithmetic, and the honest alternative is to accept a one-in-thirty-two placement and spend the time on the caller instead. Either way the caller is the next real milestone and is independent of this: `firmware/sdl/SDL_tinyvcmivideo.c`'s `copy_rect` and `copy_complement` still do the copy with `SDL_memcpy` on the A25, and wiring `TV_BLIT_DST`, `TV_BLIT_SRC` and `TV_BLIT_LEN` into them -- with the D-cache written back before the blit reads the source and the destination invalidated before the A25 reads it, since the engine knows nothing of the cache -- is what turns 174.6 Mpx/s into frame time. Do that against an image that carries the blitter, which the card's `tinyvcmi.bin` now is. Audio remains deferred at the operator's direction. `build/ae350/bl10`, `bl13` through `bl19`, `bl16sta`, `bl16r`, `sweep16a` and `sweep16b` are uncommitted and can be deleted except that `sweep16b/s31` is the deployed image.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/blit_stream.v
+
+#### Status:
+
+- Build: FAIL
+- Deployment: NOT RUN
+- User Test: NOT RUN
+
+---
