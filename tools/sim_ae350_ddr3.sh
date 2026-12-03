@@ -93,4 +93,20 @@ line=$(vrun skew -DVID_RAM_SKEW); echo "$line"; [[ $line == PASS* ]] || rc=1
 line=$(vrun poslaunch -DVID_RAM_SKEW -DMUT_POSLAUNCH)
 if [[ $line == FAIL* ]]; then echo "PASS  the poslaunch mutant fails under the RAM skew: $line"
 else echo "FAIL  the poslaunch mutant passes under the RAM skew: $line"; rc=1; fi
+# The boot ROM's NOBOOT / STALL report, fpga/ae350_ddr3/report_char.sv: every
+# one of its 111 characters for a boot line and for a STALL line, against the
+# report text built independently in the bench, then the eight hex fields on
+# values whose digits all differ so a field printed backwards or off by one
+# character cannot pass.  Nothing could check this while it lived inside
+# ae350_sys.sv, which instantiates the AE350's hard macro and no simulation
+# here can elaborate; that is why it is its own module (core-log entry 81).
+rrun() {    # name, extra source...
+    local name=$1; shift
+    iverilog -g2012 -Wall -Wno-timescale -s tb_report_char -o "$out/rep_$name.vvp" "$@" \
+        "$src/tb_report_char.v" "$src/report_char.sv" >"$out/rep_$name.build.log" 2>&1 ||
+        { cat "$out/rep_$name.build.log"; return 2; }
+    vvp -n "$out/rep_$name.vvp" >"$out/rep_$name.log" 2>&1
+    grep -E "^(PASS|FAIL)" "$out/rep_$name.log" | tail -1
+}
+line=$(rrun base); echo "$line"; [[ $line == PASS* ]] || rc=1
 exit $rc

@@ -68,7 +68,7 @@ yosys -Q -T -q -l "$out/synth.log" -p "
     read_verilog $ssrc/ddr3_arb.v $ssrc/ddr3_perf.v $ssrc/video_ddr3.v $ssrc/dvi_tx.v
     read_verilog $ssrc/blit_stream.v
     read_verilog -sv $ssrc/ahb_boot_rom.sv $ssrc/ahb_ram.sv $ssrc/exts_uart.sv $ssrc/exts_video.sv $ssrc/exts_perf.sv
-    read_verilog -sv $ssrc/ae350_sys.sv
+    read_verilog -sv $ssrc/report_char.sv $ssrc/ae350_sys.sv
     synth_gowin -family gw5a -top top -run :map_luts
     sort
     read_verilog -icells -lib -specify +/abc9_model.v

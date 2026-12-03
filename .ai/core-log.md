@@ -2818,3 +2818,36 @@ Fix the STALL report's formatter, which is now the only seed-independent blocker
 - User Test: NOT RUN
 
 ---
+## 81 COMMIT Unreleased 2026-12-02T23:20:00-07:00
+
+#### Coming From:
+
+Unreleased 240b485
+
+#### Purpose:
+
+Fix the boot ROM's NOBOOT and STALL report, which entry 80's census showed to be the one seed-independent blocker in the design, by taking its character select out of the UART's holding register and giving the report a bench it has never had.
+
+#### Outcome:
+
+`bus_clk` now passes on every seed for the first time since the blitter was added, and the report is testable for the first time at all. The character of the 111-character report was a function inside `ae350_sys.sv` that selected one byte from the 109-character text and computed eight hex fields, and it drove `exts_uart`'s holding register directly, so the path carried both the 109-way mux and the route from the report's logic across the die into the UART. It is now `fpga/ae350_ddr3/report_char.sv`, a module whose output is registered in `ae350_sys.sv` by a one-deep stage: the character is computed into `fb_char` and held until the UART takes it, its index advancing only on that take, and a load happens only into an empty stage, which leaves one idle bus clock between characters so that the load never has to read an index the FSM is about to advance. At 111 characters that is 222 bus clocks against a UART that needs 9,600 to send them, so the bubble is invisible, and the character stream is otherwise identical to the combinational version because the FSM's handshake and its snapshot at index 0 are unchanged. The second half of the change is what makes the first half checkable: `ae350_sys.sv` instantiates the AE350's hard macro and no simulation in this project can elaborate it, which is why the report had never been tested and why the census was the only instrument that ever saw it. `fpga/ae350_ddr3/tb_report_char.v` checks all 111 characters of a boot line and of a STALL line against the report text built independently in the bench -- a literal skeleton plus direct nibble extraction, not the barrel shift the module uses -- and then checks the eight hex fields again on values whose digits all differ so a field printed backwards or off by one character cannot pass; two planted faults, the first field's start moved by one and the shift order reversed, fail it at 23 and 175 wrong, so the bench is not vacuous. `tools/sim_ae350_ddr3.sh` gained the case, 22 cases in all with every mutant still failing, and `tools/ae350_ddr3_sweep.sh` reads `report_char.sv` beside `ae350_sys.sv`. The sweep `build/ae350/bl18`, seeds 1 to 8, gives `bus_clk` at 80.55, 75.36, 77.58, 82.25, 84.74, 77.61, 84.15 and 79.23 MHz -- passing on all eight, minimum 75.36 against 75.01, mean 80.18 -- against bl17's seven failures of eight and mean 73.30 and bl16's one failure and mean 79.25, so the regression entry 80 recorded is not merely undone but the clock is the best measured across the three netlists, and no seed now fails it. `pclk` came out at 89.86, 92.32, 90.56, 92.17, 95.79, 97.87, 93.31 and 96.31, mean 93.52 against bl17's 91.94 and bl16's 92.11, best 97.87 against 97.17, which is a gain of 1.4 to 1.6 MHz on the mean and still inside entry 78's about-3-MHz placement threshold, so it is not claimed; no seed closes `pclk` and no image was built or loaded. The census confirms the path moved rather than vanished: the worst `bus_clk` endpoint is no longer `soc.regs.hold` inside the UART but `soc.fb_char`, the new register, at -2.57 ns on seed 6, which is the census's documented pessimism against nextpnr's pass at 77.61 MHz rather than a second fault in the same place. `pclk`'s failures remain placement diffusion, spread over `arb`, `blit`, `core.check`, `glue` and `core` with the worst between -1.37 and -1.67 ns and a different block leading on different seeds. Nothing was committed to the board: it stayed in 2-wire mode as `ffff:5454` on `/dev/ttyACM0` and was not touched. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled entry was altered, and validated this entry's six sections and their canonical order, its one-sentence Purpose, prose in Outcome and Next Steps, its five eligible paths, its Status values, its sequential number 81, and that the active log holds 81 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+`pclk` is now the only failing clock and it is diffusion rather than one path, so the next cycle should decide what to do about that rather than fix another endpoint: the census on three seeds shows `arb` leading twice and `blit`, `core.check` and `glue` leading elsewhere, all within 0.3 ns of one another, which is what a design with a dozen paths near the limit looks like and is why eight sweeps have each moved the worst path without closing. Two of entry 74's options are still open and neither has been tried since: giving the blitter its own clock domain, which entry 77 measured as worse when attempted and which `report_char.sv`'s extraction does not affect, and taking the engine off `ddr3_arb` altogether so it holds its own slice of `ctrl_glue`'s time, which is the option no cycle has attempted. A third, cheaper, is to accept `pclk` at whatever a seed gives and stop treating 100 MHz as the gate, since the DDR3 side trained and ran at 97 MHz on previous images and `mclk`, `bus_clk`, `pix_clk` and `core.rx.clk` all pass; that is a decision for the operator, not an engineering result. Whatever is chosen, judge it by the census and by whether `bus_clk` stays clean, since that clock is now the design's most fragile and the report's fix is the only thing holding it. The blitter still has no caller, so wiring `TV_BLIT_DST`, `TV_BLIT_SRC` and `TV_BLIT_LEN` into `SDL_tinyvcmivideo.c`'s `copy_rect` and `copy_complement`, with the D-cache flush ordered before the blit, remains what turns 174.6 Mpx/s into frame time, and it needs no closure at all if it is done on an image that already closed. Audio remains deferred at the operator's direction. `build/ae350/bl10`, `bl13` through `bl18` and `bl16sta` are uncommitted and can be deleted.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/report_char.sv
+- fpga/ae350_ddr3/tb_report_char.v
+- fpga/ae350_ddr3/ae350_sys.sv
+- tools/ae350_ddr3_sweep.sh
+- tools/sim_ae350_ddr3.sh
+
+#### Status:
+
+- Build: FAIL
+- Deployment: NOT RUN
+- User Test: NOT RUN
+
+---

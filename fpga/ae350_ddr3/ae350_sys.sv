@@ -515,11 +515,9 @@ module ae350_sys #(
                                q_wgray, q_rgray, ram_write, ram_size, r_tog};
 
     // Hex fields at characters 11, 25, 38, 51, 65, 77, 89 and 101; CR at 109
-    // and LF at 110.
-    localparam [8*109-1:0] NOBOOT_TEXT =
-        {"NOBOOT ROM=........ LAST=........ RAM=........ EXT=........ ",
-         "RAML=........ ST=........ S1=........ SL=........"};
-    localparam [8*6-1:0] STALL_TEXT = "STALL:";
+    // and LF at 110.  The text and the character function are in report_char.sv,
+    // where they can be benched: this module instantiates the AE350's hard macro
+    // and no simulation can elaborate it.
     reg [NOBOOT_BITS-1:0] noboot_wait = 0;
     reg noboot_armed = 1'b0;
     reg [6:0] noboot_index = 7'd0;
@@ -533,46 +531,49 @@ module ae350_sys #(
     reg [31:0] line_el = 32'd0;
     reg line_stall = 1'b0;
 
-    function [7:0] hex_char(input [3:0] value);
-        hex_char = (value < 4'd10) ? ("0" + value) : ("a" + value - 4'd10);
-    endfunction
 
-    function [7:0] hex_field(input [6:0] index, input [6:0] first,
-                             input [31:0] value);
-        hex_field = hex_char(value >> (4 * (first + 7'd7 - index)));
-    endfunction
-
-    function [7:0] noboot_char(input [6:0] index, input stall);
-        if (index >= 7'd11 && index <= 7'd18)
-            noboot_char = hex_field(index, 7'd11, line_rom);
-        else if (index >= 7'd25 && index <= 7'd32)
-            noboot_char = hex_field(index, 7'd25, line_last);
-        else if (index >= 7'd38 && index <= 7'd45)
-            noboot_char = hex_field(index, 7'd38, line_ram);
-        else if (index >= 7'd51 && index <= 7'd58)
-            noboot_char = hex_field(index, 7'd51, line_ext);
-        else if (index >= 7'd65 && index <= 7'd72)
-            noboot_char = hex_field(index, 7'd65, line_raml);
-        else if (index >= 7'd77 && index <= 7'd84)
-            noboot_char = hex_field(index, 7'd77, line_state);
-        else if (index >= 7'd89 && index <= 7'd96)
-            noboot_char = hex_field(index, 7'd89, line_e1);
-        else if (index >= 7'd101 && index <= 7'd108)
-            noboot_char = hex_field(index, 7'd101, line_el);
-        else if (index == 7'd109)
-            noboot_char = 8'h0d;
-        else if (index == 7'd110)
-            noboot_char = 8'h0a;
-        else if (stall && index <= 7'd5)
-            noboot_char = STALL_TEXT[8 * (7'd5 - index) +: 8];
-        else
-            noboot_char = NOBOOT_TEXT[8 * (7'd108 - index) +: 8];
-    endfunction
+    // The character the report's index wants, as a pure function in
+    // report_char.sv.  It reaches the UART through the register below rather
+    // than combinationally: the mux that selects one byte from the report text
+    // was the longest bus_clk path in the design, and as an input to
+    // exts_uart's holding register it carried that block's route as well.  The
+    // report leaves at the UART's rate, so a bus clock per character is free.
+    wire [7:0] fb_char_now;
+    report_char rep (
+        .index(noboot_index),
+        .stall(noboot_index == 7'd0 ? cpu_owns : line_stall),
+        .rom(line_rom), .last(line_last), .ram(line_ram), .ext(line_ext),
+        .raml(line_raml), .state(line_state), .e1(line_e1), .el(line_el),
+        .data(fb_char_now)
+    );
 
     // A line once begun is finished; a STALL line begins only while stalled.
     assign fb_force = stalled || noboot_index != 7'd0;
-    assign fb_valid = noboot_armed && noboot_wait == 0 && (!cpu_owns || fb_force);
-    assign fb_data = noboot_char(noboot_index, noboot_index == 7'd0 ? cpu_owns : line_stall);
+    // The FSM offers a character when it is armed and past its wait, and the
+    // UART can take one unless the CPU owns it and nothing forces the report.
+    wire fb_offer = noboot_armed && noboot_wait == 0 && (!cpu_owns || fb_force);
+    // One deep: a character is computed into fb_char, then held until the UART
+    // takes it, and noboot_index moves only when it is taken.  Loading only an
+    // empty stage leaves one idle bus clock between characters, which is what
+    // keeps the load from having to read the index the FSM is about to advance:
+    // 111 characters cost 222 bus clocks against a UART that sends them in
+    // 9,600, so the bubble is invisible.
+    reg  [7:0] fb_char = 8'd0;
+    reg        fb_char_valid = 1'b0;
+    assign fb_valid = fb_char_valid;
+    assign fb_data  = fb_char;
+
+    always @(posedge bus_clk) begin
+        if (!resetn) begin
+            fb_char <= 8'd0;
+            fb_char_valid <= 1'b0;
+        end else if (fb_valid && fb_ready) begin
+            fb_char_valid <= 1'b0;          // the UART has it; the index moves
+        end else if (fb_offer && !fb_char_valid) begin
+            fb_char <= fb_char_now;
+            fb_char_valid <= 1'b1;
+        end
+    end
 
     always @(posedge bus_clk) begin
         if (!resetn) begin
