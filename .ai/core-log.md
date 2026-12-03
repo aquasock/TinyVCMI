@@ -2938,3 +2938,32 @@ Sweep this at sixteen seeds as the next cycle's first act, judging it by the cou
 - User Test: NOT RUN
 
 ---
+## 85 COMMIT Unreleased 2026-12-03T03:20:00-07:00
+
+#### Coming From:
+
+Unreleased f8b61f8
+
+#### Purpose:
+
+Make the one image that closes every clock the card's default, clear the experiment images it replaces, and hand the project to the next agent with its state in one place.
+
+#### Outcome:
+
+The card's `/root/cores/console138k/tinyvcmi.bin` is now seed 31 of `build/ae350/sweep16b`, the first image carrying the blitter that closes every clock, and it is the only TinyVCMI image left on the card. The swap was made on the card rather than by re-uploading: the previous default -- `build/ae350/n1/s6`, 4,780,726 bytes, entry 64's line-buffer build as entry 68 records -- was removed with `rm`, `tinyvcmi-bl19s31.bin` was renamed into its place with `mv`, and the result reads 4,748,982 bytes, which is seed 31's `ctrl.bin` size exactly; the bytes themselves were verified when the file was put, `tools/tang_console.py put` printing `1d63f5769815f0ed0b0ac3c8059a819d00ca2ab4654305cbef8fa52159696dfd` against the build's own hash, and a rename does not change them. Nine further experiment images were deleted from the card, `tinyvcmi10.bin`, `tinyvcmi-2mb-prev.bin`, `tinyvcmi5.bin`, `tinyvcmi-bl9s5.bin`, `tinyvcmi-bl10s2.bin`, `tinyvcmi-negff.bin`, `tinyvcmi-drain-s9.bin`, `tinyvcmi-drain-s13.bin` and `tinyvcmi-drain-s16.bin`, so nothing on the card now predates this image except the desktop cores. Those were left alone deliberately: `tinytang.bin`, `tinynes.bin`, `tinygbc.bin`, `tinygba.bin`, `tinysnes.bin`, `tiny89.bin` and the three `tinyphosphor` images are other projects' cores and `tinytang.bin` is the desktop PROT-002 requires for restoring the board, so nothing named `tinytang` was touched. The nineteen `tinyexult*.bin` images were also left, because they belong to a different repository whose own records name them and deleting them would destroy state this project cannot account for; they are reported here rather than removed, and the operator can clear them when working in that repository. The board was rebooted by the operator before this cycle and came up on its desktop, answering core ID `0x54` to `aa 00 01 01`, which is the restore state PROT-002 asks for, so it was left there and not re-loaded; the previous session's image and its bring-up are recorded in entry 83. The tree is clean apart from `.codewhale/`, which is untracked and not this project's. The working state the next agent inherits: `blit_stream.v`'s occupancy register from entry 84 is committed and gated but unswept; `tinyvcmi.bin` is a blitter image; and the blitter still has no caller, so its 174.6 Mpx/s buys no frame time. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled entry was altered, and validated this entry's six sections and their canonical order, its one-sentence Purpose, prose in Outcome and Next Steps, its Status values, its sequential number 85, and that the active log holds 85 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+Start with the sweep entry 84 asks for, since it is cheap and it decides whether the blitter is something this project can work with or a one-in-thirty-two lottery: build the occupancy register at sixteen seeds and compare the closure count and the `pclk` mean against entry 83's one in thirty-two and 94.49 MHz, using entry 78's about-3-MHz band to judge the mean. Then give the engine a caller, which is the milestone that matters: `firmware/sdl/SDL_tinyvcmivideo.c`'s `copy_rect` and `copy_complement` currently `SDL_memcpy` on the A25, and wiring `TV_BLIT_DST`, `TV_BLIT_SRC` and `TV_BLIT_LEN` into them, with the D-cache written back before the blit reads and the destination invalidated before the A25 reads it, is what turns the measured throughput into frame time; measure it with `tools/profile_hotspots.py` against entry 80's recorded drawing cost, and note that the engine's fill and colour-key paths have never run outside simulation. A seed for that work must carry the blitter, which the card's `tinyvcmi.bin` now does, and if a later netlist will not close, `tools/tang_vcmi_up.sh` brings up any named image from the card. Two smaller items stay open: `soc.fb_char` is the residual `bus_clk` endpoint at -2.57 ns on the census and passes on every seed measured, so it wants a small cycle only if `bus_clk` fails again, and the nineteen `tinyexult*.bin` images on the card are for the operator to clear in that repository. Audio remains deferred at the operator's direction. `build/ae350/bl10`, `bl13` through `bl19`, `bl16sta`, `bl16r`, `sweep16a` and `sweep16b` are uncommitted and can be deleted except `sweep16b/s31`, which is the card's `tinyvcmi.bin` and the only copy of the deployed image outside the card.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: PASS
+- User Test: N/A
+
+---
