@@ -181,16 +181,35 @@ module blit_stream #(
             // d_valid is up and not taken it is left alone, with its address,
             // data and mask still; that is what stops a request being lost.
             if (free_now) begin
+                // The address is selected and loaded whether or not a read is
+                // permitted this cycle.  It is only consumed when d_valid and
+                // d_ready meet, and d_valid is registered in this same clock,
+                // so a payload loaded now belongs to a request offered now.
+                // Keeping `room` out of this enable is the point: `room` is an
+                // adder and a comparator over the in-flight counts (entry 76's
+                // bound), and gating b_addr's clock enable with it put the whole
+                // chain on the measured pclk path -- 6.20 ns of logic against
+                // 4.97 ns of routing over ten LUT levels, arb.v_slot to
+                // b_addr[9].CE on seed 12 of build/ae350/bl12.
+                if (op == 3'd1 || have)
+                    d_addr <= dst_addr + wr_n[AW-1:0];
+                else
+                    d_addr <= src_addr + rd_n[AW-1:0];
+                // d_we is loaded the same way and for the same reason.  It says
+                // "this offer is a write", which does not depend on whether a
+                // read is permitted this clock: when `room` withholds the read,
+                // d_valid stays low and the arbiter never samples d_we, so the
+                // stale value is don't-care.  Leaving it inside the branches
+                // put the same adder and comparator on its clock enable and the
+                // path simply moved there -- arb.v_slot to blit.d_we.CE at
+                // 6.34 ns of logic on seed 1 of this same sweep.
+                d_we <= (op == 3'd1) || have;
                 if (op == 3'd1 && written < words) begin
                     d_valid <= 1'b1;                     // a fill needs no source
-                    d_we    <= 1'b1;
-                    d_addr  <= dst_addr + wr_n[AW-1:0];
                     d_wdata <= {8{fill_pix}};
                     d_wmask <= 32'd0;
                 end else if (op != 3'd1 && have) begin    // write the FIFO's head
                     d_valid <= 1'b1;
-                    d_we    <= 1'b1;
-                    d_addr  <= dst_addr + wr_n[AW-1:0];
                     d_wdata <= fq_d[fq_r % FQ];
                     // ddr3_ctl takes a mask bit of 1 as "suppress this byte" and
                     // 0 as "write it", so a plain write is an all-zero mask and
@@ -199,8 +218,6 @@ module blit_stream #(
                                             : 32'd0;   // a mask bit of 0 writes
                 end else if (op != 3'd1 && issued < words && room) begin
                     d_valid <= 1'b1;                     // the next read
-                    d_we    <= 1'b0;
-                    d_addr  <= src_addr + rd_n[AW-1:0];
                 end else
                     d_valid <= 1'b0;
             end

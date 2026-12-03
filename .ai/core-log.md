@@ -2729,3 +2729,34 @@ Finish the second seed sample of `build/ae350/bl12` and report its clocks before
 - User Test: NOT RUN
 
 ---
+
+## 78 COMMIT Unreleased 2026-12-02T18:26:41-07:00
+
+#### Coming From:
+
+Unreleased 76a13ca
+
+#### Purpose:
+
+Two changes aimed at the two clocks that were blocking closure after entry 77, each chosen from a measured critical path rather than from a guess, and then handed on with the work unfinished.
+
+#### Outcome:
+
+Both changes worked and neither closed `pclk`, which is now the only failing clock and is a logic problem inside one block. The first is in `fpga/ae350_ddr3/blit_stream.v`. Entry 76's in-flight bound computes `room` with a six-bit add and a compare, and that result gated the clock enables of the offer registers inside the `if (free_now)` it qualifies, so the whole chain sat on the measured path from `arb.v_slot` to `b_addr[9].CE` at 6.20 ns of logic against 4.97 ns of routing over ten LUT levels on seed 12 of `build/ae350/bl12`. `d_addr` and then `d_we` are now loaded whenever `free_now`, outside the `room` test, because neither is sampled unless `d_valid` and `d_ready` meet in the same clock: `d_addr` belongs to the request offered that clock, and `d_we` is read only inside `ddr3_arb`'s load at line 146, so a stale value while `d_valid` is low is don't-care. Splitting it was necessary rather than careless, since doing `d_addr` alone simply moved the path to `blit.d_we.CE`. Measured across eight seeds, `build/ae350/bl14` took `pclk` from a mean of 84.02 to 90.89 MHz and its best from 89.49 to 94.14, and the engine is unchanged in behaviour and speed: `tb_blit_stream` passes all eight runs with 0 bad, including the full 115,200-word frame and 12,288 keyed pixels, the `THROTTLE` 2, 3 and 5 by `LAT_INIT` 0 and 12 matrix passes all 48 runs, and `tb_blit_arb` still reports 174.6 Mpx/s with 0 bad and all three arbiter flags clear. The second is in `tools/ae350_place.py`. The AE350 macro is fixed at X159 Y0 and the EXTS window's handshake is combinational through it, EXTS_HREADYIN in and EXTS_HSEL out, but the three slaves' hready registers and their combiner had been scattered to X126 to 144 Y12 to 28, which put `soc.video_regs.hready` to `soc.regs.hready` at 3.77 ns of logic against 8.01 to 10.39 ns of routing and failed `bus_clk` on two seeds of eight at 73.44 and 70.67 MHz. The 25 handshake cells now take a region of their own at X150 to 180 Y0 to 26 beside the macro, taken out of the soc group first so no cell holds two constraints, and block RAMs are excluded by type so the soc region keeps its RAMs on rows 9, 27 and 45. `build/ae350/bl15` then passed `bus_clk` on all eight seeds, worst 78.84 MHz against 75.01 needed, and its `pclk` came out at a mean of 90.32 and a best of 93.69, indistinguishable from bl14, which is itself the useful result: moving 25 cells across the die did nothing to `pclk`, so that path is not a block-to-block span. Verified on the committed tree: `tools/sim_ddr3_ctrl.sh` 12 PASS and 0 FAIL and `tools/sim_ae350_ddr3.sh` 21 PASS and 0 FAIL, both exit 0, with zero hold violations and all 306 DDR3 pad-set tables equal to the vendor reference on every seed of both sweeps. Two things were learned about reading these sweeps and are recorded because they cost time: a seed still in the router reports meaningless clocks, so bl15 seeds 5 and 7 read 46.87 and 56.96 MHz mid-route and finished at 88.36 and 91.35, and no seed should be quoted before it reports program finished; and the eight-seed spread on an unchanged netlist is now small enough, 87.4 to 93.7, that a change worth less than about 3 MHz of mean cannot be distinguished from placement. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled entry was altered, and validated this entry's six sections and their canonical order, its one-sentence Purpose, prose in Outcome and Next Steps, its two eligible paths, its Status values, its sequential number 78, and that the active log holds 78 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+The next agent inherits one failing clock and a diagnosis, not a blank page. `pclk` needs about ten per cent and the path to fix is `arb.dbg` into `arb.v_dec`'s clock enable, 4.04 ns of logic against 6.58 ns of routing over eight hops on seed 1 of `build/ae350/bl14`: the 32-bit tag select indexed by `t_r`, through `ret_owner`, into the video client's decrement enable, which is the same 32-bit select entry 36's comment already flagged. The candidate fix is to register `ret_owner` so the tag read and the enable separate, and it must be gated on `tools/sim_ddr3_ctrl.sh`, which carries the hand-over mutant, and on `tb_blit_arb`'s throughput figure, because a register there changes when a returned word is attributed and DDR3-006 records that getting this wrong hands the CPU the video's words. Do not reach for another placement region first: bl15 shows placement no longer moves `pclk` at all. When a seed does close, the board gate is still owed, because the two closing-seed claims so far were both invalidated, bl10 seed 2 by the aliased video registers and the bl11 and bl12 netlists by the enum fix that followed. Note that `build/ae350/bl10`, `bl13` through `bl15` are on disk and uncommitted and can be deleted; the closing numbers are in this entry and in entry 77. The blitter still has no caller, so nothing in firmware drives TV_BLIT_ and its 174.6 Mpx/s buys no frame time yet; wiring it into `SDL_tinyvcmivideo.c`'s `copy_rect` and `copy_complement` remains open, and so does the D-cache order that move needs. Audio remains deferred at the operator's direction.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/blit_stream.v
+- tools/ae350_place.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: NOT RUN
+- User Test: NOT RUN
+
+---

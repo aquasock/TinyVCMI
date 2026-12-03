@@ -53,6 +53,17 @@ PIXEL = "pixel"
 # among arb, xport and perf fill it to about 40 per cent.
 AX0, AY0, AX1, AY1 = 50, 0, 104, 50
 ARB = "arbhub"
+# The AE350 macro is fixed at X159 Y0 and the EXTS window's handshake is
+# combinational through it: EXTS_HREADYIN into the macro and EXTS_HSEL back
+# out, so the three slaves' hready registers and the combiner between them
+# have to sit beside the corner.  Left to the soc region they were placed at
+# X126..144 Y12..28, a 30-column round trip, and that path was `bus_clk`'s
+# critical path on every seed measured -- 3.77 ns of logic against 8.01 to
+# 10.39 ns of routing -- failing 2 seeds of 8 at 73.44 and 70.67 MHz.  Only
+# the handshake cells move: 27 of them, so the region is small and the soc
+# region keeps its block RAMs on rows 9, 27 and 45.
+HX0, HY0, HX1, HY1 = 150, 0, 180, 26
+HANDSHAKE = "exts"
 FABRIC = "fabric"
 X_LAST = 180
 CLOCK = "bus_clk"
@@ -63,6 +74,7 @@ Y_LAST = max(ctx.getBelLocation(b).y for b in ctx.getBels())
 ctx.createRectangularRegion(FABRIC, 0, 0, X_LAST, Y_LAST)
 ctx.createRectangularRegion(PIXEL, PX0, PY0, PX1, Y_LAST)
 ctx.createRectangularRegion(ARB, AX0, AY0, AX1, AY1)
+ctx.createRectangularRegion(HANDSHAKE, HX0, HY0, HX1, HY1)
 
 
 def clock_net(cell):
@@ -111,12 +123,22 @@ pixel = gather(("vpix.", "hdmi."), PIX_CLOCK, inside)
 # CLK port, since clock_net returns None for those too, and that pulled 54,591
 # cells instead of the 1,086 the hub actually holds.
 hub = gather(("arb.", "xport.", "perf."), None, inside | pixel)
-for name in inside:
+# The EXTS handshake beside the macro, taken after the soc region so its cells
+# are removed from that group first.  Block RAMs are excluded by type: the soc
+# region's RAMs stay where they are on rows 9, 27 and 45.
+HANDSHAKE_MARKS = ("hready", "EXTS_HREADYIN", "EXTS_HSEL")
+handshake = {name for name, cell in ctx.cells
+             if name.startswith("soc.") and cell.bel is None
+             and cell.type not in ("DP", "SP", "SDP", "DPB", "SDPB", "DPX9B", "SPX9", "BSRAM")
+             and any(mark in name for mark in HANDSHAKE_MARKS)}
+for name in inside - handshake:
     ctx.constrainCellToRegion(name, REGION)
 for name in pixel:
     ctx.constrainCellToRegion(name, PIXEL)
 for name in hub:
     ctx.constrainCellToRegion(name, ARB)
+for name in handshake:
+    ctx.constrainCellToRegion(name, HANDSHAKE)
 inside |= pixel | hub
 movable = logic + ("ALU", "DFF", "DFFE", "DFFS", "DFFSE", "DFFR", "DFFRE", "DFFP", "DFFPE",
                    "DFFC", "DFFCE", "DFFN", "DFFNE", "DFFNS", "DFFNSE", "DFFNR", "DFFNRE",
@@ -128,4 +150,5 @@ for name in rest:
 print(f"ae350_place: {len(inside) - len(pixel) - len(hub)} cells kept in X{X0}..{X1} Y{Y0}..{Y1} beside "
       f"the AE350, {len(pixel)} in X{PX0}..{PX1} Y{PY0}.. beside the HDMI bank, "
       f"{len(hub)} in X{AX0}..{AX1} Y{AY0}..{AY1} as the pclk hub, "
+      f"{len(handshake)} in X{HX0}..{HX1} Y{HY0}..{HY1} as the EXTS handshake, "
       f"{len(rest)} more in X0..{X_LAST}")
