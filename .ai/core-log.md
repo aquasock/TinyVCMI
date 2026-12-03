@@ -3060,3 +3060,32 @@ Instrument the fetch rather than infer it, which is the one thing this cycle cou
 - User Test: NOT RUN
 
 ---
+## 89 COMMIT Unreleased 2026-12-03T13:51:07-07:00
+
+#### Coming From:
+
+Unreleased 8f029e7
+
+#### Purpose:
+
+Test entry 88's inference that the right-edge shimmer is caused by CPU contention starving the video fetch, by driving `fpga/ae350_ddr3/tb_video.v` harder than it has ever been driven.
+
+#### Outcome:
+
+CPU traffic is not the trigger and the bench cannot see the defect at all, which is a more useful result than the hypothesis was; the tree is unchanged this cycle and no source file was modified. `tb_video.v`'s CPU client was made to issue requests back to back instead of pausing up to seven clocks between them, which took the run from a few thousand to 1,701,155 writes and 1,698,894 reads beside 597,280 video reads, and the bench passed: every one of 4,608,000 pixels correct, `LATE 1` before frame 1 and 1 after, so no line was late under ten times the traffic entry 88 assumed. What the bench does not model was then read from the source: `ahb_ddr3.v` is named in the `iverilog` command of `tools/sim_ae350_ddr3.sh` but is never instantiated by the bench, which drives `ddr3_arb` directly, and its stand-in controller answers a read in 4 to 35 clocks with `x_ready` high three clocks in four. The real path is `ahb_ddr3`'s prefetch into `ddr3_ctl`, which entry 35 measured at 180 cycles a stored line and 175 a read line, and which stalls far longer than the model when the CPU is writing. That gap is why the video gate has passed on every run while the board shows a defect, and it is the same class of fault as entry 87's: a bench measuring a gentler world than the hardware. A slow-port variant of the model was built to imitate the board's timing and did fail once, on whole lines and from column 0, which is not the board's shape -- the board's failures are the last word alone, columns 1272 to 1279, held rather than flickering. Trying to reproduce that failure again by rebuilding the variant with the parameters written down produced a pass instead, so the reproduction was never pinned and this entry does not claim one. The `VID_SLOW_PORT` knob added while chasing it was reverted rather than committed, because a diagnostic that does not reproduce the defect it was built for would mislead the next agent; `tb_video.v` is byte for byte as entry 88 left it. What stands from the cycle is the negative result and the measurement of the bench's blind spot: the default model passes at ten times the traffic, `ahb_ddr3` is not in the loop, and the controller's latency is 4 to 35 clocks against the board's roughly 180 cycles a line. Two long simulations were run before this was noticed -- a fifteen-minute repeat of a run whose parameters had already been lost, and a third run of a comments-only edit -- and both were stopped when the operator asked why, which was the right question to ask. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled log entry was altered, and checked this entry's six sections and their canonical order, a one-sentence Purpose, prose in Outcome and Next Steps, `None.` in Files Modified, allowed Status values, and that the log holds 89 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+Put `ahb_ddr3` in the loop before touching anything else, because every video conclusion this project has rests on a bench that omits it: instantiate `ahb_ddr3` in `tb_video.v` against the same model port, or better, build the bench around `tb_ahb_ddr3.v`'s already-tested path, and confirm that the default video bench still passes with the real prefetch and the real ordering in place. Only then is a stall model worth adding, and it should be driven from measured numbers -- entry 35's 180 cycles a stored line and 175 a read line, and `ddr3_test`'s 437.3-cycle dependent miss -- rather than from a stall rate guessed until something failed, which is what produced this cycle's unpinned result. The board's symptom itself remains where entry 88 left it and is not explained by contention alone: the last word is held at its previous line's value rather than flickering, so the fetch is completing and writing a wrong word, and the candidates are the arbiter's tag attribution under load (DDR3-006's family) and the fetch's handling of the final word of a request. A cheap board-side discriminator exists and needs no rebuild: the probe of entry 88 can alternate the last word on even lines only, leaving odd lines solid, and the pattern that appears on the held rows then says whether the word comes from the neighbouring line or from nowhere. Judgement on the cycle: two simulations were wasted on a hypothesis that a single grep would have refuted, since `ahb_ddr3`'s absence from the bench is visible in one command. Audio remains deferred at the operator's direction.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---
