@@ -3031,3 +3031,32 @@ Give the returned-word FIFO a shape that can be deep, since the depth is what th
 - User Test: N/A
 
 ---
+## 88 COMMIT Unreleased 2026-12-03T11:01:00-07:00
+
+#### Coming From:
+
+Unreleased f437175
+
+#### Purpose:
+
+Find the source of the right-edge shimmer the operator reports on the first two passes of `sdl_test`, which is eight pixels wide and therefore exactly one DDR3 word, and establish whether it is a drawing fault or a video-path one.
+
+#### Outcome:
+
+The frame buffer is correct and the fault appears only while the CPU is busy, which rules out both the blitter and the video path's logic and points at the fetch under contention. The operator's report is a white vertical line on the right edge, present on the renderer and engine passes and absent on the band pass. Measuring a capture showed the line is exactly columns 1272 to 1279, eight pixels, which is one 256-bit word -- word 159, the last of the 160 that make a 1280-pixel line -- so `firmware/apps/sdl_test` gained three checks, none of which existed: `check_top_rows` reads rows 0 to 9 across all eight bars, because `check_shown` samples y=16 and below and had never looked at them; `check_right_edge` reads the last word of every line in the black region against black; and the edge probe draws the last word in alternating colours by line parity, white on even lines and red on odd, on an otherwise black screen, so a stale or wrong word cannot be hidden by capture compression. All three pass on the A25 side: rows 0 to 9 return 0 wrong in both passes, the right-edge word returns 0 wrong in both, and the buffer read back through `TV_VID_BASE` alternates `ffffff` and `ff0000` exactly as written. A capture of that probe, held with the CPU idle, shows the alternation rendered correctly on the board -- white `(255, 246, 240)` on even rows, red `(226, 0, 7)` on odd, eight columns wide -- so the video path fetches and displays the last word right when nothing else is running, and the cycle's first hypothesis, that a late fetch of word 159 is shown because `late` is sampled only at line start, is disproved for the idle case. The probe was then changed to draw half its frames with the CPU storing eight full-height fills over the rest of the screen, repainting only the edge column afterwards, which is the traffic the renderer and engine passes have; with that added, 57 of 57 captured busy frames show the last word white on every row, both the even rows that should be white and the odd ones that should be red, while the buffer itself alternates correctly. So the last word is wrong on the board only when the A25 is writing heavily, and it is wrong in a fixed way rather than flickering -- held white rather than alternating -- which is what a fetch that has not landed looks like when the line buffer still holds the line before. That is consistent with why the band pass looks clean: below the band the screen is a uniform colour, so a carried-over word is the same colour as the correct one and the fault cannot be seen. What is not established is the mechanism inside `video_ddr3.v`: whether the fetch of a line is starved by the CPU's writes long enough for the raster to pass word 159, or whether the last word is lost in the fetch itself under that traffic, and the next cycle should instrument `words_in` against `cy` and `cx` in simulation and on the board rather than infer it. Every other board gate still passes on this image: `firmware/apps/blit_test` reports TinyVCMI BLIT OK with its full page, interior span, 64-word minimum, `+4` alignment and raster-on cases all 0 bad, and `sdl_test`'s own four passes remain pixel-exact in the frame buffer. Nothing in `firmware/sdl` or the RTL changed this cycle, so no bitstream was rebuilt and the card's seed 31 image is untouched. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled log entry was altered, and checked this entry's six sections and their canonical order, a one-sentence Purpose, prose in Outcome and Next Steps, eligible paths in Files Modified, allowed Status values, and that the log holds 88 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+Instrument the fetch rather than infer it, which is the one thing this cycle could not do without a rebuild: add a simulation-only counter to `fpga/ae350_ddr3/video_ddr3.v` that records, per line, the value of `words_in` when the raster reaches column 1272, and drive `tb_video.v` with CPU traffic heavy enough to starve the fetcher, so the question of whether the word is late or lost is answered in simulation before a board cycle is spent on it. If it is late, the fix is to fetch line `ny` a line earlier than `ny` is fetched now, since the fetch is already one line ahead and the margin is evidently thin under a busy CPU; if the word is lost rather than late, the fault is in the fetch's length or the FIFO's handling of the last word and belongs in that block. Either way the probe that found this is worth keeping: the alternating last word on a black screen is the cheapest instrument this project has for a single-word fault, and `check_top_rows` and `check_right_edge` should stay in `sdl_test` for the same reason, since between them they cover the one region of the frame that `check_shown` never sampled. The blitter's own open item is unchanged and independent: `DEPTH` cannot be raised past 4 in `fq_d`'s present shape, which wants a circular buffer with a registered output stage, and VCMI itself still has not run on the entry-86 driver because `build/vcmi`, `build/deps` and `build/toolchain` are all absent. Audio remains deferred at the operator's direction.
+
+#### Files Modified:
+
+- firmware/apps/sdl_test/main.c
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

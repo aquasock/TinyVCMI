@@ -119,6 +119,70 @@ static int check_shown(int i, const SDL_Rect *box, int sprite, uint32_t before)
 	return 1;
 }
 
+/* The top of the frame, checked against the colour bars.  Rows 0 to 9 are
+   where the operator reports shimmer, and check_shown samples y=16 and below,
+   so nothing here has ever looked at them.  Both drawing passes repaint these
+   rows in full every frame, so the expected value is simply the bar's colour;
+   a mismatch means the frame buffer itself is wrong, which separates a
+   drawing or copy fault from one in the video path or the capture card.  A
+   sample the moving box covers is the box's, so it is skipped.  Returns the
+   number of wrong samples, printing the first few. */
+static int check_top_rows(int i, const SDL_Rect *box, const char *tag)
+{
+	const uint32_t *sh = (const uint32_t *)(uintptr_t)TV_VID_BASE;
+	int wrong = 0;
+
+	for (int y = 0; y < 10; y++) {
+		for (int b = 0; b < 8; b++) {
+			const int x = b * (int)(TV_VID_WIDTH / 8) + 80;
+			const uint32_t want = ((uint32_t)((b & 1) ? 255 : 0) << 16) |
+			                      ((uint32_t)((b & 2) ? 255 : 0) << 8) |
+			                      ((uint32_t)((b & 4) ? 255 : 0));
+			const uint32_t got = sh[(size_t)y * TV_VID_WIDTH + (size_t)x] & 0xffffffu;
+
+			if (x >= box->x && x < box->x + box->w &&
+			    y >= box->y && y < box->y + box->h)
+				continue;
+			if (got != want) {
+				if (wrong < 4)
+					printf("BAD-TOP %s %d at %d,%d got %06lx want %06lx\n",
+					       tag, i, x, y, (unsigned long)got,
+					       (unsigned long)want);
+				wrong++;
+			}
+		}
+	}
+	return wrong;
+}
+
+/* The last 256-bit word of each line, pixels 1272 to 1279.  The operator
+   reports a white vertical shimmer on the right edge, and 1272 to 1279 is
+   exactly one DDR3 word -- word 159 of 160 -- so the suspicion is that the
+   last word of a fetched line is occasionally wrong.  The lower half of the
+   frame is black except for the moving box, so that is where a stale word
+   would show.  Reads the page the raster is showing; returns wrong samples. */
+static int check_right_edge(int i, const SDL_Rect *box, const char *tag)
+{
+	const uint32_t *sh = (const uint32_t *)(uintptr_t)TV_VID_BASE;
+	int wrong = 0;
+
+	for (int y = 370; y < (int)TV_VID_HEIGHT; y += 7) {
+		for (int x = 1272; x < 1280; x++) {
+			if (x >= box->x && x < box->x + box->w &&
+			    y >= box->y && y < box->y + box->h)
+				continue;
+			if ((sh[(size_t)y * TV_VID_WIDTH + (size_t)x] & 0xffffffu) != 0) {
+				if (wrong < 4)
+					printf("BAD-EDGE %s %d at %d,%d got %06lx want 000000\n",
+					       tag, i, x, y,
+					       (unsigned long)(sh[(size_t)y * TV_VID_WIDTH + (size_t)x] & 0xffffffu));
+				wrong++;
+			}
+		}
+	}
+	return wrong;
+}
+
 /* G1's second half: VCMI's presentation path.  Returns 0 if every frame
    was shown right. */
 static int engine_path(SDL_Renderer *ren)
@@ -127,7 +191,7 @@ static int engine_path(SDL_Renderer *ren)
 	SDL_Surface *screen, *sprite, *glass;
 	void *pixels;
 	int pitch, i;
-	uint32_t shown_wrong = 0;
+	uint32_t shown_wrong = 0, top_wrong = 0, right_wrong = 0;
 	uint64_t t0, draw_ns = 0, copy_ns = 0, present_ns = 0;
 	uint32_t blits = 0;
 
@@ -223,6 +287,8 @@ static int engine_path(SDL_Renderer *ren)
 		present_ns += ns_since(t0);
 
 		shown_wrong += check_shown(i, &bar, 1, shown_wrong);
+		top_wrong += check_top_rows(i, &bar, "engine");
+		right_wrong += check_right_edge(i, &bar, "engine");
 		if ((i % 30) == 29) {
 			printf("engine frame %d\n", i + 1);
 			fflush(stdout);
@@ -238,6 +304,9 @@ static int engine_path(SDL_Renderer *ren)
 	       (unsigned long)((draw_ns + copy_ns + present_ns) / FRAMES / 1000u));
 	printf("engine path: shown page checked on %d frames, %lu wrong\n", i,
 	       (unsigned long)shown_wrong);
+	printf("engine path: top rows 0-9, %lu wrong; right edge words, %lu wrong\n",
+	       (unsigned long)top_wrong, (unsigned long)right_wrong);
+	shown_wrong += top_wrong + right_wrong;
 
 	/* The band pass: a wide, partial repaint, which is the shape that sends
 	   the driver's page copy to the DDR3 blitter instead of skipping it.  The
@@ -326,6 +395,91 @@ static int engine_path(SDL_Renderer *ren)
 		shown_wrong += band_wrong;
 	}
 
+	/* The edge probe.  The operator reports a white vertical shimmer on the
+	   right edge, 8 pixels wide, which is exactly one 256-bit DDR3 word -- word
+	   159, the last of the 160 that make a 1280-pixel line.  The frame buffer
+	   is checked and correct (check_right_edge returns 0), so if the raster
+	   shows the wrong colour there the last word was not in the line buffer
+	   when the raster reached it.
+
+	   To make that visible rather than inferred, the last word of every line
+	   alternates by line parity: white on even lines, red on odd.  A last word
+	   that arrives late, or is carried over from the line before, shows the
+	   neighbour's colour -- white where red belongs or the reverse -- which no
+	   capture compression can hide.  Everything else is black, so the only
+	   thing on screen is the column under test. */
+	{
+		SDL_Rect r;
+		const int edge_w = 8;
+		const int edge_x = (int)TV_VID_WIDTH - edge_w;
+
+		r.x = 0; r.y = 0; r.w = (int)TV_VID_WIDTH; r.h = (int)TV_VID_HEIGHT;
+		SDL_FillRect(screen, &r, SDL_MapRGB(screen->format, 0, 0, 0));
+		for (int y = 0; y < (int)TV_VID_HEIGHT; y++) {
+			const uint32_t c = (y & 1) ? SDL_MapRGB(screen->format, 255, 0, 0)
+			                           : SDL_MapRGB(screen->format, 255, 255, 255);
+
+			r.x = edge_x; r.y = y; r.w = edge_w; r.h = 1;
+			SDL_FillRect(screen, &r, c);
+		}
+		printf("edge probe START\n");
+		fflush(stdout);
+		/* Hold it long enough to capture: about four seconds at 60 Hz. */
+		for (i = 0; i < 240; i++) {
+			uint32_t f = TV_VID_FRAMES;
+
+			while (TV_VID_FRAMES == f)
+				;
+			/* Half the frames are drawn idle, half with the CPU storing over
+			   the rest of the screen, which is what the renderer and engine
+			   passes do and what this probe did not.  If the right edge is
+			   clean on the idle frames and wrong on the busy ones, the last
+			   word is being fetched late under contention and the video path
+			   is not at fault.  The busy fills stay left of the edge. */
+			if (i & 1) {
+				SDL_Rect b;
+
+				for (int k = 0; k < 8; k++) {
+					b.x = (int)(k * TV_VID_WIDTH / 8);
+					b.y = 0;
+					b.w = (int)(TV_VID_WIDTH / 8);
+					b.h = (int)TV_VID_HEIGHT;
+					SDL_FillRect(screen, &b,
+					             SDL_MapRGB(screen->format, (k & 1) ? 255 : 0,
+					                        (k & 2) ? 255 : 0,
+					                        (k & 4) ? 255 : 0));
+				}
+				/* repaint just the edge column afterwards */
+				for (int y = 0; y < (int)TV_VID_HEIGHT; y++) {
+					b.x = edge_x; b.y = y; b.w = edge_w; b.h = 1;
+					SDL_FillRect(screen, &b,
+					             (y & 1) ? SDL_MapRGB(screen->format, 255, 0, 0)
+					                     : SDL_MapRGB(screen->format, 255, 255, 255));
+				}
+			}
+			SDL_RenderCopy(ren, tex, NULL, NULL);
+			SDL_RenderFlush(ren);
+			SDL_RenderPresent(ren);
+		}
+		/* What the A25 itself sees, before any capture is involved: if the
+		   buffer alternates and the screen does not, the fault is in the video
+		   path and nowhere else. */
+		{
+			const uint32_t *sh = (const uint32_t *)(uintptr_t)TV_VID_BASE;
+
+			for (int y = 0; y < 12; y++) {
+				const uint32_t want = (y & 1) ? 0xff0000u : 0xffffffu;
+				const uint32_t got = sh[(size_t)y * TV_VID_WIDTH + 1275] & 0xffffffu;
+
+				printf("edge buf y=%d got %06lx want %06lx%s\n", y,
+				       (unsigned long)got, (unsigned long)want,
+				       got == want ? "" : "  MISMATCH");
+			}
+		}
+		printf("edge probe END\n");
+		fflush(stdout);
+	}
+
 	/* The update pass: a background made once, then only what moves. */
 	{
 		SDL_Surface *bg = SDL_CreateRGBSurface(0, TV_VID_WIDTH,
@@ -406,7 +560,7 @@ int main(void)
 	SDL_Event ev;
 	SDL_version ver;
 	uint64_t t0, draw_ns = 0, flip_ns = 0;
-	uint32_t drawn = 0, flipped = 0, wrong = 0;
+	uint32_t drawn = 0, flipped = 0, wrong = 0, top_wrong = 0, right_wrong = 0;
 	int i, rc = 0;
 
 	SDL_GetVersion(&ver);
@@ -482,6 +636,8 @@ int main(void)
 
 		/* The page the raster now shows must be this frame. */
 		wrong += check_shown(i, &bar, 0, wrong);
+		top_wrong += check_top_rows(i, &bar, "renderer");
+		right_wrong += check_right_edge(i, &bar, "renderer");
 
 		while (SDL_PollEvent(&ev))
 			if (ev.type == SDL_QUIT)
@@ -511,6 +667,9 @@ int main(void)
 	if ((uintptr_t)page0 != TV_VIDEO_BASE && TV_VID_BASE == 0)
 		rc = 1;
 
+	printf("top rows 0-9: %lu wrong; right edge words: %lu wrong\n",
+	       (unsigned long)top_wrong, (unsigned long)right_wrong);
+	wrong += top_wrong + right_wrong;
 	printf("renderer path done\n");
 	if (engine_path(ren) != 0)
 		rc = 1;
