@@ -187,24 +187,38 @@ module ddr3_arb #(
     //
     //   t_r@(N-1) + x_rvalid@(N-1) = t_r@N,
     //
-    // so reading the array one cycle early at that lookahead index is exactly
-    // reading the entry the next returning word will use.  Nothing else about
-    // the attribution moves: the rvalids still come up on the x_rvalid cycle and
-    // rdata is still taken straight from x_rdata, so no client sees a different
-    // read latency.
-    wire [TAG_LOG2-1:0] t_r_nx = t_r + x_rvalid;
+    // so the entry the next returning word will use is tag[t_r] or tag[t_r + 1],
+    // and which one x_rvalid decides.  Both candidates are read here at indices
+    // that depend on registers alone, so the lookahead add and the compare are
+    // off the path that x_rvalid arrives on: entry 79 computed t_r + x_rvalid
+    // as one signal, which put an adder in front of the array mux and the
+    // compare, and that add-and-compare became the worst endpoint at -1.59 ns on
+    // seed 4 of its sweep.  Now x_rvalid drives only the 2:1 select at the end.
+    // Nothing else about the attribution moves: the rvalids still come up on the
+    // x_rvalid cycle and rdata is still taken straight from x_rdata, so no client
+    // sees a different read latency.
+    wire [TAG_LOG2-1:0] t_r_p1 = t_r + 1'b1;
 `ifdef MUT_TAG
-    wire [1:0] own_mem = tag[2*(t_r_nx - 1'b1) +: 2];   // the tag before this word's
+    // the tag of the read before this word's, for the bench's planted fault
+    wire [1:0] own_lo = tag[2*(t_r    - 1'b1) +: 2];
+    wire [1:0] own_hi = tag[2*(t_r_p1 - 1'b1) +: 2];
 `else
-    wire [1:0] own_mem = tag[2*t_r_nx +: 2];
+    wire [1:0] own_lo = tag[2*t_r        +: 2];
+    wire [1:0] own_hi = tag[2*t_r_p1     +: 2];
 `endif
+    wire [1:0] own_mem = x_rvalid ? own_hi : own_lo;
     // A push that lands on the entry being read is not in the array yet -- an
     // empty queue's first read, or the single entry a pop-and-push cycle
     // retires -- so its owner comes from the push instead of from the array.
     // Without this the register would hold the retired entry's owner for the
-    // read just queued, which is DDR3-006's fault by another route.
+    // read just queued, which is DDR3-006's fault by another route.  The two
+    // hit tests are compares of one register against another, taken here so
+    // x_rvalid selects between them rather than feeding either one.
+    wire hit_lo = (t_w == t_r);
+    wire hit_hi = (t_w == t_r_p1);
+    wire push_on_read = push && (x_rvalid ? hit_hi : hit_lo);
     wire [1:0] ret_owner_nx =
-        (push && t_w == t_r_nx) ? push_owner : own_mem;
+        push_on_read ? push_owner : own_mem;
     reg  [1:0] ret_owner = OW_NONE;
     always @(posedge pclk) begin
         v_rvalid <= 1'b0;

@@ -2789,3 +2789,32 @@ Take the adder out of the lookahead, which is the one change the census points a
 - User Test: NOT RUN
 
 ---
+## 80 COMMIT Unreleased 2026-12-02T22:14:00-07:00
+
+#### Coming From:
+
+Unreleased e754559
+
+#### Purpose:
+
+Remove the adder that entry 79 put in front of the tag select, which its census had shown to be the new worst `pclk` endpoint, by reading both candidate owners at register-only indices and letting `x_rvalid` select between them.
+
+#### Outcome:
+
+The change does exactly what it was asked to locally and nothing for the design, and the sweep it produced is a net loss, so this is committed as a failure carrying a diagnosis rather than as a fix. `fpga/ae350_ddr3/ddr3_arb.v` no longer forms `t_r + x_rvalid` as one signal; it reads `own_lo = tag[2*t_r +: 2]` and `own_hi = tag[2*(t_r + 1) +: 2]` at indices that depend on registers alone, selects between them with `x_rvalid`, and does the same for the push-lands-on-the-read hit test, so `x_rvalid` now drives only two 2:1 selects instead of feeding an adder whose carry chain reached the array mux and the compare. The rewrite is exactly equivalent rather than approximately so, which was checked exhaustively over all 4,096 combinations of `t_r`, `t_w`, `x_rvalid` and `push` against entry 79's form with 0 mismatches. Every gate passes unchanged: `tools/sim_ddr3_ctrl.sh` 12 PASS with the hand-over case and its `MUT_HAND` mutant, `tools/sim_ae350_ddr3.sh` 21 PASS with every mutant still failing, `MUT_TAG` among them, both blitter benches reproducing their cycle counts exactly, `tb_blit_arb` at 174.6 Mpx/s over 527,690 clocks with 0 bad words and all three flags clear, and `tb_blit_stream` 8 of 8 workloads with 0 bad; `tools/ddr3_boundary_check.py` reports 469 `DFFN` and 18 `DFFNS` on the CLKDIV with no LUT on a clock. The sweep `build/ae350/bl17`, seeds 1 to 8, closed no seed and moved backwards on one clock. `pclk` read 95.42, 84.78, 95.17, 88.67, 95.94, 91.14, 92.70 and 91.68 MHz, mean 91.94 against bl16's 92.11 and best 95.94 against 97.17, which is a change of -0.17 MHz on the mean and well inside entry 78's about-3-MHz placement noise. `bus_clk` read 73.27, 73.24, 72.68, 70.40, 78.04, 74.09, 71.52 and 73.13 MHz, mean 73.30 against bl16's 79.25, and it now fails on 7 seeds of 8 where bl16 failed on 1. The local effect is nevertheless the intended one and is measured: on seed 1's census `arb.r_own` has left the failing list and the arbiter's worst endpoint fell from entry 79's -1.59 ns to -0.60 ns, and `pclk`'s worst is now a blitter path, `blit.d_valid` at -1.89 ns, which is the in-flight-bound logic of entries 76 and 78. What the census also shows is two different kinds of failure that the seed spread had been hiding. `pclk`'s failing count is placement diffusion, 18 endpoints on seed 1 against 132 on seed 6 and 300 or more on seed 2, with the worst path moving between `blit`, `arb`, `glue` and `glue.bist` from seed to seed. `bus_clk` is not diffusion at all: every failing seed fails the same five endpoints, `soc.regs.hold_DFFRE_Q[0..4]`, between -1.96 and -2.49 ns, which is the STALL report's formatter that entry 36 named as the largest closure lever and no cycle since has fixed. `ddr3_arb` is on `pclk` and cannot reach `bus_clk`, but the attribution of the 5.95 MHz drop is not settled either way: abc remapped the whole design on a 40-line change, `soc` falling from 7,328 cells to 6,772 and its `MUX2_LUT5` from 584 to 340, which is TOOL-064's point that a small edit moves the mapping everywhere, and separating remap from edit would need a revert-and-sweep A/B at about forty-five minutes that was not run. Nothing was deployed: no seed closed every clock, the board stayed in 2-wire mode as `ffff:5454` on `/dev/ttyACM0` and was not touched. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled entry was altered, and validated this entry's six sections and their canonical order, its one-sentence Purpose, prose in Outcome and Next Steps, its single eligible path, its Status values, its sequential number 80, and that the active log holds 80 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+Fix the STALL report's formatter, which is now the only seed-independent blocker in the design and the one thing every sweep since entry 36 has worked around rather than repaired: register `soc.regs.hold` so the 111-character barrel shift inside the report does not sit in one `bus_clk` cycle, which the census measures as five endpoints at -1.96 to -2.49 ns on every failing seed and bl16 measured as forty-eight endpoints at -2.66 ns on seed 4. That is a change in `ae350_sys.sv`, not in the DDR3 path, so it needs the simulation gate and `tools/sim_ae350_ddr3.sh`'s stub bench that already checks the report appears only after a stall, and it should be swept on its own so its effect on `bus_clk` is not mixed with a netlist move elsewhere. Do not expect it to close `pclk`, whose failures are placement diffusion across `blit`, `arb`, `glue` and `glue.bist`, worst now `blit.d_valid` at -1.89 ns; if `bus_clk` does close on most seeds after the formatter, the remaining question becomes whether `pclk` can be reached at all with the blitter on it, which is entry 74's option of giving the engine its own domain and entry 77's answer that a separate domain measured worse. Judge any sweep against entry 78's about-3-MHz threshold and against the failing-endpoint census rather than against a best seed, and prefer the census, since it separates a path from diffusion and nextpnr's per-clock-pair report cannot. The blitter still has no caller, so wiring `TV_BLIT_DST`, `TV_BLIT_SRC` and `TV_BLIT_LEN` into `SDL_tinyvcmivideo.c`'s `copy_rect` and `copy_complement`, with the D-cache flush ordered before the blit, remains what turns 174.6 Mpx/s into frame time; it is independent of closure and could be done on the last image that closed. Audio remains deferred at the operator's direction. `build/ae350/bl10`, `bl13` through `bl17` and `bl16sta` are uncommitted and can be deleted.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/ddr3_arb.v
+
+#### Status:
+
+- Build: FAIL
+- Deployment: NOT RUN
+- User Test: NOT RUN
+
+---
