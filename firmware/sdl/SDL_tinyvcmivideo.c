@@ -7,7 +7,7 @@
  * the video unit at 0xe8010000 (VIDEO-003).  SDL's own software renderer
  * does all the drawing: this driver only reports the display, hands out the
  * page as the window's framebuffer, and turns UpdateWindowFramebuffer into a
- * D-cache write-back.
+ * D-cache write-back and, where it pays, a blit.
  *
  * The display is single-buffered on purpose.  VCMI 1.7.5 draws into one
  * screen surface that it keeps for the whole run and redraws only what
@@ -23,9 +23,11 @@
  * copies.
  *
  * A present writes the D-cache back and invalidates it, so the pixels are
- * in the DDR3 the video fetch reads (tv_dcache_wbinval, AE350-004).  It does
- * not wait for vertical blank: nothing flips, so there is nothing to wait
- * for, and pacing is the program's.  The first present starts the raster.
+ * in the DDR3 the video fetch reads (tv_dcache_wbinval, AE350-004), and then
+ * carries the changed rectangle to the other page with the DDR3 blitter
+ * (blit_copy below), which is what keeps that copy off the A25.  It does
+ * not wait for vertical blank as a flip would: it waits for the flip it
+ * already made to be taken.  The first present starts the raster.
  */
 #include "SDL_internal.h"
 
@@ -316,14 +318,132 @@ static void flip_wait(void)
     }
 }
 
+/* ------------------------------------------------------------------ blitting
+ *
+ * The page-to-page copies below go to the DDR3 blitter
+ * (firmware/include/tinyvcmi.h, fpga/ae350_ddr3/blit_stream.v), which moves a
+ * contiguous span at 174.6 Mpx/s beside live scanout (core-log entry 72).
+ * That is what these copies want: the A25 carrying a 1280x720 page with
+ * SDL_memcpy costs 881.8 cycles per 32-byte line, about 135 to 146 ms a screen
+ * (AE350-010; firmware/apps/blit_test measures 145.7 ms), and the engine moves
+ * the same page in about 20 ms on the board, 45 Mpx/s, which is 7.2 times the
+ * A25's copy and a third of the throughput entry 72's bench model predicted.
+ * It is used
+ * only where the span is contiguous in both pages, 32-byte aligned, which the
+ * port's 256-bit word needs, and long enough to pay for four register writes
+ * and the wait; a short or unaligned run stays on the A25, where a memcpy of a
+ * few lines is cheaper than waking an engine.
+ *
+ * The cache order is the hazard and it is not optional.  The engine reads and
+ * writes the DDR3 and knows nothing of the D-cache, so a dirty source line
+ * would leave it reading yesterday's pixels and a valid destination line would
+ * later be written back over its work.  A copy therefore starts only with the
+ * cache written back and invalidated, and the present below does that before
+ * its first copy and leaves it empty until the copies are done.  Nothing here
+ * flushes: the callers do, once per present, because a flush per row would
+ * cost more than the copy saved.
+ */
+#define BLIT_MIN_BYTES   2048u               /* 64 words; less and the A25 copies */
+/* A whole 1280x720 page takes about 20 ms on the board beside scanout, not
+ * the 5.3 ms the bench's model predicted (firmware/apps/blit_test measures 45
+ * Mpx/s against entry 72's 174.6), and the first frame after a full repaint
+ * also carries a copy_complement of two spans, so the stall limit has to clear
+ * a slow frame rather than a fast one.  100 ms is still far short of a hang. */
+#define BLIT_WAIT_CYCLES (TV_CORE_HZ / 10u)   /* 100 ms */
+#define BLIT_RISE_CYCLES (TV_CORE_HZ / 10000u) /* 100 us for busy to appear */
+
+/* Calls, pixels and failures the engine has taken, reported by the runtime's
+   profiler beside the frame count (firmware/rt/profile.c). */
+volatile unsigned long tv_video_blit_calls;
+volatile unsigned long tv_video_blit_px;
+volatile unsigned long tv_video_blit_fail;
+/* Which check failed, for a board report: 1 the engine never raised busy, 2 it
+   stayed busy past the limit, 3 it finished short of the count asked for. */
+volatile unsigned long tv_video_blit_reason;
+
+/* The engine did not answer to one copy: stop asking it, and let the A25 copy
+   from then on rather than risk a half-written page every present. */
+static int blit_dead;
+
+/* Move one contiguous span with the engine.  Returns 0 when the span is in the
+   DDR3 afterwards, 1 when the engine did not finish it and the caller must
+   copy it on the A25.  The caller has checked the alignment. */
+static int blit_copy(const uint8_t *dst, const uint8_t *src, size_t bytes)
+{
+    uint32_t give_up;
+
+    TV_BLIT_DST = (uint32_t)(uintptr_t)dst;
+    TV_BLIT_SRC = (uint32_t)(uintptr_t)src;
+    TV_BLIT_CTRL = TV_BLIT_OP_COPY;
+    /* Writing the length starts it.  The engine raises busy a few pixel clocks
+       later, so waiting only for busy to fall could read it not yet up and
+       return at once, claiming a copy that has not happened: wait for it to
+       rise first.  It never rises on an image without the engine, which is
+       what the first timeout is for. */
+    TV_BLIT_LEN = (uint32_t)(bytes >> 5);
+
+    give_up = tv_cycles() + BLIT_RISE_CYCLES;
+    while (!(TV_BLIT_STATUS & TV_BLIT_STATUS_BUSY)) {
+        if ((int32_t)(tv_cycles() - give_up) > 0)
+            goto failed;
+    }
+    give_up = tv_cycles() + BLIT_WAIT_CYCLES;
+    while (TV_BLIT_STATUS & TV_BLIT_STATUS_BUSY) {
+        if ((int32_t)(tv_cycles() - give_up) > 0) {
+            tv_video_blit_reason = 2;
+            goto failed;
+        }
+    }
+    /* The engine counts the words it wrote, so a short count is it stopping
+       early, and the span is then not in the DDR3.  Read after busy falls:
+       the count is stable from then until the next start. */
+    if (TV_BLIT_COUNT != (uint32_t)(bytes >> 2)) {
+        tv_video_blit_reason = 3;
+        goto failed;
+    }
+    tv_video_blit_calls++;
+    tv_video_blit_px += (unsigned long)(bytes >> 2);
+    return 0;
+failed:
+    tv_video_blit_fail++;
+    blit_dead = 1;
+    return 1;
+}
+
+/* Copy a span that is contiguous in both pages, with the engine where it pays
+   and the A25 otherwise.  The D-cache must already be written back and
+   invalidated, and it is left as it was: a memcpy leaves the destination's
+   lines dirty, and the caller's write-back after the copies publishes them. */
+static void copy_span(uint8_t *dst, const uint8_t *src, size_t bytes)
+{
+    if (bytes == 0)
+        return;
+    if (!blit_dead && bytes >= BLIT_MIN_BYTES &&
+        (((uintptr_t)dst | (uintptr_t)src | bytes) & 31u) == 0 &&
+        blit_copy(dst, src, bytes) == 0)
+        return;
+    SDL_memcpy(dst, src, bytes);
+}
+
 /* Carry a rectangle of the drawn page onto the page held for the raster. */
 static void copy_rect(uint8_t *dst, const uint8_t *src, const SDL_Rect *r)
 {
     int y;
 
+    /* A rectangle spanning the whole width is one contiguous span in both
+       pages, which is where the engine is worth most: a full-screen frame
+       becomes a single blit. */
+    if (r->x == 0 && r->w == (int)TV_VID_WIDTH) {
+        const size_t off = (size_t)r->y * TV_VID_STRIDE;
+        copy_span(dst + off, src + off, (size_t)r->h * TV_VID_STRIDE);
+        return;
+    }
+    /* Otherwise each row is contiguous on its own, so the engine takes a row at
+       a time when that row's run is word-aligned and wide enough; copy_span
+       decides, and a narrow rectangle stays with the A25. */
     for (y = r->y; y < r->y + r->h; y++) {
         const size_t off = (size_t)y * TV_VID_STRIDE + (size_t)r->x * 4u;
-        SDL_memcpy(dst + off, src + off, (size_t)r->w * 4u);
+        copy_span(dst + off, src + off, (size_t)r->w * 4u);
     }
 }
 
@@ -333,20 +453,26 @@ static void copy_complement(uint8_t *dst, const uint8_t *src, const SDL_Rect *r)
 {
     int y;
 
-    for (y = 0; y < (int)TV_VID_HEIGHT; y++) {
+    /* The rows above and below the rectangle are each one contiguous span, so
+       each is one blit rather than one per row. */
+    if (r->y > 0)
+        copy_span(dst, src, (size_t)r->y * TV_VID_STRIDE);
+    if (r->y + r->h < (int)TV_VID_HEIGHT) {
+        const size_t off = (size_t)(r->y + r->h) * TV_VID_STRIDE;
+        copy_span(dst + off, src + off,
+                  ((size_t)TV_VID_HEIGHT - (size_t)(r->y + r->h)) * TV_VID_STRIDE);
+    }
+    /* Inside the rectangle's rows the margins are what it leaves out; they are
+       aligned only when the rectangle is, and copy_span sends the rest to the
+       A25. */
+    for (y = r->y; y < r->y + r->h; y++) {
         const size_t off = (size_t)y * TV_VID_STRIDE;
-        const uint8_t *d = dst + off, *s2 = src + off;
 
-        if (y < r->y || y >= r->y + r->h) {
-            SDL_memcpy(d, s2, TV_VID_STRIDE);
-            continue;
-        }
-        if (r->x > 0) {
-            SDL_memcpy(d, s2, (size_t)r->x * 4u);
-        }
+        if (r->x > 0)
+            copy_span(dst + off, src + off, (size_t)r->x * 4u);
         if (r->x + r->w < (int)TV_VID_WIDTH) {
             const size_t o = (size_t)(r->x + r->w) * 4u;
-            SDL_memcpy(d + o, s2 + o, TV_VID_STRIDE - o);
+            copy_span(dst + off + o, src + off + o, TV_VID_STRIDE - o);
         }
     }
 }
@@ -396,13 +522,18 @@ int TINYVCMI_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
     }
     last_vblank = TV_VID_FRAMES;
 
-    /* The pixels must be in the DDR3 before the raster reads them. */
+    /* The pixels must be in the DDR3 before the raster or the engine reads
+       them, and the cache must be empty before the engine writes a page it
+       knows nothing about.  This is the write-back the copies below rely on;
+       they do not flush again until the present is over, since a flush per row
+       would cost more than the copy it published. */
     tv_dcache_wbinval();
 
     if (!shown) {
         /* Both pages start level, so the first interval on page 1 shows the
-           first frame rather than what was in that page before. */
-        SDL_memcpy(page[1], page[0], PAGE_BYTES);
+           first frame rather than what was in that page before.  A whole page
+           is one aligned span, so the engine takes it in one blit. */
+        copy_span(page[1], page[0], PAGE_BYTES);
         tv_dcache_wbinval();
         TV_VID_BASE = (uint32_t)(uintptr_t)page[0];
         TV_VID_CTRL = 1;

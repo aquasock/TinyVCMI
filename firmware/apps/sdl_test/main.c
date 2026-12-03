@@ -51,6 +51,14 @@ static uint32_t *const page0 = (uint32_t *)TV_VIDEO_BASE;
    the normal library it is absent and trace() does nothing. */
 extern volatile int tv_sdl_trace __attribute__((weak));
 
+/* The driver's blitter counters, defined only by a driver that has the
+   engine (firmware/sdl/SDL_tinyvcmivideo.c); weak, so an older library
+   links and the band pass reports that it measured the A25 alone. */
+extern volatile unsigned long tv_video_blit_calls __attribute__((weak));
+extern volatile unsigned long tv_video_blit_px __attribute__((weak));
+extern volatile unsigned long tv_video_blit_fail __attribute__((weak));
+extern volatile unsigned long tv_video_blit_reason __attribute__((weak));
+
 static void trace(int on)
 {
 	if (&tv_sdl_trace) {
@@ -141,12 +149,18 @@ static int engine_path(SDL_Renderer *ren)
 	SDL_SetSurfaceBlendMode(screen, SDL_BLENDMODE_NONE);
 	printf("engine path: texture pixels %08lx, pitch %d\n",
 	       (unsigned long)(uintptr_t)pixels, pitch);
-	/* The tinyvcmi driver is single-buffered and the software renderer,
-	   patched (sdl2-tinyvcmi-zerocopy.patch), makes a window-sized
-	   streaming texture over the shown page, so SDL_RenderCopy has nothing
-	   to copy.  Anywhere else, the copy is back. */
-	if ((uintptr_t)pixels != TV_VIDEO_BASE) {
-		printf("BAD engine path: the texture is not the shown page\n");
+	/* The tinyvcmi driver keeps two pages and alternates them (core-log entry
+	   67), and the software renderer, patched (sdl2-tinyvcmi-zerocopy.patch),
+	   makes a window-sized streaming texture over the page the program will
+	   draw into, so SDL_RenderCopy has nothing to copy.  Anywhere else -- a
+	   heap buffer, say -- the copy is back, which is what this catches.  It
+	   used to name page 0 alone, which was right while the driver was
+	   single-buffered (entries 42 and 43) and fails on the second page now;
+	   the pixel-level check is check_shown below, which reads whatever page
+	   the raster is actually showing. */
+	if ((uintptr_t)pixels != TV_VIDEO_BASE &&
+	    (uintptr_t)pixels != TV_VIDEO_BASE + (4u << 20)) {
+		printf("BAD engine path: the texture is not a frame-buffer page\n");
 		return 1;
 	}
 
@@ -224,6 +238,93 @@ static int engine_path(SDL_Renderer *ren)
 	       (unsigned long)((draw_ns + copy_ns + present_ns) / FRAMES / 1000u));
 	printf("engine path: shown page checked on %d frames, %lu wrong\n", i,
 	       (unsigned long)shown_wrong);
+
+	/* The band pass: a wide, partial repaint, which is the shape that sends
+	   the driver's page copy to the DDR3 blitter instead of skipping it.  The
+	   passes above repaint the whole window, and the driver skips the copy for
+	   a full repaint (it hands the other page to the next frame instead), so
+	   neither of them asks the engine for anything; the update pass's box is
+	   128 pixels wide, below the driver's 2 KiB floor for a blit.  A band the
+	   full width of the window is contiguous in both pages, so every frame here
+	   is one copy_rect of one span.
+	
+	   The band is at a fixed place and only its colour changes.  A moving band
+	   also repaints partially, but the expected picture then depends on how the
+	   driver's stale-page logic carried the previous frames across, which is a
+	   second thing to get wrong at once; with the band fixed, both pages
+	   converge after the first frame and the expected frame is simply "the
+	   background, with the band's rows in this frame's colour", whatever the
+	   driver did with its pages.  What is checked is the page the raster
+	   shows, sampled across the full width. */
+	{
+		const int band_y = 264, band_h = 180;
+		const uint32_t bgc = 0x00102030u;
+		const uint32_t bandc[2] = { 0x00c0d0e0u, 0x00e0d0c0u };
+		SDL_Rect r;
+		uint32_t band_wrong = 0;
+		uint64_t band_ns = 0;
+
+		r.x = 0;
+		r.y = 0;
+		r.w = (int)TV_VID_WIDTH;
+		r.h = (int)TV_VID_HEIGHT;
+		SDL_FillRect(screen, &r, bgc);
+		SDL_RenderCopy(ren, tex, NULL, NULL);
+		SDL_RenderFlush(ren);
+		SDL_RenderPresent(ren);
+
+		for (i = 0; i < (int)FRAMES; i++) {
+			const uint32_t want = bandc[i & 1];
+			uint32_t f = TV_VID_FRAMES;
+
+			while (TV_VID_FRAMES == f)
+				;
+			t0 = tv_cycles64();
+			r.x = 0;
+			r.y = band_y;
+			r.w = (int)TV_VID_WIDTH;
+			r.h = band_h;
+			SDL_FillRect(screen, &r, want);
+			SDL_RenderCopy(ren, tex, NULL, NULL);
+			SDL_RenderFlush(ren);
+			SDL_RenderPresent(ren);
+			band_ns += ns_since(t0);
+
+			/* The raster's page, row by row, over the whole width. */
+			{
+				const uint32_t *sh = (const uint32_t *)(uintptr_t)TV_VID_BASE;
+
+				for (int y = 0; y < (int)TV_VID_HEIGHT; y += 17) {
+					const uint32_t expect = (y >= band_y && y < band_y + band_h)
+					    ? want : bgc;
+					for (int x = 0; x < (int)TV_VID_WIDTH; x += 127)
+						if ((sh[(size_t)y * TV_VID_WIDTH + (size_t)x]
+						     & 0xffffffu) != (expect & 0xffffffu)) {
+							if (band_wrong < 4)
+								printf("BAD-BAND %d at %d,%d got %06lx want %06lx\n",
+								       i, x, y,
+								       (unsigned long)(sh[(size_t)y * TV_VID_WIDTH + (size_t)x] & 0xffffffu),
+								       (unsigned long)(expect & 0xffffffu));
+							band_wrong++;
+						}
+				}
+			}
+		}
+		printf("band path: %d frames; per frame %lu us; band rows checked "
+		       "over the full width, %lu wrong\n", i,
+		       (unsigned long)(band_ns / FRAMES / 1000u),
+		       (unsigned long)band_wrong);
+		/* The driver's own count of what it sent the engine: a zero here
+		   means this pass measured the A25 and says nothing about a blit. */
+		if (&tv_video_blit_calls)
+			printf("band path: driver blits %lu calls, %lu px, %lu failed "
+			       "(reason %lu)\n",
+			       (unsigned long)tv_video_blit_calls,
+			       (unsigned long)tv_video_blit_px,
+			       (unsigned long)tv_video_blit_fail,
+			       (unsigned long)tv_video_blit_reason);
+		shown_wrong += band_wrong;
+	}
 
 	/* The update pass: a background made once, then only what moves. */
 	{

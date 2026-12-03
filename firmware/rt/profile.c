@@ -38,6 +38,9 @@ struct entry {
 volatile int tv_rt_quiet;
 extern volatile unsigned long tv_video_frames __attribute__((weak));
 extern volatile unsigned long tv_video_vsync_timeouts __attribute__((weak));
+extern volatile unsigned long tv_video_blit_calls __attribute__((weak));
+extern volatile unsigned long tv_video_blit_px __attribute__((weak));
+extern volatile unsigned long tv_video_blit_fail __attribute__((weak));
 uint32_t tv_prof_ra;
 
 void tv_profile_vector(void);
@@ -123,6 +126,14 @@ static void dump(void)
 	tv_put_dec(&tv_video_frames ? (uint32_t)tv_video_frames : 0);
 	tv_put_str(" vsync_timeouts=");
 	tv_put_dec(&tv_video_vsync_timeouts ? (uint32_t)tv_video_vsync_timeouts : 0);
+	/* the blitter's share of the presents: calls, pixels it moved and calls it
+	   failed to finish, which the driver stops asking after (entry 86) */
+	tv_put_str(" blit=");
+	tv_put_dec(&tv_video_blit_calls ? (uint32_t)tv_video_blit_calls : 0);
+	tv_put_char('/');
+	tv_put_dec(&tv_video_blit_px ? (uint32_t)tv_video_blit_px : 0);
+	tv_put_char('/');
+	tv_put_dec(&tv_video_blit_fail ? (uint32_t)tv_video_blit_fail : 0);
 	/* the card cache: blocks held, block hits and misses, STATs kept */
 	tv_put_str(" cache=");
 	tv_put_dec(cs.cache_blocks);

@@ -75,6 +75,12 @@
 #define TV_BLIT_KEY    TV_VID_REG(0x30)
 #define TV_BLIT_PIX    TV_VID_REG(0x34)
 #define TV_BLIT_COUNT  TV_VID_REG(0x38) /* pixels the last blit wrote */
+/* STATUS bit 1 is the engine's `done`, and in the fabric it is a single pixel
+ * clock's pulse with no latch behind it (fpga/ae350_ddr3/top.v wires
+ * blit_stream's output straight to exts_video), so a program that polls for it
+ * at the bus clock will miss it.  Wait on BUSY going low instead. */
+#define TV_BLIT_STATUS_BUSY 0x01u
+#define TV_BLIT_STATUS_DONE 0x02u
 #define TV_BLIT_OP_COPY     0u
 #define TV_BLIT_OP_FILL     1u
 #define TV_BLIT_OP_COLORKEY 2u

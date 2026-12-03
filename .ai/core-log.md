@@ -2967,3 +2967,37 @@ None.
 - User Test: N/A
 
 ---
+## 86 COMMIT Unreleased 2026-12-03T07:12:08-07:00
+
+#### Coming From:
+
+Unreleased 2746c96
+
+#### Purpose:
+
+Give the DDR3 blitter its first caller, so that the page copies `firmware/sdl/SDL_tinyvcmivideo.c` makes on the A25 with `SDL_memcpy` go to the engine entries 70 to 73 built, and measure on the board what that is worth.
+
+#### Outcome:
+
+The engine now draws the driver's page copies and is 2.5 times faster than the A25 at the shape that reaches it, on a firmware-only change that ran on the card's existing seed-31 image. Nothing in `firmware` had ever written `TV_BLIT_*`, so the register protocol was untested and a gate came first: `firmware/apps/blit_test` is that caller, and on the board it copied a whole 1280x720 page with 0 bad words of 115,200, a count of exactly 921,600 pixels, an interior 4,096-word span with nothing disturbed before or after it, the driver's 64-word minimum, and a +4 byte address the fabric must round down, in 18.5 to 23.8 ms against `memcpy`'s 135.5 to 145.7 ms, 7.2 to 7.3 times. It also ran the copy with the raster on, which no earlier measurement had and which entry 72 could only model: 20.4 ms, 0 bad, so the board's engine is about 45 Mpx/s beside a live scanout rather than the bench's 174.6, and entry 72's figure was a model's. The driver then calls it where the copy is one contiguous span in both pages, which is a full-width rectangle or the two spans a complement leaves above and below one, and keeps `SDL_memcpy` for anything short, unaligned or under 2 KiB, since waking the engine for a few lines costs more than it saves. The cache order is what makes it exact: the present writes the D-cache back and invalidates it before its first copy and leaves it empty until the copies are done, so a dirty source line cannot be left for the engine to read and a valid destination line cannot be written back over its work. Measured with `firmware/apps/sdl_test`, comparing two SDL libraries built from the same tree, one with the driver at `HEAD` and one with this change: the test's existing passes repaint the whole window and the driver skips their copy, and its update pass moves a 128-pixel box below the 2 KiB floor, so neither had ever asked the engine for anything and a first A/B showed both at 9548 and 9530 us a frame, identical; the cycle added a band pass, a full-width 180-row band at a fixed place whose colour alternates, which is a partial repaint of the shape VCMI makes. With the engine that pass cost 21.9 ms a frame against the baseline's 54.1 ms, 184 engine calls moved 43,545,600 pixels with none failed, and every sampled pixel of the page the raster was showing was right in all 180 frames and in every other pass of both builds; the renderer, engine and update passes were unchanged at 65.4, 66.6 and 19.6 to 20.0 ms. Two defects the cycle found are in the test rather than in this change, and both were confirmed by running the baseline build on the board: `sdl_test` failed its engine path on any image at all, because it asserted the streaming texture stands at page 0, which was true while the driver was single-buffered in entry 42 and stopped being true when entry 67 made it alternate pages, so the assertion now accepts either page and the pixel check that follows is the real judge; and a moving band left a row of the previous band colour in both builds, which a capture off `/dev/video0` showed as a tear rather than a stale row, so the band was made fixed, which repaints just as partially and does not depend on how the stale-page logic carried two frames of motion. A third fault was this cycle's own: the driver's stall limit was 10 ms against a copy measured at 20 ms, and the first failure disabled the engine for the rest of the run, which is how the band pass reported one failed call and no successful ones; the limit is now 100 ms and a failure is counted in `tv_video_blit_reason` (1 the engine never raised busy, 2 it stayed busy past the limit, 3 it finished short of the count) so a board report names the check instead of hiding it. `firmware/rt/profile.c` prints the driver's calls, pixels and failures beside its frame count. The board was brought up with `tools/tang_vcmi_up.sh` (trained `error 0`, lanes locked 1111, 421 trials, `d 1 b 2`) and every program ran under `tools/tang_ae350run.py`; no bitstream was rebuilt, because the card's `tinyvcmi.bin` already carries the blitter, and no RTL was changed. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and that no settled log entry was altered, and checked this entry's six sections and their canonical order, a one-sentence Purpose, prose in Outcome and Next Steps, eligible paths in Files Modified, allowed Status values, and that the log holds 86 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+Run VCMI itself on this driver, which this cycle did not: the 21.9 against 54.1 ms is `sdl_test`'s band workload, and what VCMI's real mix of dirty rectangles gains is unmeasured, since a rectangle narrower than about 256 pixels stays on the A25 and VCMI draws many small blits. Profile it with `tools/profile_hotspots.py` against entry 80's recorded drawing cost and read the `blit=` counters the profiler now prints, so that "the engine is called" and "the frame got faster" are separate observations. The engine's own gap to its bench is worth one cycle on its own: 45 Mpx/s on the board against 174.6 in simulation, at a copy that is 115,200 words and therefore not a start-up effect, which points at the arbiter's behaviour when a blitter reads and writes continuously against scanout rather than at the engine. The first frame after a full repaint still carries a `copy_complement` of two spans, about 2.7 MB, which the engine now moves in about 15 ms but which exists only because the two pages are unaligned at that instant; seeding both pages when the driver hands out the framebuffer would remove it. The `sdl_test` band pass and the moving-band tear it replaced are worth one more cycle if the tear is a display fault rather than a test artifact, since it appeared in both builds and on the operator's capture. The un-swept occupancy register of entry 84 and the closure rate of entry 83 stand where entry 85 left them, and audio remains deferred at the operator's direction.
+
+#### Files Modified:
+
+- firmware/apps/blit_test/Makefile
+- firmware/apps/blit_test/main.c
+- firmware/apps/sdl_test/main.c
+- firmware/include/tinyvcmi.h
+- firmware/rt/profile.c
+- firmware/sdl/SDL_tinyvcmivideo.c
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
