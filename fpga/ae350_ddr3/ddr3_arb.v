@@ -119,19 +119,47 @@ module ddr3_arb #(
     // 13.59 ns, of which 6.9 ns was route, ending at 73.6 MHz.  Registered,
     // the grant sees a local flop.  It costs the blitter a PCLK of latency on
     // a request it was going to be refused anyway in that cycle.
-    // Only the valid bit is registered.  The payload needs no copy: the
-    // blitter holds its request until it sees b_ready, so b_addr, b_wdata and
-    // b_wmask are still and correct while b_valid is up.  Duplicating them
-    // here cost 314 flops for nothing.
+    // The payload is registered too, which entry 74 measured as unnecessary and
+    // entry 81's census showed was not.  The blitter does hold its request until
+    // it sees b_ready, so the values are stable while b_valid is up -- but the
+    // blitter's own payload registers load on `!d_valid || d_ready`, so b_ready
+    // is combinationally upstream of them, and the flop that takes the blitter's
+    // address in this module had `blit.d_we` logic on its clock enable.  That is
+    // one combinational cycle out of this module, through the blitter's request
+    // registers, and back into it: the pclk critical path of entry 81's bl18
+    // sweep started at v_slot, crossed into blit.d_we, ran an ALU carry chain and
+    // ended at b_addr[12].D, 11.3 ns with 6.3 of it route and 2.2 of that route
+    // crossing the same band twice.  Capturing the payload here while the request
+    // is not granted puts flops on this side of that loop, and the capture is
+    // exact: b_valid_q rises a cycle after b_valid and the blitter holds the
+    // request until it is taken, so what is captured is the request that will be.
     reg  b_valid_q = 1'b0;
+    reg  b_we_q = 1'b0;
+    reg  [24:0]  b_addr_q = 25'd0;
+    reg  [255:0] b_wdata_q = 256'd0;
+    reg  [31:0]  b_wmask_q = 32'd0;
     wire c_first = c_valid && !v_slot;
     wire b_grant = b_valid_q && !c_valid && !v_slot;
     // A one-entry skid: the blitter holds its request until it sees b_ready, so
-    // the flop takes a new one whenever the old one has been granted.
+    // the flop takes a new one whenever the old one has been granted.  The
+    // payload is captured on the same condition, and deliberately not on the
+    // grant: while a request is granted the blitter may already be loading the
+    // next one, and the copy that is about to be taken must not follow it.
     always @(posedge pclk) begin
         b_valid_q <= (b_valid_q || b_valid) && !b_grant;
-        if (rst)
+        if (!b_grant) begin
+            b_we_q    <= b_we;
+            b_addr_q  <= b_addr;
+            b_wdata_q <= b_wdata;
+            b_wmask_q <= b_wmask;
+        end
+        if (rst) begin
             b_valid_q <= 1'b0;
+            b_we_q    <= 1'b0;
+            b_addr_q  <= 25'd0;
+            b_wdata_q <= 256'd0;
+            b_wmask_q <= 32'd0;
+        end
     end
 
     assign v_ready = !v_slot;
@@ -146,10 +174,10 @@ module ddr3_arb #(
             x_valid <= 1'b1;
             x_vid <= v_slot;
             x_blt <= !v_slot && !c_first;
-            x_we <= v_slot ? 1'b0 : (c_first ? c_we : b_we);
-            x_addr <= v_slot ? v_slot_addr : (c_first ? c_addr : b_addr);
-            x_wdata <= c_first ? c_wdata : b_wdata;
-            x_wmask <= c_first ? c_wmask : b_wmask;
+            x_we <= v_slot ? 1'b0 : (c_first ? c_we : b_we_q);
+            x_addr <= v_slot ? v_slot_addr : (c_first ? c_addr : b_addr_q);
+            x_wdata <= c_first ? c_wdata : b_wdata_q;
+            x_wmask <= c_first ? c_wmask : b_wmask_q;
             if (v_slot)
                 v_slot <= 1'b0;
         end
