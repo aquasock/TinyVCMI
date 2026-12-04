@@ -1,0 +1,291 @@
+The installed nextpnr (toolchain/nextpnr-reuse/nextpnr-himbaechel) is the
+aquasock/nextpnr fork at 16237b0f with this diff applied; git apply ignores
+this preamble.  It carries the GB10 clock-order lists (NPNR_GOWIN_CLK_FIRST,
+NPNR_GOWIN_CLK_LAST) and the placement reuse support tools/reuse_place.py
+needs (TOOL-082): normalise_clusters() makes each cluster wholly bound or
+wholly free and releases one whose bound members are off this pack's offsets,
+release_invalid() frees bound cells that are illegal in the new netlist, and
+GowinImpl::prePlace() records the cells bound while the JSON loaded, which it
+used to forget, so slice_valid() could not see them (a null ALU dereference,
+or silently illegal slices).  Build: make nextpnr-himbaechel/fast in the
+toolchain's nextpnr-mathieufro build tree.
+
+diff --git a/common/place/placer_heap.cc b/common/place/placer_heap.cc
+index 517660de..6c3a5b33 100644
+--- a/common/place/placer_heap.cc
++++ b/common/place/placer_heap.cc
+@@ -178,7 +178,12 @@ class HeAPPlacer
+         auto startt = std::chrono::high_resolution_clock::now();
+ 
+         std::unique_lock<Context> lock{*ctx};
++        // Marker for tools/ae350_ddr3_sweep.sh: it refuses a reuse run on a
++        // nextpnr that lacks normalise_clusters(), which would throw.
++        log_info("placement reuse support: cluster normalisation active\n");
+         place_constraints();
++        normalise_clusters();
++        release_invalid();
+         build_fast_bels();
+         alloc_control_sets();
+         seed_placement();
+@@ -505,6 +510,104 @@ class HeAPPlacer
+         ctx->yield();
+     }
+ 
++    // Placement reuse (tools/reuse_place.py): a netlist loaded with most of
++    // its cells pre-bound can bind only part of a cluster, because the
++    // bindings come from a design whose clusters may have been packed
++    // differently.  The placer places a cluster as a whole from its root, so
++    // a bound root with free children leaves those children in neither
++    // place_cells nor cell_locs and placement fails outright, while a free
++    // root with bound children cannot move them.  Make every cluster either
++    // wholly bound or wholly free before anything reads it.
++    void normalise_clusters()
++    {
++        // A member bound from the old design need not sit where this pack's
++        // offsets put it relative to the root (an ALU chain packed with
++        // different dummies or order), so every bound member is checked too,
++        // whole clusters included: one that disagrees is released.
++        int partial = 0, misplaced = 0, filled = 0, released = 0;
++        for (auto &cl : cluster2cells) {
++            CellInfo *root = ctx->getClusterRootCell(cl.first);
++            bool any_bound = false, all_bound = true;
++            for (auto *cell : cl.second) {
++                if (cell->bel != BelId())
++                    any_bound = true;
++                else
++                    all_bound = false;
++            }
++            if (!any_bound)
++                continue;
++            std::vector<std::pair<CellInfo *, BelId>> placement;
++            bool ok = root->bel != BelId() && ctx->getClusterPlacement(cl.first, root->bel, placement);
++            bool agree = ok;
++            for (auto &p : placement) {
++                if (!ok || p.second == BelId())
++                    continue;
++                if (p.first->bel != BelId()) {
++                    if (p.first->bel != p.second)
++                        ok = agree = false;
++                } else if (!ctx->checkBelAvail(p.second)) {
++                    ok = false;
++                }
++            }
++            if (all_bound && agree)
++                continue;
++            if (all_bound || (root->bel != BelId() && !agree))
++                misplaced++;
++            else
++                partial++;
++            if (ok) {
++                for (auto &p : placement) {
++                    if (p.first->bel == BelId() && p.second != BelId()) {
++                        ctx->bindBel(p.second, p.first, STRENGTH_USER);
++                        filled++;
++                    }
++                }
++                continue;
++            }
++            for (auto *cell : cl.second) {
++                if (cell->bel != BelId()) {
++                    ctx->unbindBel(cell->bel);
++                    released++;
++                }
++            }
++        }
++        if (partial || misplaced)
++            log_info("clusters: %d partially bound, %d with a member off its offset, %d members bound beside their "
++                     "root, %d released\n",
++                     partial, misplaced, filled, released);
++    }
++
++    // A logic cell bound from the old design can be illegal where it sits in
++    // the new one: a pair of flops in a slice whose CE or LSR synthesis now
++    // drives from different nets, or a flop beside a LUT that no longer feeds
++    // it.  Release every such cell (a cluster as a whole) until all that stay
++    // bound are legal, so the placer starts from a valid partial placement.
++    void release_invalid()
++    {
++        int released = 0, rounds = 0;
++        for (bool changed = true; changed; rounds++) {
++            changed = false;
++            for (auto &cell : ctx->cells) {
++                CellInfo *ci = cell.second.get();
++                if (ci->bel == BelId() || ctx->isBelLocationValid(ci->bel))
++                    continue;
++                if (ci->cluster != ClusterId() && cluster2cells.count(ci->cluster)) {
++                    for (auto *c : cluster2cells.at(ci->cluster))
++                        if (c->bel != BelId()) {
++                            ctx->unbindBel(c->bel);
++                            released++;
++                        }
++                } else {
++                    ctx->unbindBel(ci->bel);
++                    released++;
++                }
++                changed = true;
++            }
++        }
++        if (released)
++            log_info("released %d bound cells illegal where they sat, in %d rounds\n", released, rounds);
++    }
++
+     void build_fast_bels()
+     {
+         for (auto bel : ctx->getBels()) {
+@@ -1007,12 +1110,22 @@ class HeAPPlacer
+             NetInfo *ni = net.second.get();
+             if (ni->driver.cell == nullptr)
+                 continue;
+-            CellLocation &drvloc = cell_locs.at(ni->driver.cell->name);
++            // A cell may only lack a location if it was never placed; fail
++            // with its name rather than an out-of-range exception.
++            auto drv_it = cell_locs.find(ni->driver.cell->name);
++            if (drv_it == cell_locs.end())
++                log_error("Cell %s (driver of net %s) has no placement\n", ctx->nameOf(ni->driver.cell),
++                          ctx->nameOf(ni));
++            CellLocation &drvloc = drv_it->second;
+             if (drvloc.global)
+                 continue;
+             int xmin = drvloc.x, xmax = drvloc.x, ymin = drvloc.y, ymax = drvloc.y;
+             for (auto &user : ni->users) {
+-                CellLocation &usrloc = cell_locs.at(user.cell->name);
++                auto usr_it = cell_locs.find(user.cell->name);
++                if (usr_it == cell_locs.end())
++                    log_error("Cell %s (user of net %s) has no placement\n", ctx->nameOf(user.cell),
++                              ctx->nameOf(ni));
++                CellLocation &usrloc = usr_it->second;
+                 xmin = std::min(xmin, usrloc.x);
+                 xmax = std::max(xmax, usrloc.x);
+                 ymin = std::min(ymin, usrloc.y);
+diff --git a/himbaechel/uarch/gowin/globals.cc b/himbaechel/uarch/gowin/globals.cc
+index 469de83d..5a40a4e5 100644
+--- a/himbaechel/uarch/gowin/globals.cc
++++ b/himbaechel/uarch/gowin/globals.cc
+@@ -1588,21 +1588,72 @@ struct GowinGlobalRouter
+             }
+         }
+ 
+-        // TEMPORARY: route the net NPNR_GOWIN_CLK_FIRST names first within its
+-        // group, so it takes the first free spine. On the GW5AST-138C the
+-        // AE350's bus dies when its clock reaches the row-0 taps through
+-        // GB20 and runs through GB10; TinyNES routes bus_clk first to keep
+-        // it on GB10. Remove once the GB20 fault is understood and fixed.
+-        if (const char *first = getenv("NPNR_GOWIN_CLK_FIRST")) {
+-            IdString id = ctx->id(first);
++        // TEMPORARY: NPNR_GOWIN_CLK_FIRST routes the named net first within its
++        // group; NPNR_GOWIN_CLK_LAST routes the named net last within its
++        // group.  Both are comma-separated lists.
++        //
++        // On the GW5AST-138C the AE350's bus dies when its clock reaches the
++        // row-0 taps through GB20 instead of GB10.  Two PLL-derived nets race
++        // for the low spine pair and the winner is hash order, so the same
++        // netlist lands on GB20 in most seeds and GB10 in a few.  Promotion
++        // alone is not enough when the competitor sits in an earlier-routed
++        // group, hence the demote list: move the rival out of the way rather
++        // than dragging the victim ahead of nets that need their spines.
++        // Remove both once the GB20 fault itself is understood.
++        auto name_list = [&](const char *env) {
++            std::vector<IdString> ids;
++            if (env == nullptr) {
++                return ids;
++            }
++            std::string spec(env);
++            size_t start = 0;
++            while (start <= spec.size()) {
++                size_t comma = spec.find(',', start);
++                std::string name = spec.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
++                size_t b = name.find_first_not_of(" \t");
++                size_t e = name.find_last_not_of(" \t");
++                if (b != std::string::npos) {
++                    ids.push_back(ctx->id(name.substr(b, e - b + 1)));
++                }
++                if (comma == std::string::npos) {
++                    break;
++                }
++                start = comma + 1;
++            }
++            return ids;
++        };
++        auto last_group = [&](IdString id) -> const char * {
++            for (auto *v : {&buf_nets, &clk_nets}) {
++                if (std::find(v->begin(), v->end(), id) != v->end()) {
++                    return v == &buf_nets ? "buf" : "clk";
++                }
++            }
++            return "none";
++        };
++        for (IdString id : name_list(getenv("NPNR_GOWIN_CLK_FIRST"))) {
+             for (auto *v : {&buf_nets, &clk_nets}) {
+                 auto it = std::find(v->begin(), v->end(), id);
+                 if (it != v->end()) {
+                     std::rotate(v->begin(), it, it + 1);
+-                    log_info("experiment: routing '%s' first\n", first);
++                    log_info("experiment: routing '%s' first in %s group\n",
++                             ctx->nameOf(id), v == &buf_nets ? "buf" : "clk");
++                    break;
++                }
++            }
++        }
++        for (IdString id : name_list(getenv("NPNR_GOWIN_CLK_LAST"))) {
++            for (auto *v : {&buf_nets, &clk_nets}) {
++                auto it = std::find(v->begin(), v->end(), id);
++                if (it != v->end()) {
++                    v->erase(it);
++                    v->push_back(id);
++                    log_info("experiment: routing '%s' last in %s group\n",
++                             ctx->nameOf(id), v == &buf_nets ? "buf" : "clk");
++                    break;
+                 }
+             }
+         }
++        (void)last_group;
+ 
+         // nets with DHCEN
+         for (IdString net_name : dhcen_nets) {
+diff --git a/himbaechel/uarch/gowin/gowin.cc b/himbaechel/uarch/gowin/gowin.cc
+index df811ccc..c4c65bab 100644
+--- a/himbaechel/uarch/gowin/gowin.cc
++++ b/himbaechel/uarch/gowin/gowin.cc
+@@ -920,6 +920,17 @@ void GowinImpl::prePlace()
+             fast_logic_cell.at(loc.x, loc.y).resize(37);
+         }
+     }
++    // Cells bound while the JSON loaded (placement reuse) were recorded in the
++    // grid just reset; without them slice_valid() cannot see a bound LUT, FF
++    // or ALU beside a cell being placed.
++    for (auto &cell : ctx->cells) {
++        CellInfo *ci = cell.second.get();
++        if (ci->bel == BelId())
++            continue;
++        IdString bt = ctx->getBelType(ci->bel);
++        if (bt.in(id_LUT4, id_DFF, id_ALU, id_RAM16SDP4, id_MUX2_LUT5, id_MUX2_LUT6, id_MUX2_LUT7, id_MUX2_LUT8))
++            notifyBelChange(ci->bel, ci);
++    }
+ }
+ 
+ void GowinImpl::postPlace()
+@@ -1643,11 +1654,22 @@ void GowinImpl::notifyBelChange(BelId bel, CellInfo *cell)
+     case ID_MUX2_LUT5:
+     case ID_MUX2_LUT6:
+     case ID_MUX2_LUT7:
+-    case ID_MUX2_LUT8:
++    case ID_MUX2_LUT8: {
+         auto loc = ctx->getBelLocation(bel);
+-        fast_logic_cell.at(loc.x, loc.y).at(loc.z) = cell;
++        // A routed JSON binds cells to BELs while it is loaded, which happens
++        // before prePlace() sizes this array. Size it on first use so the load
++        // cannot index an empty grid.
++        if (fast_logic_cell.width() == 0) {
++            fast_logic_cell.reset(ctx->getGridDimX(), ctx->getGridDimY());
++        }
++        auto &fast_logic_vec = fast_logic_cell.at(loc.x, loc.y);
++        if (int(fast_logic_vec.size()) <= loc.z) {
++            fast_logic_vec.resize(loc.z + 1);
++        }
++        fast_logic_vec.at(loc.z) = cell;
+         return;
+     }
++    }
+ 
+     if (cell != nullptr && !is_dsp(cell)) {
+         return;

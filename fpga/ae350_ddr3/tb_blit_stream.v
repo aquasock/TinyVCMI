@@ -1,46 +1,53 @@
 // SPDX-License-Identifier: GPL-3.0-only
 `default_nettype none
 
-// The correctness bench for fpga/ae350_ddr3/blit_stream.v.
+// The correctness bench for fpga/ae350_ddr3/blit_stream.v, the rectangle
+// engine (core-log entry 90).
 //
-// It is deliberately as simple as a model of ddr3_arb's client port can be,
-// because the first version of this bench was as much of a suspect as the
-// engine it drove: the copy failed identically at read latency 0 and 12, which
-// a working engine and a working model cannot both do.  So this one has no
-// cleverness to be wrong about:
+// The port model stays as simple as entry 87 left it, because a clever model
+// is a second suspect:
 //
-//   * the port is always ready, so every request is taken the cycle it is
-//     offered;
 //   * a read's word comes back exactly LAT clocks after it was taken, in
-//     request order, one word a clock, and it is the array's contents -- not a
-//     regenerated pattern, which would hide a source the test set up specially;
-//   * a write lands in the array the cycle it is taken, byte by byte under the
-//     write mask, as ddr3_ctl applies it;
-//   * then the whole destination is compared, word for word, against the
-//     source it was copied from.
+//     request order, one a clock, and it is the array's contents;
+//   * a write lands in the array the clock it is taken, byte by byte under the
+//     mask, a mask bit of 1 keeping the byte, as ddr3_ctl applies it;
+//   * the port refuses requests as THR says: 1 never, N one clock in N, 0 at
+//     random -- the port is shared, and only refusals show whether returns
+//     can outrun writes.
 //
-// Nothing here keeps a scoreboard, an address queue indexed by a counter, or a
-// second copy of the data; the array is the only state, and the check reads it
-// back.
+// What is new is the reference.  Each run fills a region with data that
+// differs word to word and pixel to pixel, works out what the region must
+// hold afterwards pixel by pixel from the descriptor alone, and compares every
+// word of the region, so a write outside the rectangle -- a missing edge mask,
+// a row too long, a stride wrong -- fails as surely as a wrong pixel inside
+// it.  A write or read outside the run's window fails the moment the port
+// takes it.  The start comes from a 75 MHz clock unrelated to the engine's,
+// as exts_video's does on the board.
+//
+// MUT_NOKEY (the key never masks) and MUT_NOEDGE (the edge masks left off)
+// must fail: tools/sim_ae350_ddr3.sh runs them.
 `timescale 1ns/1ps
 
 module tb_blit_stream;
     reg clk = 1'b0, rst = 1'b1;
-    always #5 clk = ~clk;
+    always #5 clk = ~clk;                 // pclk, 100 MHz
+    reg bclk = 1'b0;
+    always #6.667 bclk = ~bclk;           // bus_clk, 75 MHz
 
-    parameter integer LAT_INIT = 4;        // clocks from a read taken to its word
-    parameter integer THROTTLE = 1;        // 1 = always ready; N = free 1 clock in N
-    integer LAT = LAT_INIT;
+    parameter integer DEPTH = 8;
+    integer LAT = 4;                      // clocks from a read taken to its word
+    integer THR = 1;                      // 1 always ready, N free N-1 in N, 0 random
 
-    // ---- the engine's descriptor -----------------------------------------
-    reg          start = 1'b0;
-    reg  [24:0]  dst_addr = 25'd0, src_addr = 25'd0;
-    reg  [31:0]  words = 32'd0;
+    // ---- the descriptor, on the bus clock ---------------------------------
+    reg          req_tog = 1'b0;
+    reg  [27:0]  dst_px = 28'd0, src_px = 28'd0;
+    reg  [13:0]  dst_stride = 14'd0, src_stride = 14'd0;
+    reg  [15:0]  width = 16'd0, height = 16'd0;
     reg  [2:0]   op = 3'd0;
     reg  [31:0]  fill_pix = 32'hff204060;
     reg  [31:0]  key_pix  = 32'h00123456;
-    wire         busy, done;
-    wire [31:0]  pixels, clocks;
+    wire         ack_tog, busy, done;
+    wire [31:0]  words, clocks;
 
     wire         d_valid, d_we;
     wire [24:0]  d_addr;
@@ -50,166 +57,251 @@ module tb_blit_stream;
     reg          d_rvalid = 1'b0;
     reg  [255:0] d_rdata = 256'd0;
 
-    blit_stream #(.AW(25)) dut (
+    blit_stream #(.AW(25), .DEPTH(DEPTH)) dut (
         .clk(clk), .rst(rst),
-        .start(start), .dst_addr(dst_addr), .src_addr(src_addr),
-        .words(words), .op(op), .fill_pix(fill_pix), .key_pix(key_pix),
-        .busy(busy), .done(done), .pixels(pixels), .clocks(clocks),
+        .req_tog(req_tog), .ack_tog(ack_tog),
+        .dst_px(dst_px), .src_px(src_px),
+        .dst_stride(dst_stride), .src_stride(src_stride),
+        .width(width), .height(height),
+        .op(op), .fill_pix(fill_pix), .key_pix(key_pix),
+        .busy(busy), .done(done), .words(words), .clocks(clocks),
         .d_valid(d_valid), .d_ready(d_ready), .d_we(d_we), .d_addr(d_addr),
         .d_wdata(d_wdata), .d_wmask(d_wmask),
         .d_rvalid(d_rvalid), .d_rdata(d_rdata));
 
-    // ---- the array: 256-bit words, indexed by the port's own address ------
-    // The port's address is a 256-bit word address (video_ddr3.v reads a
-    // 1280-pixel line as 160 words at +1).  This bench used to model a byte
-    // address shifted by 5, which made the engine's own wrong scaling agree
-    // with the model and hid the fault; both are word addresses now.
-    localparam integer MW = 1 << 19;
-    reg [255:0] arr [0:MW-1];
+    // ---- the array and its reference, 256-bit words -----------------------
+    localparam integer MW = 1 << 18;
+    reg [255:0] arr   [0:MW-1];
+    reg [255:0] exp_m [0:MW-1];
 
-    // What the destination holds before a keyed blit: never equal to a source
-    // pixel, so any pixel left as this was suppressed.
-    function [31:0] pref(input [31:0] w);
-        pref = 32'hfe0000ff ^ {w[7:0], 8'h00, w[15:8], 8'h00};
-    endfunction
+    // the windows the port may touch in this run, in words
+    integer wlo = 0, whi = 0, rlo = 0, rhi = 0;
 
-    // The keyed source: pat() with every third pixel replaced by the key
-    // itself, on a different 32-bit X lane each time so a match on the whole
-    // word would be wrong and only an RGB match is right.
-    function [255:0] patk(input [31:0] w, input [31:0] key);
-        integer i;
-        begin
-            patk = pat(w);
-            for (i = 0; i < 8; i = i + 3)
-                patk[32*i +: 32] = {8'(8'h10 + w[7:0] + i), key[23:0]};
-        end
-    endfunction
-
-    function [255:0] pat(input [31:0] w);  // by word index, not by address
-        integer i;
-        begin
-            for (i = 0; i < 8; i = i + 1)
-                pat[32*i +: 32] = {8'hff, 8'(w[11:4] ^ i), 8'(w[3:0] + i), 8'(w[19:12])};
-        end
-    endfunction
-
-    // ---- the model -------------------------------------------------------
-    reg [31:0] q_idx [0:63];
-    reg [31:0] q_due [0:63];
-    integer    qh = 0, qt = 0, b;
-    integer    cyc = 0;
+    // ---- the port model ---------------------------------------------------
+    reg [24:0] q_idx [0:63];
+    integer    q_due [0:63];
+    integer    qh = 0, qt = 0, b, cyc = 0, seed = 1;
+    reg [255:0] wtmp;
 
     always @(posedge clk) begin
         cyc <= cyc + 1;
         d_rvalid <= 1'b0;
-        // THROTTLE models the port shared with the video fetcher and the CPU:
-        // with it above 1 the port refuses a request now and then, which is the
-        // only way to see whether returns can outrun writes.
-        d_ready <= (THROTTLE <= 1) ? 1'b1 : ((cyc % THROTTLE) != 0);
+        d_ready <= (THR == 1) ? 1'b1 : (THR == 0) ? $random(seed) % 3 != 0
+                                     : ((cyc % THR) != 0);
         if (rst) begin
             qh <= 0; qt <= 0;
         end else begin
             if (d_valid && d_ready) begin
                 if (d_we) begin
-                    // ddr3_ctl takes a mask bit of 1 as "do not write this
-                    // byte", byte k being bit k, so the model must merge rather
-                    // than overwrite.  Ignoring the mask here is what made a
-                    // broken colour-key look like a working one.
+                    if (d_addr < wlo || d_addr >= whi) begin
+                        $display("FAIL  a write to word %0d, outside %0d..%0d", d_addr, wlo, whi - 1);
+                        $finish;
+                    end
+                    wtmp = arr[d_addr];
                     for (b = 0; b < 32; b = b + 1)
-                        if (!d_wmask[b])
-                            arr[d_addr][8*b +: 8] <= d_wdata[8*b +: 8];
-                end
-                else begin
+                        if (!d_wmask[b]) wtmp[8*b +: 8] = d_wdata[8*b +: 8];
+                    arr[d_addr] <= wtmp;
+                end else begin
+                    if (d_addr < rlo || d_addr >= rhi) begin
+                        $display("FAIL  a read of word %0d, outside %0d..%0d", d_addr, rlo, rhi - 1);
+                        $finish;
+                    end
                     q_idx[qt % 64] <= d_addr;
                     q_due[qt % 64] <= cyc + LAT;
                     qt <= qt + 1;
                 end
             end
             if (qh != qt && cyc >= q_due[qh % 64]) begin
-                d_rdata  <= arr[q_idx[qh % 64]];   // the array, not a regenerated pattern
+                d_rdata  <= arr[q_idx[qh % 64]];
                 d_rvalid <= 1'b1;
                 qh <= qh + 1;
             end
         end
     end
 
-    // ---- the runs --------------------------------------------------------
-    integer k, m, bad, first, nkey;
-    real    ppc;
-    reg [255:0] want, vsrc;
-    reg [8*24-1:0] tail;
+    // ---- helpers ----------------------------------------------------------
+    function integer rnd(input integer n);
+        rnd = $unsigned($random(seed)) % n;
+    endfunction
 
-    task run(input [2:0] o, input [31:0] nwords, input [8*8-1:0] name);
+    // a pixel of a word, read and written in the reference
+    function [31:0] getp(input integer p);
+        reg [255:0] t;
         begin
-            for (k = 0; k < MW; k = k + 1) arr[k] = 256'd0;
-            for (k = 0; k < nwords; k = k + 1)
-                arr[k] = (o == 3'd2) ? patk(k, key_pix) : pat(k);
-            // COLORKEY needs a destination already holding something, so that
-            // a kept pixel is distinguishable from one that was overwritten.
-            for (k = 0; k < nwords; k = k + 1)
-                arr[25'h20000 + k] = {8{pref(k)}};
-
-            op = o; words = nwords;
-            src_addr = 25'h0000000;
-            // The destination must not overlap the source, or the copy overwrites
-            // words it has not read yet: a 115,200-word source starting at 0 needs
-            // more than word 115,200, so dst starts at word 131,072.
-            dst_addr = 25'h20000;
-            @(negedge clk); start = 1'b1; @(negedge clk); start = 1'b0;
-            wait (done);
-            repeat (2) @(negedge clk);
-
-            bad = 0; first = -1; nkey = 0;
-            for (k = 0; k < nwords; k = k + 1) begin
-                vsrc = (o == 3'd2) ? patk(k, key_pix) : pat(k);
-                want = (o == 3'd1) ? {8{fill_pix}} : vsrc;
-                if (o == 3'd2)
-                    // every pixel equal to the key keeps what the destination
-                    // held; every other pixel takes the source
-                    for (m = 0; m < 8; m = m + 1) begin
-                        if (vsrc[32*m +: 24] == key_pix[23:0]) begin
-                            want[32*m +: 32] = pref(k);
-                            nkey = nkey + 1;
-                        end
-                    end
-                if (arr[25'h20000 + k] !== want) begin
-                    if (first < 0) first = k;
-                    bad = bad + 1;
-                end
-            end
-            ppc = 1.0 * pixels / (clocks + 1);
-            // A keyed blit that never meets its key proves nothing: insist that
-            // the pattern really does produce pixels equal to it.
-            if (o == 3'd2 && nkey == 0) begin
-                $display("  %0s %0d words: the test produced NO keyed pixels -- vacuous", name, nwords);
-                bad = bad + 1;
-            end
-            if (bad)
-                $display("  %0s %0d words: %0d px / %0d clk = %.2f px/clk, %0d bad (first %0d, keyed %0d)",
-                         name, nwords, pixels, clocks, ppc, bad, first, nkey);
-            else
-                $display("  %0s %0d words: %0d px / %0d clk = %.2f px/clk, 0 bad (keyed %0d)",
-                         name, nwords, pixels, clocks, ppc, nkey);
-            if (bad && first >= 0 && first < 2)
-                $display("      word %0d: got %064x want %064x", first,
-                         arr[25'h20000 + first], want);
-            repeat (4) @(negedge clk);
+            t = exp_m[p >> 3];
+            getp = t[32*(p & 7) +: 32];
+        end
+    endfunction
+    task putp(input integer p, input [31:0] v);
+        reg [255:0] t;
+        begin
+            t = exp_m[p >> 3];
+            t[32*(p & 7) +: 32] = v;
+            exp_m[p >> 3] = t;
         end
     endtask
 
+    // ---- one blit ---------------------------------------------------------
+    integer k, m, r, c, bad, first, nkey, tkey, tests, fails, want_words, guard;
+    integer lim;
+    reg [31:0] sp, pv;
+    real    ppc;
+
+    // Fill words 0..lim-1 with data unlike its neighbours; for a keyed run,
+    // about one source pixel in three is the key, with a varying X byte so
+    // only an RGB match is right.
+    task setup(input integer l, input [2:0] o);
+        reg [255:0] t;
+        integer i;
+        begin
+            lim = l;
+            for (k = 0; k < l; k = k + 1) begin
+                for (i = 0; i < 8; i = i + 1) begin
+                    pv = {8'(k * 7 + i), 8'(k[7:0] ^ (i * 37)), 8'(k[15:8] + i), 8'(k[23:16] ^ 8'h5a)};
+                    if (o == 3'd2 && ((k * 8 + i) % 3 == 0))
+                        pv = {8'(k + i + 8'h10), key_pix[23:0]};
+                    t[32*i +: 32] = pv;
+                end
+                arr[k] = t;
+                exp_m[k] = t;
+            end
+        end
+    endtask
+
+    task blit(input [2:0] o, input [27:0] dp, input [27:0] spx,
+              input [13:0] ds, input [13:0] ss, input [15:0] w, input [15:0] h,
+              input [8*12-1:0] name);
+        begin
+            // the reference, from the descriptor alone; the source and the
+            // destination windows never overlap, so the source read here is
+            // the source the engine reads
+            nkey = 0; want_words = 0;
+            for (r = 0; r < h; r = r + 1) begin
+                if (w != 0)
+                    want_words = want_words + (((dp + r * ds) % 8 + w - 1) / 8) + 1;
+                for (c = 0; c < w; c = c + 1) begin
+                    sp = getp(spx + r * ss + c);
+                    if (o == 3'd1)
+                        putp(dp + r * ds + c, fill_pix);
+                    else if (o == 3'd2 && sp[23:0] == key_pix[23:0])
+                        nkey = nkey + 1;
+                    else
+                        putp(dp + r * ds + c, sp);
+                end
+            end
+            if (w == 0) want_words = 0;
+            tkey = tkey + nkey;
+
+            // the descriptor, then the toggle a bus clock later
+            @(posedge bclk);
+            op <= o; dst_px <= dp; src_px <= spx;
+            dst_stride <= ds; src_stride <= ss; width <= w; height <= h;
+            @(posedge bclk);
+            req_tog <= ~req_tog;
+            @(posedge bclk);
+            guard = 0;
+            while (ack_tog != req_tog && guard < 4000000) begin
+                @(posedge bclk); guard = guard + 1;
+            end
+            repeat (2) @(posedge clk);
+
+            bad = 0; first = -1;
+            for (k = 0; k < lim; k = k + 1)
+                if (arr[k] !== exp_m[k]) begin
+                    if (first < 0) first = k;
+                    bad = bad + 1;
+                end
+            if (guard >= 4000000) bad = bad + 1;
+            if (words != want_words) bad = bad + 1;
+            ppc = 8.0 * words / (clocks + 1);
+            tests = tests + 1;
+            if (bad) begin
+                fails = fails + 1;
+                if (fails <= 6) begin
+                    $display("  %0s lat %0d thr %0d: dst %0d src %0d stride %0d/%0d %0dx%0d: %0d bad words (first %0d), %0d writes want %0d%0s",
+                             name, LAT, THR, dp, spx, ds, ss, w, h, bad, first, words, want_words,
+                             guard >= 4000000 ? ", NEVER FINISHED" : "");
+                    if (first >= 0)
+                        $display("      word %0d: got  %064x\n               want %064x", first, arr[first], exp_m[first]);
+                end
+                if (fails >= 6) begin
+                    $display("FAIL  blit_stream: stopped at %0d wrong rectangles", fails);
+                    $finish;
+                end
+            end
+        end
+    endtask
+
+    // a random rectangle: the source in words 0..8191, the destination in
+    // 8192..16383, both at the same pixel of their words, strides that agree
+    // in their low three bits unless the op is FILL
+    integer off, w, h, ds, ss, o;
+    task random_run;
+        begin
+            o = rnd(3);
+            off = rnd(8);
+            case (rnd(4))
+                0: w = 1 + rnd(8);
+                1: w = 1 + rnd(40);
+                2: w = 1 + rnd(300);
+                default: w = 1 + rnd(1280);
+            endcase
+            h = (rnd(4) == 0) ? 1 : 1 + rnd(20);
+            if (w * h > 12000) h = 1 + 12000 / w;
+            ds = w + rnd(64);
+            ss = (o == 1 && rnd(2)) ? ds + rnd(8) : ds + 8 * rnd(8);
+            setup(16384, o[2:0]);
+            wlo = 8192; whi = 16384;
+            rlo = 0; rhi = (o == 1) ? 0 : 8192;
+            blit(o[2:0], 28'd65536 + 8 * rnd(64) + off,
+                 (o == 1) ? 28'd8 * rnd(64) + rnd(8) : 28'd8 * rnd(64) + off,
+                 ds[13:0], ss[13:0], w[15:0], h[15:0],
+                 o == 0 ? "copy" : o == 1 ? "fill" : "key");
+        end
+    endtask
+
+    integer cfg, n;
+    integer lats [0:1];
+    integer thrs [0:3];
+
     initial begin
+        lats[0] = 4; lats[1] = 44;
+        thrs[0] = 1; thrs[1] = 2; thrs[2] = 3; thrs[3] = 0;
+        tests = 0; fails = 0; tkey = 0;
         repeat (4) @(negedge clk);
         rst = 1'b0;
-        repeat (2) @(negedge clk);
-        $display("blit_stream correctness, port always ready, read latency %0d", LAT);
-        run(3'd0, 32'd8,      "copy");
-        run(3'd1, 32'd8,      "fill");
-        run(3'd0, 32'd160,    "copy");
-        run(3'd0, 32'd4096,   "copy");
-        run(3'd1, 32'd4096,   "fill");
-        run(3'd0, 32'd115200, "copy");
-        run(3'd2, 32'd160,    "key ");
-        run(3'd2, 32'd4096,   "key ");
+        repeat (4) @(negedge clk);
+        $display("blit_stream: random rectangles, DEPTH %0d", DEPTH);
+
+        // an empty rectangle finishes at once and touches nothing
+        setup(16384, 3'd0); wlo = 0; whi = 0; rlo = 0; rhi = 0;
+        blit(3'd0, 28'd65536, 28'd0, 14'd8, 14'd8, 16'd0, 16'd5, "empty");
+
+        for (cfg = 0; cfg < 8; cfg = cfg + 1) begin
+            LAT = lats[cfg / 4]; THR = thrs[cfg % 4];
+            for (n = 0; n < 40; n = n + 1)
+                random_run;
+        end
+
+        // a page copy and a page fill, 1280x720 with no padding, for the rate
+        LAT = 44; THR = 2;
+        setup(MW, 3'd0); wlo = 131072; whi = MW; rlo = 0; rhi = 115200;
+        blit(3'd0, 28'd131072 * 8, 28'd0, 14'd1280, 14'd1280, 16'd1280, 16'd720, "page copy");
+        $display("  page copy 1280x720, lat 44, port free 1 in 2: %0d words in %0d clocks, %.2f px/clk",
+                 words, clocks, ppc);
+        setup(MW, 3'd1); wlo = 131072; whi = MW; rlo = 0; rhi = 0;
+        blit(3'd1, 28'd131072 * 8, 28'd0, 14'd1280, 14'd1280, 16'd1280, 16'd720, "page fill");
+        $display("  page fill 1280x720, port free 1 in 2: %0d words in %0d clocks, %.2f px/clk",
+                 words, clocks, ppc);
+
+        if (tkey == 0) begin
+            $display("  the keyed runs met NO key pixels -- vacuous");
+            fails = fails + 1;
+        end
+        if (fails == 0)
+            $display("PASS  blit_stream: %0d rectangles exact, %0d key pixels kept", tests, tkey);
+        else
+            $display("FAIL  blit_stream: %0d of %0d rectangles wrong", fails, tests);
         $finish;
     end
 endmodule

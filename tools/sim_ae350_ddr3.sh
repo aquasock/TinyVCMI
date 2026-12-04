@@ -13,7 +13,8 @@
 # written line's pending read let through with the old data, the line
 # buffer kept past a write to its line, every SEQ beat taken to be in the
 # line of the beat before it, and the queue's two.  Then the video path
-# (below).  Nothing here touches the board.
+# (below), the boot ROM's report and the blitter.  Nothing here touches the
+# board.
 set -uo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=tools/openflow_env.sh
@@ -109,4 +110,29 @@ rrun() {    # name, extra source...
     grep -E "^(PASS|FAIL)" "$out/rep_$name.log" | tail -1
 }
 line=$(rrun base); echo "$line"; [[ $line == PASS* ]] || rc=1
+# The blitter, fpga/ae350_ddr3/blit_stream.v (core-log entry 90): first alone,
+# tb_blit_stream.v, random rectangles of every op at read latencies 4 and 44
+# with the port refusing never, one in two, one in three and at random, each
+# region compared word for word against a reference worked out from the
+# descriptor, then a 1280x720 page copy and fill; it must pass, and the
+# colour key left out and the edge masks left out must each fail.  Then
+# tb_blit_arb.v, a page copy through the real ddr3_arb beside scanout and CPU
+# traffic, which must pass and reports the rate.
+brun() {    # name, bench, extra sources and defines...
+    local name=$1 tb=$2; shift 2
+    iverilog -g2012 -Wall -Wno-timescale -s "$tb" -o "$out/blit_$name.vvp" "$@" \
+        "$src/$tb.v" "$src/blit_stream.v" >"$out/blit_$name.build.log" 2>&1 ||
+        { cat "$out/blit_$name.build.log"; return 2; }
+    vvp -n "$out/blit_$name.vvp" >"$out/blit_$name.log" 2>&1
+    grep -E "^(PASS|FAIL)" "$out/blit_$name.log" | tail -1
+}
+line=$(brun base tb_blit_stream); echo "$line"; [[ $line == PASS* ]] || rc=1
+grep -E "^  page" "$out/blit_base.log"
+for m in nokey:MUT_NOKEY noedge:MUT_NOEDGE; do
+    line=$(brun "${m%%:*}" tb_blit_stream "-D${m##*:}")
+    if [[ $line == FAIL* ]]; then echo "PASS  the blitter's ${m%%:*} mutant fails: $line"
+    else echo "FAIL  the blitter's ${m%%:*} mutant passes: $line"; rc=1; fi
+done
+line=$(brun arb tb_blit_arb "$src/ddr3_arb.v"); echo "$line"; [[ $line == PASS* ]] || rc=1
+grep -E "^  (blitter|arbiter):" "$out/blit_arb.log"
 exit $rc

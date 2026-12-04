@@ -150,10 +150,12 @@ module top (
     wire [24:0] b_addr;
     wire [255:0] b_wdata;
     wire [31:0] b_wmask;
-    wire [24:0] blit_dst, blit_src;             // its descriptor, from exts_video
-    wire [31:0] blit_len, blit_key, blit_pix, blit_count;
+    wire [27:0] blit_dst, blit_src;             // its descriptor, from exts_video
+    wire [13:0] blit_dstride, blit_sstride;
+    wire [15:0] blit_w, blit_h;
+    wire [31:0] blit_key, blit_pix, blit_count;
     wire [2:0]  blit_op;
-    wire blit_start, blit_busy, blit_done;
+    wire blit_req_tog, blit_ack_tog;            // bus_clk to pclk and back
     wire vid_enable, vid_base_tog, vid_base_ack, vid_vbl_tog, vid_in_vbl;
     wire vid_mode8, vid_scale2, vid_pal_tog, vid_pal_ack;
     wire [31:0] vid_pal_data;
@@ -1236,9 +1238,11 @@ module top (
         .q_rgray(q_rgray), .r_tog(r_tog), .r_way(r_way), .r_slot(r_slot),
         .vid_enable(vid_enable), .vid_base(vid_base), .vid_base_tog(vid_base_tog),
         .vid_base_ack(vid_base_ack), .vid_vbl_tog(vid_vbl_tog), .vid_in_vbl(vid_in_vbl),
-        .blit_dst(blit_dst), .blit_src(blit_src), .blit_len(blit_len),
+        .blit_dst(blit_dst), .blit_src(blit_src),
+        .blit_dstride(blit_dstride), .blit_sstride(blit_sstride),
+        .blit_w(blit_w), .blit_h(blit_h),
         .blit_op(blit_op), .blit_key(blit_key), .blit_pix(blit_pix),
-        .blit_start(blit_start), .blit_busy(blit_busy), .blit_done(blit_done),
+        .blit_req_tog(blit_req_tog), .blit_ack_tog(blit_ack_tog),
         .blit_count(blit_count),
         .vid_mode8(vid_mode8), .vid_scale2(vid_scale2), .vid_pal_data(vid_pal_data),
         .vid_pal_tog(vid_pal_tog), .vid_pal_ack(vid_pal_ack),
@@ -1270,11 +1274,15 @@ module top (
     // the blitter, on the DDR3 port beside the video and the CPU, in the pclk
     // cone: it held its own clock domain for two cycles and the domain is
     // reverted (core-log entry 77).
-    blit_stream blit (
+    // A rectangle engine since entry 90; its start and end cross by toggles.
+    blit_stream #(.DEPTH(8)) blit (
         .clk(pclk), .rst(x_rst),
-        .start(blit_start), .dst_addr(blit_dst), .src_addr(blit_src),
-        .words(blit_len), .op(blit_op), .fill_pix(blit_pix), .key_pix(blit_key),
-        .busy(blit_busy), .done(blit_done), .pixels(blit_count), .clocks(),
+        .req_tog(blit_req_tog), .ack_tog(blit_ack_tog),
+        .dst_px(blit_dst), .src_px(blit_src),
+        .dst_stride(blit_dstride), .src_stride(blit_sstride),
+        .width(blit_w), .height(blit_h),
+        .op(blit_op), .fill_pix(blit_pix), .key_pix(blit_key),
+        .busy(), .done(), .words(blit_count), .clocks(),
         .d_valid(b_valid), .d_ready(b_ready), .d_we(b_we), .d_addr(b_addr),
         .d_wdata(b_wdata), .d_wmask(b_wmask),
         .d_rvalid(b_rvalid), .d_rdata(a_rdata));

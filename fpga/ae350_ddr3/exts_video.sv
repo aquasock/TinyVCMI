@@ -21,21 +21,33 @@
 //   0x10  LATE, read: lines shown since reset whose pixels were not all in
 //         the line buffer when the line began, as of the last vertical blank.
 //   0x14  ID, read: ID_VALUE.
-//   0x1c  BLIT_DST, read and write: the blitter's destination, as the same
-//         byte address BASE takes; the low five bits are ignored and what the
-//         engine gets is byte address >> 5, the DDR3 port's 256-bit word
-//         address.  Taking the raw low 25 bits instead put the blitter at
-//         address 0 for 0x7f000000, since that byte address needs 31 bits.
-//   0x20  BLIT_SRC, read and write: its source, likewise.
-//   0x24  BLIT_LEN, read and write: writing it starts a blit of that many
-//         256-bit words (eight pixels each) and reads back the length given.
-//         Writing zero while busy clears the done flag.
+//   0x1c  BLIT_DST, read and write: the rectangle's first pixel, a byte
+//         address in the DDR3 as BASE takes, a multiple of 4 (the low two
+//         bits are ignored).  The engine gets byte address >> 2, a pixel
+//         address; bits 31 and 30 are ignored and read back as 0b01.
+//   0x20  BLIT_SRC, read and write: the source's first pixel, likewise.
+//   0x24  BLIT_SIZE, read and write: bits 15 to 0 the width in pixels, 31 to
+//         16 the height in rows.  Writing it with both nonzero starts a blit;
+//         writing zero clears the done and error flags.  A start is refused,
+//         and sets the error flag instead, while a blit is running, when only
+//         one of the two is zero, and -- unless the op is FILL, which reads
+//         nothing -- when DST and SRC sit at different pixels within their
+//         32-byte words (DST bits 4 to 2 differ from SRC's), or the height is
+//         above 1 and the two strides' bits 4 to 2 differ: the engine moves
+//         256-bit words and has no lane shifter (blit_stream.v).
 //   0x28  BLIT_CTRL, read and write: bit 0-2 the op (0 copy, 1 fill,
 //         2 colour-key), the rest reserved.
-//   0x2c  BLIT_STATUS, read: bit 0 busy, bit 1 a blit has finished.
-//   0x30  BLIT_KEY, read and write: the colour-key colour.
+//   0x2c  BLIT_STATUS, read: bit 0 busy, bit 1 a blit has finished since the
+//         last start, bit 2 a start was refused.
+//   0x30  BLIT_KEY, read and write: the colour-key colour; a source pixel
+//         equal to it in bits 23 to 0 is not written.
 //   0x34  BLIT_PIX, read and write: the fill colour.
-//   0x38  BLIT_COUNT, read: pixels the last blit wrote.
+//   0x38  BLIT_COUNT, read: 256-bit words the last blit wrote, valid once it
+//         is done.
+//   0x3c  BLIT_STRIDE, read and write: bits 15 to 0 the destination's stride
+//         in bytes, 31 to 16 the source's, each a multiple of 4.
+// The descriptor registers -- DST, SRC, STRIDE, CTRL, KEY and PIX -- ignore
+// writes while a blit is running.
 //   0x18  PAL, read and write: a write sets palette entry bits 31 to 24 to
 //         the colour 0xRRGGBB in bits 23 to 0; it takes effect at once, a
 //         few pixel clocks later, and a write while the last is still
@@ -48,9 +60,11 @@
 // base_ack; vbl_tog toggles at every vertical blank, and LATE is copied
 // when that toggle arrives, the pixel side changing it only at the start of
 // a visible line, never in the blank.  PAL crosses the same way, through
-// pal_tog and pal_ack.
+// pal_tog and pal_ack.  A blit's start crosses to pclk the same way, by
+// blit_req_tog, and its end comes back by blit_ack_tog; the descriptor is
+// held still from before the toggle moves until the end comes back.
 module exts_video #(
-    parameter [31:0] ID_VALUE = 32'h54565632          // "TVV2": the 8-bit mode at 4x or 2x, and PAL
+    parameter [31:0] ID_VALUE = 32'h54565633          // "TVV3": the rectangle blitter
 ) (
     input  wire        clk,
     input  wire        resetn,
@@ -68,16 +82,18 @@ module exts_video #(
     output reg         mode8 = 1'b0,
     output reg         scale2 = 1'b0,
     // the blitter's descriptor, held here so a program can set one up
-    output reg  [24:0] blit_dst = 25'd0,
-    output reg  [24:0] blit_src = 25'd0,
-    output reg  [31:0] blit_len = 32'd0,
+    output reg  [27:0] blit_dst = 28'd0,       // pixel addresses: byte >> 2
+    output reg  [27:0] blit_src = 28'd0,
+    output reg  [13:0] blit_dstride = 14'd0,   // pixels
+    output reg  [13:0] blit_sstride = 14'd0,
+    output reg  [15:0] blit_w = 16'd0,
+    output reg  [15:0] blit_h = 16'd0,
     output reg  [2:0]  blit_op = 3'd0,
     output reg  [31:0] blit_key = 32'd0,
     output reg  [31:0] blit_pix = 32'd0,
-    output reg         blit_start = 1'b0,
-    input  wire        blit_busy,
-    input  wire        blit_done,
-    input  wire [31:0] blit_count,      // pixels the last blit wrote
+    output reg         blit_req_tog = 1'b0,
+    input  wire        blit_ack_tog,    // pclk
+    input  wire [31:0] blit_count,      // pclk, still once the blit is done
     output reg  [31:0] pal_data = 32'd0,
     output reg         pal_tog = 1'b0,
     input  wire        pal_ack,         // pix_clk
@@ -88,18 +104,18 @@ module exts_video #(
     input  wire        in_vbl,          // pix_clk
     input  wire [15:0] late             // pix_clk, still during the blank
 );
-    // Four bits: entry 76 added the blitter's eight registers as 4'd8 to 4'd15
+    // Five bits since entry 90 added BLIT_STRIDE.  Four bits: entry 76 added the blitter's eight registers as 4'd8 to 4'd15
     // and left this declaration at [2:0], so they truncated mod 8 and aliased
     // the video's own -- R_BDST onto R_CTRL, R_BKEY onto R_ID and R_BCNT onto
     // R_NONE.  A program reading the ID got blit_key, which resets to zero, and
     // writing BLIT_DST set the video's enable, mode8 and scale2 instead.
-    localparam [3:0] R_CTRL = 4'd0, R_STATUS = 4'd1, R_FRAMES = 4'd2,
-                     R_BASE = 4'd3, R_LATE = 4'd4, R_ID = 4'd5, R_PAL = 4'd6,
-                     R_BDST = 4'd8, R_BSRC = 4'd9, R_BLEN = 4'd10, R_BCTL = 4'd11,
-                     R_BSTAT = 4'd12, R_BKEY = 4'd13, R_BPIX = 4'd14, R_BCNT = 4'd15,
-                     R_NONE = 4'd7;
+    localparam [4:0] R_CTRL = 5'd0, R_STATUS = 5'd1, R_FRAMES = 5'd2,
+                     R_BASE = 5'd3, R_LATE = 5'd4, R_ID = 5'd5, R_PAL = 5'd6,
+                     R_BDST = 5'd8, R_BSRC = 5'd9, R_BSIZE = 5'd10, R_BCTL = 5'd11,
+                     R_BSTAT = 5'd12, R_BKEY = 5'd13, R_BPIX = 5'd14, R_BCNT = 5'd15,
+                     R_BSTR = 5'd16, R_NONE = 5'd7;
 
-    reg [3:0]  target = R_NONE;
+    reg [4:0]  target = R_NONE;
     reg        write = 1'b0;
     reg        pending = 1'b0;
     reg        error_second = 1'b0;
@@ -109,11 +125,32 @@ module exts_video #(
     reg [1:0]  ack_s = 2'd0, blank_s = 2'd0;
     reg [2:0]  pack_s = 3'd0;
 
+    // The blit's handshake: bwait from the accepted SIZE write until the
+    // engine's ack toggle comes back, kick for the one clock between that
+    // write and the request toggle moving.
+    (* async_reg = "true" *) reg [1:0] back_s = 2'd0;
+    reg        bwait = 1'b0, kick = 1'b0, bdone = 1'b0, berr = 1'b0;
+    wire       bfill = (blit_op == 3'd1);
+    // what a SIZE write would start, checked as it is written
+    wire [15:0] sz_w = hwdata[15:0], sz_h = hwdata[31:16];
+    wire       sz_bad = bwait || sz_w == 16'd0 || sz_h == 16'd0
+                     || (!bfill && blit_dst[2:0] != blit_src[2:0])
+                     || (!bfill && sz_h != 16'd1 && blit_dstride[2:0] != blit_sstride[2:0]);
+
     always @(posedge clk) begin
         vbl_s <= {vbl_s[1:0], vbl_tog};
         ack_s <= {ack_s[0], base_ack};
         blank_s <= {blank_s[0], in_vbl};
         pack_s <= {pack_s[1:0], pal_ack};
+        back_s <= {back_s[0], blit_ack_tog};
+        // the toggle moves a clock after the descriptor's last change
+        if (kick) begin
+            kick <= 1'b0;
+            blit_req_tog <= ~blit_req_tog;
+        end else if (bwait && blit_req_tog == back_s[1]) begin
+            bwait <= 1'b0;
+            bdone <= 1'b1;
+        end
         if (vbl_s[2] ^ vbl_s[1]) begin
             frames <= frames + 1'b1;
             late_r <= late;
@@ -133,12 +170,13 @@ module exts_video #(
                     16'h0018: target <= R_PAL;
                     16'h001c: target <= R_BDST;
                     16'h0020: target <= R_BSRC;
-                    16'h0024: target <= R_BLEN;
+                    16'h0024: target <= R_BSIZE;
                     16'h0028: target <= R_BCTL;
                     16'h002c: target <= R_BSTAT;
                     16'h0030: target <= R_BKEY;
                     16'h0034: target <= R_BPIX;
-                    16'h0038: target <= R_BCNT;
+                    16'h0038: target <= hwrite ? R_NONE : R_BCNT;
+                    16'h003c: target <= R_BSTR;
                     default:  target <= R_NONE;
                 endcase
                 write <= hwrite;
@@ -172,36 +210,53 @@ module exts_video #(
                     hrdata <= {2'b01, base_line, 5'd0};
                 end
                 R_BDST: begin
-                    // BASE[29:5]: the port is addressed in 256-bit words, so a
-                    // byte address becomes a word address here, as BASE does.
-                    if (write) blit_dst <= hwdata[29:5];
-                    hrdata <= {7'd0, blit_dst};
+                    if (write && !bwait) blit_dst <= hwdata[29:2];
+                    hrdata <= {2'b01, blit_dst, 2'b00};
                 end
                 R_BSRC: begin
-                    if (write) blit_src <= hwdata[29:5];
-                    hrdata <= {7'd0, blit_src};
+                    if (write && !bwait) blit_src <= hwdata[29:2];
+                    hrdata <= {2'b01, blit_src, 2'b00};
                 end
-                R_BLEN: begin
-                    // a write starts the blit; zero clears the done flag
-                    if (write)
-                        blit_len <= hwdata;
-                    hrdata <= blit_len;
+                R_BSTR: begin
+                    if (write && !bwait) begin
+                        blit_dstride <= hwdata[15:2];
+                        blit_sstride <= hwdata[31:18];
+                    end
+                    hrdata <= {blit_sstride, 2'b00, blit_dstride, 2'b00};
+                end
+                R_BSIZE: begin
+                    // a write starts the blit; zero clears done and error
+                    if (write && hwdata == 32'd0) begin
+                        if (!bwait) bdone <= 1'b0;
+                        berr <= 1'b0;
+                    end else if (write && sz_bad) begin
+                        berr <= 1'b1;
+                    end else if (write) begin
+                        blit_w <= sz_w;
+                        blit_h <= sz_h;
+                        bwait  <= 1'b1;
+                        kick   <= 1'b1;
+                        bdone  <= 1'b0;
+                        berr   <= 1'b0;
+                    end
+                    hrdata <= {blit_h, blit_w};
                 end
                 R_BCTL: begin
-                    if (write)
+                    if (write && !bwait)
                         blit_op <= hwdata[2:0];
                     hrdata <= {29'd0, blit_op};
                 end
-                R_BSTAT: hrdata <= {30'd0, blit_done, blit_busy};
+                R_BSTAT: hrdata <= {29'd0, berr, bdone, bwait};
                 R_BKEY: begin
-                    if (write) blit_key <= hwdata;
+                    if (write && !bwait) blit_key <= hwdata;
                     hrdata <= blit_key;
                 end
                 R_BPIX: begin
-                    if (write) blit_pix <= hwdata;
+                    if (write && !bwait) blit_pix <= hwdata;
                     hrdata <= blit_pix;
                 end
-                R_BCNT: hrdata <= blit_count;
+                // still while idle: the engine counts only while it runs
+                R_BCNT: hrdata <= bwait ? 32'd0 : blit_count;
                 R_LATE: hrdata <= {16'd0, late_r};
                 R_ID: hrdata <= ID_VALUE;
                 R_PAL: begin
@@ -229,8 +284,6 @@ module exts_video #(
         // and PAL the same way
         if (pending && target == R_PAL && write && pal_tog == pack_s[1])
             pal_tog <= ~pal_tog;
-        // the blit's start is one bus clock, taken while the length is written
-        blit_start <= pending && target == R_BLEN && write && hwdata != 32'd0;
         if (error_second)
             hready <= 1'b1;
 
@@ -243,7 +296,10 @@ module exts_video #(
             hready <= 1'b1;
             hresp <= 1'b0;
             enable <= 1'b0;
-            blit_start <= 1'b0;
+            bwait <= 1'b0;
+            kick <= 1'b0;
+            bdone <= 1'b0;
+            berr <= 1'b0;
             mode8 <= 1'b0;
             scale2 <= 1'b0;
             frames <= 32'd0;

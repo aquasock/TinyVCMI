@@ -43,7 +43,7 @@
 #define TV_VID_LATE    TV_VID_REG(0x10) /* lines shown before they were in */
 #define TV_VID_ID      TV_VID_REG(0x14) /* TV_VID_ID_VALUE */
 #define TV_VID_PAL     TV_VID_REG(0x18) /* {index, 0xRRGGBB} in the 8-bit mode */
-#define TV_VID_ID_VALUE  0x54565632u /* "TVV2": the 8-bit mode at 4x or 2x, and PAL */
+#define TV_VID_ID_VALUE  0x54565633u /* "TVV3": TVV2's video and the rectangle blitter */
 #define TV_VID_STATUS_VBLANK  0x01u
 #define TV_VID_STATUS_PENDING 0x02u
 #define TV_VID_STATUS_PAL     0x04u
@@ -59,28 +59,39 @@
 #define TV_VIDEO_BASE  0x7f000000u /* 16 MiB below the block RAM */
 
 /* The blitter (fpga/ae350_ddr3/blit_stream.v), in the same unit: a copy, a
- * fill and a colour-key blit between two places in the DDR3, on the 256-bit
- * port beside the video and the CPU.  BLIT_DST and BLIT_SRC take byte
- * addresses as BASE does and the hardware drops the low five bits; BLIT_LEN
- * counts 256-bit words, eight pixels each, so one 1280-pixel line is 160 and
- * a 1280x720 frame is 115,200.  Writing BLIT_LEN starts the blit and zero
- * clears the done flag.  The engine does not write the D-cache back: it reads
- * and writes the DDR3 itself, so call tv_dcache_wbinval first and expect the
- * destination's cached lines to be stale afterwards. */
+ * fill or a colour-key blit of a rectangle of 32-bit pixels between two places
+ * in the DDR3, on the 256-bit port beside the video and the CPU (core-log
+ * entry 90).  BLIT_DST and BLIT_SRC take the byte address of the rectangle's
+ * first pixel, a multiple of 4; BLIT_STRIDE the bytes from a row to the next,
+ * the destination's in bits 15:0 and the source's in 31:16; BLIT_SIZE the
+ * width in pixels in bits 15:0 and the height in rows in 31:16.  Writing
+ * BLIT_SIZE starts the blit; writing 0 clears DONE and ERR.
+ *
+ * The engine moves whole 256-bit words and masks the pixels outside the
+ * rectangle, so it has no lane shifter: unless the op is FILL, DST and SRC
+ * must sit at the same pixel of their 32-byte words (equal bits 4:2), and the
+ * two strides must agree in bits 4:2 when there is more than one row.  A
+ * start that breaks this, or comes while BUSY, or has only one of width and
+ * height zero, is refused and sets ERR.  The descriptor registers ignore
+ * writes while BUSY.
+ *
+ * The engine does not write the D-cache back: it reads and writes the DDR3
+ * itself, so call tv_dcache_wbinval first and expect the destination's cached
+ * lines to be stale afterwards. */
 #define TV_BLIT_DST    TV_VID_REG(0x1c)
 #define TV_BLIT_SRC    TV_VID_REG(0x20)
-#define TV_BLIT_LEN    TV_VID_REG(0x24)
+#define TV_BLIT_SIZE   TV_VID_REG(0x24) /* {height, width}; a write starts */
 #define TV_BLIT_CTRL   TV_VID_REG(0x28) /* bits 2:0 the op */
-#define TV_BLIT_STATUS TV_VID_REG(0x2c) /* bit 0 busy, bit 1 done */
-#define TV_BLIT_KEY    TV_VID_REG(0x30)
-#define TV_BLIT_PIX    TV_VID_REG(0x34)
-#define TV_BLIT_COUNT  TV_VID_REG(0x38) /* pixels the last blit wrote */
-/* STATUS bit 1 is the engine's `done`, and in the fabric it is a single pixel
- * clock's pulse with no latch behind it (fpga/ae350_ddr3/top.v wires
- * blit_stream's output straight to exts_video), so a program that polls for it
- * at the bus clock will miss it.  Wait on BUSY going low instead. */
+#define TV_BLIT_STATUS TV_VID_REG(0x2c) /* bit 0 busy, 1 done, 2 refused */
+#define TV_BLIT_KEY    TV_VID_REG(0x30) /* COLORKEY: source pixels equal in bits 23:0 are not written */
+#define TV_BLIT_PIX    TV_VID_REG(0x34) /* FILL: the colour */
+#define TV_BLIT_COUNT  TV_VID_REG(0x38) /* 256-bit words the last blit wrote */
+#define TV_BLIT_STRIDE TV_VID_REG(0x3c) /* {source, destination} bytes a row */
+/* BUSY rises in the write that starts the blit and falls once its last write
+ * is in the DDR3; DONE then holds until the next start. */
 #define TV_BLIT_STATUS_BUSY 0x01u
 #define TV_BLIT_STATUS_DONE 0x02u
+#define TV_BLIT_STATUS_ERR  0x04u
 #define TV_BLIT_OP_COPY     0u
 #define TV_BLIT_OP_FILL     1u
 #define TV_BLIT_OP_COLORKEY 2u
@@ -196,6 +207,40 @@ static inline void tv_dcache_restore(uint32_t saved)
 {
 	__asm__ volatile("csrw 0x7ca, %0" :: "r"(saved) : "memory");
 	__asm__ volatile("fence" ::: "memory");
+}
+
+/* Start a blit of a w x h rectangle.  dst and src are the byte addresses of
+ * the first pixels, the strides bytes a row; set TV_BLIT_PIX or TV_BLIT_KEY
+ * first for FILL and COLORKEY.  The caller owns the cache: see above. */
+static inline void tv_blit_start(uint32_t op, uint32_t dst, uint32_t dst_stride,
+				 uint32_t src, uint32_t src_stride,
+				 uint32_t w, uint32_t h)
+{
+	TV_BLIT_CTRL = op;
+	TV_BLIT_DST = dst;
+	TV_BLIT_SRC = src;
+	TV_BLIT_STRIDE = (src_stride << 16) | (dst_stride & 0xffffu);
+	TV_BLIT_SIZE = (h << 16) | (w & 0xffffu);   /* the write starts it */
+}
+
+/* Wait for the blit to finish and return the final STATUS: DONE set and ERR
+ * clear is a blit made. */
+static inline uint32_t tv_blit_wait(void)
+{
+	uint32_t status;
+
+	do
+		status = TV_BLIT_STATUS;
+	while (status & TV_BLIT_STATUS_BUSY);
+	return status;
+}
+
+static inline uint32_t tv_blit_rect(uint32_t op, uint32_t dst, uint32_t dst_stride,
+				    uint32_t src, uint32_t src_stride,
+				    uint32_t w, uint32_t h)
+{
+	tv_blit_start(op, dst, dst_stride, src, src_stride, w, h);
+	return tv_blit_wait();
 }
 
 static inline uint32_t tv_cycles(void)

@@ -174,27 +174,30 @@ module tb_blit_arb;
         end
     end
 
-    // ---- the blitter ------------------------------------------------------
-    reg          start = 1'b0;
-    reg  [24:0]  dst_addr = 25'h20000, src_addr = 25'h0000000;
-    reg  [31:0]  words = FRAME_WORDS;
+    // ---- the blitter: a 1280x720 page as one rectangle ---------------------
+    reg          req_tog = 1'b0;
+    reg  [27:0]  dst_px = 28'h20000 * 8, src_px = 28'd0;
+    reg  [13:0]  stride = 14'd1280;
+    reg  [15:0]  width = 16'd1280, height = 16'd720;
     reg  [2:0]   op = 3'd0;
     reg  [31:0]  fill_pix = 32'hff204060, key_pix = 32'd0;
-    wire         busy, done;
-    wire [31:0]  pixels, clocks;
+    wire         ack_tog, busy, done;
+    wire [31:0]  words, clocks;
 
     // DEPTH is named here rather than left to the module's default so that the
-    // bench measures the engine that ships; the default and this must agree.
-    // 4 is what ships: entry 87's 16-seed sweep showed that a deeper FIFO costs
-    // 44.6 MHz of pclk through `fq_d`'s read multiplexer, so the depth this
-    // bench reports 50.3 Mpx/s at is the one the board gets.
-    localparam integer DEPTH = 4;
+    // bench measures the engine that ships; top.v names 8 too.  Entry 87 held
+    // the first form at 4 because its flat FIFO's read multiplexer cost pclk
+    // at 16; the rectangle engine's FIFO is a RAM behind a head register
+    // (entry 90).
+    localparam integer DEPTH = 8;
 
     blit_stream #(.AW(25), .DEPTH(DEPTH)) blit (
         .clk(pclk), .rst(rst),
-        .start(start), .dst_addr(dst_addr), .src_addr(src_addr),
-        .words(words), .op(op), .fill_pix(fill_pix), .key_pix(key_pix),
-        .busy(busy), .done(done), .pixels(pixels), .clocks(clocks),
+        .req_tog(req_tog), .ack_tog(ack_tog),
+        .dst_px(dst_px), .src_px(src_px), .dst_stride(stride), .src_stride(stride),
+        .width(width), .height(height),
+        .op(op), .fill_pix(fill_pix), .key_pix(key_pix),
+        .busy(busy), .done(done), .words(words), .clocks(clocks),
         .d_valid(b_valid), .d_ready(b_ready), .d_we(b_we), .d_addr(b_addr),
         .d_wdata(b_wdata), .d_wmask(b_wmask),
         .d_rvalid(b_rvalid), .d_rdata(a_rdata));
@@ -209,12 +212,12 @@ module tb_blit_arb;
         rst = 1'b0;
         repeat (20) @(negedge pclk);
         $display("blitter copying a 1280x720 frame with scanout and CPU traffic on the same port");
-        @(negedge pclk); start = 1'b1; @(negedge pclk); start = 1'b0;
-        wait (done);
+        @(negedge pclk); req_tog = ~req_tog;
+        wait (ack_tog == req_tog);
         repeat (8) @(negedge pclk);   // let the last write reach the model
 
         ms  = clocks / 100.0e6 * 1000.0;
-        mpx = pixels / (clocks / 100.0e6) / 1e6;
+        mpx = 8.0 * words / (clocks / 100.0e6) / 1e6;
         bad = 0;
         for (k = 0; k < FRAME_WORDS; k = k + 1)
             if (arr[25'h20000 + k] !== pat(k)) bad = bad + 1;

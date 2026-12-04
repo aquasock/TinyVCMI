@@ -271,7 +271,11 @@ module rd_check #(
     // READs in flight: exp[j] is the READ marked j + 1 cycles ago
     // ------------------------------------------------------------------
     reg [31:0]  ex_v = 32'd0;       // a READ
-    reg [31:0]  ex_h = 32'd0;       // counted in hist
+    // counted in hist.  Bit 0 is fresh_q, so `fresh` ends at one flop:
+    // with a second copy beside ex_h it was the pclk critical path.
+    reg [31:1]  ex_h_hi = 31'd0;
+    reg         fresh_q = 1'b0;
+    wire [31:0] ex_h = {ex_h_hi, fresh_q};
     reg [255:0] ex_pat = 256'd0;    // its pattern, 8 bits each
     reg [351:0] ex_addr = 352'd0;   // its address, 11 bits each
     reg [95:0]  ex_rhi = 96'd0;     // the row's bits 3..1, 3 bits each
@@ -309,9 +313,9 @@ module rd_check #(
     end
     wire        distinct = prev_n == LAGS && prev_cur && prev_ok && !prev_mask[issue_idx];
 
-    reg fresh_r = 1'b0;
+    reg [31:0]  ex_v_d = 32'd0, ex_h_d = 32'd0;   // ex_v and ex_h, one cycle on
     always @(posedge pclk) begin
-        fresh_r <= fresh && !clr;
+        fresh_q <= fresh && !clr;
         // the four-lane compare's pair of selectors, one cycle on (hist
         // below).  Plain copies: at the edge an `arm` clears on they still
         // hold the last pre-arm cycle, which is why hit, m11 and m19 are
@@ -325,13 +329,13 @@ module rd_check #(
         ex_prev <= {ex_prev[31*PW-1:0], distinct, prev_idx};
         if (clr) begin
             ex_v <= 32'd0;
-            ex_h <= 32'd0;
+            ex_h_hi <= 31'd0;
             have_prev <= 1'b0;
             prev_n <= 4'd0;
             hist_n <= 16'd0;
         end else begin
             ex_v <= {ex_v[30:0], issue};
-            ex_h <= {ex_h[30:0], fresh};
+            ex_h_hi <= ex_h[30:0];
             if (issue) begin
                 prev_pat <= issue_pat;
                 have_prev <= 1'b1;
@@ -341,7 +345,7 @@ module rd_check #(
             end
             // counted a cycle late, from a flop: the expected pattern's
             // select and compare in front of the enable cost the Gowin control
-            if (fresh_r)
+            if (fresh_q)
                 hist_n <= hist_n + 16'd1;
         end
     end
@@ -351,7 +355,6 @@ module rd_check #(
     // ------------------------------------------------------------------
     reg [31:0]  hit = 32'd0;
     reg [31:0]  all_r = 32'd0;      // all four lanes held that READ's pattern
-    reg [31:0]  ex_v_d = 32'd0, ex_h_d = 32'd0;   // ex_v and ex_h, one cycle on
     reg [511:0] hcnt = 512'd0;
     integer j, hl;
     reg all_any;

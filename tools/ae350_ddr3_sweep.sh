@@ -31,6 +31,9 @@
 # tools/nextpnr_reuse.patch, which it refuses without.  Only placement is
 # reused, so routing still follows the seed and a clock on general routing can
 # still pass on one seed and fail on another; the gain is iteration speed.
+# REUSE_MIN (default 0.95) is reuse_place.py's --min-fraction.  Any RTL change
+# renumbers abc's LUTs design-wide while flops keep their names, so after an
+# edit about 0.8 is typical: the flops stay put and the LUTs are placed afresh.
 # Nothing here touches the board.  Run tools/sim_ae350_ddr3.sh and
 # tools/sim_ddr3_ctrl.sh first.
 set -uo pipefail
@@ -87,10 +90,10 @@ if [[ -n ${REUSE_FROM:-} ]]; then
     rsrc=${REUSE_FROM}
     grep -qa "placement reuse support" "$nextpnr_himbaechel" || {
         echo "refused: $nextpnr_himbaechel lacks tools/nextpnr_reuse.patch, and would" >&2
-        echo "  throw on a partially bound cluster; build it with tools/nextpnr_reuse.sh" >&2
+        echo "  throw on a partially bound cluster; build it as tools/nextpnr_reuse.patch's preamble says" >&2
         exit 1; }
     python3 "$root/tools/reuse_place.py" "$rsrc" "$out/ctrl.json" "$out/reuse.json" \
-        --cst "$ssrc/top.cst" || exit 1
+        --cst "$ssrc/top.cst" --min-fraction "${REUSE_MIN:-0.95}" || exit 1
     json="$out/reuse.json"
 fi
 # bus_clk must reach the AE350 through GB10 (TinyNES DEV-016) and the pixel

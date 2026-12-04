@@ -3089,3 +3089,46 @@ None.
 - User Test: N/A
 
 ---
+
+## 90 COMMIT Unreleased 2026-12-03T18:45:00-07:00
+
+#### Coming From:
+
+Unreleased b553c30
+
+#### Purpose:
+
+Replace the one-dimensional blitter with a two-dimensional rectangle engine whose returned-word queue can be deep without costing pclk, close its timing, and prove it on the board with a gate before any driver depends on it.
+
+#### Outcome:
+
+The engine works on the board and the picture is accepted, but it copies more slowly than the engine it replaces, which this entry records rather than hides. `fpga/ae350_ddr3/blit_stream.v` is now a rectangle engine: a descriptor of destination and source pixel addresses, separate destination and source strides, width and height, with copy, fill and key operations, row-edge byte masks, and a `DEPTH` 8 returned-word queue held in RAM and read out through a registered head, which is the shape entry 87 asked for. The bus side in `fpga/ae350_ddr3/exts_video.sv` reports ID `TVV3` (0x54565633), adds SIZE at 0x24 and STRIDE at 0x3c, refuses a zero size, mismatched source and destination word offsets or stride offsets, and a start while busy with STATUS bit 2, and hands the descriptor from bus_clk to pclk by a request and acknowledge toggle pair instead of a start pulse, so the crossing no longer depends on the two clocks' ratio; `top.v` is generated from `tools/ddr3_write.py` and `--check` matches. `tb_blit_stream.v` was rewritten as a random-rectangle bench at read latencies of 4 and 44 with four throttle patterns, with `MUT_NOKEY` and `MUT_NOEDGE` mutants that it catches, and `tb_blit_arb.v` drives a whole 1280x720 copy beside scanout and CPU traffic at 93.1 Mpx/s with 0 bad; `tools/sim_ae350_ddr3.sh` passed all 26 checks. Timing did not close at first: 29 fresh seeds of that netlist failed pclk, the best at 96.69 MHz, on a path through `fpga/ddr3_write/rd_check.v`'s `fresh` logic, which was shortened by registering it (`fresh_q` and `ex_h_hi`) with `tools/sim_rd_check.sh`'s benches byte-identical; that file also failed to elaborate in this iverilog because `ex_v_d` and `ex_h_d` were used before their declaration, now moved. Placement reuse onto the changed netlist was made to run by fixing three faults in the nextpnr fork, recorded with its build note in `tools/nextpnr_reuse.patch`, and `REUSE_MIN` was added to `tools/ae350_ddr3_sweep.sh`, but its results were poor (TOOL-082, revised). A fresh sweep of 14 seeds, `build/ae350/bl2d-f`, closed two: seed 10 at pclk 103.67 MHz, bus_clk 80.91, pix_clk 98.22 and core.rx.clk 61.09, and seed 11 at pclk 103.06, the other twelve between 88.93 and 99.21. Both passed `tools/ddr3_image_check.py --exact-lanes` against a vendor reference regenerated in this worktree, and `ae350_clock_check.py` showed bus_clk on GB10 at all four taps. Seed 10 carries three pix_clk hold violations, one in the HDMI encoder and two in `vpix.wsub`. Its `ctrl.bin`, SHA-256 `a2f686d2e011fad31a2502281ca619a809deeab5b29367c8d7b76f383707691b` from `ctrl.fs` `8f5e5245979fe0a9b64916629f34bfd531f80efab91a5828821fe7512dd44d0e`, was put on the card as `/root/cores/console138k/tinyvcmi-bl2d.bin`, leaving the default `tinyvcmi.bin` alone, and `tools/tang_vcmi_up.sh tinyvcmi-bl2d.bin` trained it with error 0, lanes 1111, 422 trials and `d 1 b 2`, and handed over. `firmware/apps/blit_test`, rewritten for the new registers, printed `TinyVCMI BLIT OK`: a whole page copied in 23.5 ms with 115,200 words of 115,200 and 0 bad, a page fill in 4.75 ms with 0 bad, 0 of 540 random rectangles wrong across all three operations, all four refusals writing nothing, a refused start while busy disturbing nothing, and a copy with the raster on in 26.8 ms with 0 bad. Its cost figures were copy 26.65 ms against `memcpy`'s 145.53, 5.5 times or 34.6 Mpx/s, and fill 6.30 ms against `memset`'s 35.93, 5.7 times or 146.2 Mpx/s. `firmware/apps/video_test` then ran its 60 s with 3,601 frames, 3,601 flips and LATE 0, and the user judged its colour bars on HDMI as perfect despite the hold report. The copy is the shortfall: entry 86's engine copied a page in 18.5 to 23.8 ms and 20.4 with the raster on, so the deeper engine is about a quarter slower on the board while its bench predicts nearly twice as fast, and by entry 87's rule that disagreement is a bench defect until proved otherwise. Fill runs at 146.2 Mpx/s, so the write path is not the limit. The cost is in reads, and a likely but unproven cause is that a copy alternates a read and a write word by word between pages 4 MiB apart, which the arb bench's fixed 44-clock model does not charge for: it is the same blind spot entry 89 found, a model that omits the real controller's row and turnaround costs. `firmware/sdl/SDL_tinyvcmivideo.c` now issues one engine call per rectangle, with the D-cache written back before the engine reads and invalidated after it writes. `firmware/include/tinyvcmi.h` carries the new register map and the `tv_blit_start`, `tv_blit_wait` and `tv_blit_rect` helpers. The driver is built into `sdl_test` but has not been run in VCMI. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and no settled log entry altered, and checked this entry's six sections in canonical order: a one-sentence Purpose, prose in Outcome and Next Steps, repository-relative paths in Files Modified, and allowed Status values. It also confirmed the log holds 90 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+Recover the copy rate before building on it, starting with the bench rather than the RTL. Give `tb_blit_arb.v`'s port model a row-switch and read-to-write turnaround cost calibrated so that it reproduces this board's 26.65 ms copy and 6.30 ms fill, since a model that agrees with the board on both is the only one worth optimising against. Then change the engine to issue reads and writes in runs of up to `DEPTH` words rather than alternating them word by word, and confirm the gain in simulation before spending a sweep on it. If pclk regresses, the next lever is `wr_core`'s `wnx`: register it as the decode of `wnext` to remove the nine-level enable and reset cone found on a reuse seed's critical path. That change was simulated identical but never built fresh. Close timing with fresh seeds of 14 at a time, not placement reuse, and judge any image by `firmware/apps/blit_test` and the user's look at `video_test`. In parallel, stage 4 of the plan remains: rebuild VCMI with the new SDL driver and measure its frame rate with the engine on and off. This needs `build/vcmi`, `build/deps` and `build/toolchain`, which are absent. The result decides whether sprite acceleration is worth building. Audio remains deferred at the operator's direction.
+
+#### Files Modified:
+
+- firmware/apps/blit_test/main.c
+- firmware/include/tinyvcmi.h
+- firmware/sdl/SDL_tinyvcmivideo.c
+- fpga/ae350_ddr3/ae350_sys.sv
+- fpga/ae350_ddr3/blit_stream.v
+- fpga/ae350_ddr3/exts_video.sv
+- fpga/ae350_ddr3/tb_blit_arb.v
+- fpga/ae350_ddr3/tb_blit_stream.v
+- fpga/ae350_ddr3/top.v
+- fpga/ddr3_write/rd_check.v
+- tools/ae350_ddr3_sweep.sh
+- tools/ddr3_write.py
+- tools/nextpnr_reuse.patch
+- tools/sim_ae350_ddr3.sh
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
