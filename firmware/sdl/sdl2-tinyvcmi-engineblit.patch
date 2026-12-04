@@ -1,0 +1,45 @@
+--- a/src/cpuinfo/SDL_cpuinfo.c
++++ b/src/cpuinfo/SDL_cpuinfo.c
+@@ -948,6 +948,12 @@
+         CPU_calcCPUIDFeatures();
+         SDL_CPUFeatures = 0;
+         SDL_SIMDAlignment = sizeof(void *); /* a good safe base value */
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++        /* TinyVCMI: surfaces' pixels on 32-byte boundaries, the DDR3
++           blitter's word, so the engine can take copies between them
++           (SDL_TinyVCMIEngineCopy in firmware/sdl/SDL_tinyvcmivideo.c). */
++        SDL_SIMDAlignment = 32;
++#endif
+         if (CPU_haveRDTSC()) {
+             SDL_CPUFeatures |= CPU_HAS_RDTSC;
+         }
+--- a/src/video/SDL_blit_copy.c
++++ b/src/video/SDL_blit_copy.c
+@@ -88,6 +88,11 @@
+ }
+ #endif /* __MMX__ */
+ 
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++int SDL_TinyVCMIEngineCopy(void *dst, int dst_pitch, const void *src, int src_pitch,
++                           int w, int h);
++#endif
++
+ void SDL_BlitCopy(SDL_BlitInfo *info)
+ {
+     SDL_bool overlap;
+@@ -127,6 +132,15 @@
+         return;
+     }
+ 
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++    /* TinyVCMI: a large enough copy between 32-bit pixels goes to the DDR3
++       blitter when it can take it (firmware/sdl/SDL_tinyvcmivideo.c). */
++    if (info->dst_fmt->BytesPerPixel == 4 &&
++        SDL_TinyVCMIEngineCopy(dst, dstskip, src, srcskip, info->dst_w, h) == 0) {
++        return;
++    }
++#endif
++
+ #ifdef __SSE__
+     if (SDL_HasSSE() &&
+         !((uintptr_t)src & 15) && !(srcskip & 15) &&

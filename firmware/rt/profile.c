@@ -41,6 +41,11 @@ extern volatile unsigned long tv_video_vsync_timeouts __attribute__((weak));
 extern volatile unsigned long tv_video_blit_calls __attribute__((weak));
 extern volatile unsigned long tv_video_blit_px __attribute__((weak));
 extern volatile unsigned long tv_video_blit_fail __attribute__((weak));
+extern volatile unsigned long tv_video_sblit_calls __attribute__((weak));
+extern volatile unsigned long tv_video_sblit_px __attribute__((weak));
+extern volatile unsigned long tv_video_sblit_small_px __attribute__((weak));
+extern volatile unsigned long tv_video_sblit_align_px __attribute__((weak));
+extern volatile unsigned long tv_video_skey_px __attribute__((weak));
 uint32_t tv_prof_ra;
 
 void tv_profile_vector(void);
@@ -134,6 +139,20 @@ static void dump(void)
 	tv_put_dec(&tv_video_blit_px ? (uint32_t)tv_video_blit_px : 0);
 	tv_put_char('/');
 	tv_put_dec(&tv_video_blit_fail ? (uint32_t)tv_video_blit_fail : 0);
+	/* the program's own surface copies (SDL_BlitCopy) and keyed blits
+	   (BlitNtoNKey): calls and pixels the blitter moved, and pixels left to
+	   the A25 as too small to be worth it or at alignments the engine cannot
+	   take; skey= is the keyed share of the pixels moved */
+	tv_put_str(" sblit=");
+	tv_put_dec(&tv_video_sblit_calls ? (uint32_t)tv_video_sblit_calls : 0);
+	tv_put_char('/');
+	tv_put_dec(&tv_video_sblit_px ? (uint32_t)tv_video_sblit_px : 0);
+	tv_put_char('/');
+	tv_put_dec(&tv_video_sblit_small_px ? (uint32_t)tv_video_sblit_small_px : 0);
+	tv_put_char('/');
+	tv_put_dec(&tv_video_sblit_align_px ? (uint32_t)tv_video_sblit_align_px : 0);
+	tv_put_str(" skey=");
+	tv_put_dec(&tv_video_skey_px ? (uint32_t)tv_video_skey_px : 0);
 	/* the card cache: blocks held, block hits and misses, STATs kept */
 	tv_put_str(" cache=");
 	tv_put_dec(cs.cache_blocks);

@@ -401,6 +401,7 @@ struct tv_mutex {
 	struct tv_thread *owner;
 	unsigned count;
 	int type;
+	unsigned waiters;	/* threads polling for it; see pthread_mutex_unlock */
 };
 
 static struct tv_mutex *mutex_of(pthread_mutex_t *m)
@@ -496,11 +497,17 @@ static int lock_until(pthread_mutex_t *m, const struct timespec *until)
 
 	if (!x)
 		return ENOMEM;
-	while ((rc = take(x)) == EBUSY) {
-		if (past(until))
-			return ETIMEDOUT;
+	if ((rc = take(x)) != EBUSY)
+		return rc;
+	x->waiters++;
+	do {
+		if (past(until)) {
+			rc = ETIMEDOUT;
+			break;
+		}
 		tv_thread_yield();
-	}
+	} while ((rc = take(x)) == EBUSY);
+	x->waiters--;
 	return rc;
 }
 
@@ -538,8 +545,16 @@ int pthread_mutex_unlock(pthread_mutex_t *m)
 
 	if (!x || x->owner != cur)
 		return EPERM;
-	if (--x->count == 0)
+	if (--x->count == 0) {
 		x->owner = NULL;
+		/* Hand the mutex over: a thread that unlocks and locks again
+		 * without waiting in between -- VCMI's main loop round its
+		 * interface mutex -- would otherwise keep it from a waiter for
+		 * good, as nothing preempts it.  The yield runs the whole ring,
+		 * so every waiter polls once before the unlocker goes on. */
+		if (x->waiters)
+			tv_thread_yield();
+	}
 	return 0;
 }
 
@@ -654,8 +669,12 @@ static int wait_until(pthread_cond_t *c, pthread_mutex_t *m,
 		}
 		tv_thread_yield();
 	}
-	while (mx->owner)
-		tv_thread_yield();
+	if (mx->owner) {
+		mx->waiters++;
+		while (mx->owner)
+			tv_thread_yield();
+		mx->waiters--;
+	}
 	mx->owner = cur;
 	mx->count = count;
 	return rc;

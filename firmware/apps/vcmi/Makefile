@@ -14,12 +14,19 @@ RT_THREADS := 1
 
 # VCMI's command line, and the sampling profiler (firmware/rt/profile.c):
 #   make VCMI_ARGS="--testmap Maps/x.h3m --onlyAI" PROFILE_HZ=1000 PROFILE_MS=60000
-# PROFILE_HZ 0 leaves it off.  Changing either rebuilds main.cpp.
-VCMI_ARGS  ?= --nointro
-PROFILE_HZ ?= 0
-PROFILE_MS ?= 60000
-CPPFLAGS   += -DTV_VCMI_ARGS='"$(VCMI_ARGS)"' -DTV_PROFILE_HZ=$(PROFILE_HZ) \
-              -DTV_PROFILE_MS=$(PROFILE_MS)
+# PROFILE_HZ 0 leaves it off.  VIDEO_CHECK=1 has the video driver compare its
+# two pages at every present and log TVCHK where they differ outside what was
+# drawn (firmware/sdl/SDL_tinyvcmivideo.c); slow, for finding faults.
+# SURFACE_BLIT=0 keeps SDL's surface copies on the A25 instead of the blitter.
+# Changing any of them rebuilds main.cpp.
+VCMI_ARGS   ?= --nointro
+PROFILE_HZ  ?= 0
+PROFILE_MS  ?= 60000
+VIDEO_CHECK ?= 0
+SURFACE_BLIT ?= 1
+CPPFLAGS    += -DTV_VCMI_ARGS='"$(VCMI_ARGS)"' -DTV_PROFILE_HZ=$(PROFILE_HZ) \
+               -DTV_PROFILE_MS=$(PROFILE_MS) -DTV_VIDEO_CHECK=$(VIDEO_CHECK) \
+               -DTV_SURFACE_BLIT=$(SURFACE_BLIT)
 
 app_dir := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 TOP     := $(abspath $(app_dir)/../../..)

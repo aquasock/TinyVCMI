@@ -13,10 +13,11 @@
 #                                  (firmware/sdl/SDL_trace_tinyvcmi.c); build
 #                                  it into its own DIR, never build/sdl
 #
-# Fetches the release tarball if it is not already there, applies the four
+# Fetches the release tarball if it is not already there, applies the
 # patches in firmware/sdl (RISC-V atomics as LR/SC, dynamic API off for bare
-# metal, the tinyvcmi driver's bootstrap entry, and the software renderer's
-# zero-copy streaming texture),
+# metal, the tinyvcmi driver's bootstrap entry, the software renderer's
+# zero-copy streaming texture and double buffer, and the surface copies and
+# keyed blits handed to the DDR3 blitter),
 # compiles SDL's own source list with the TinyVCMI SDL_config, and archives
 # libSDL2.a.  Nothing is written outside OUT_DIR; the tarball is not committed
 # (build/ is ignored) and the fetch is pinned to one release.
@@ -70,6 +71,12 @@ sdl=SDL2-$ver
      echo "$sdl has an old spinlock patch; delete $out/$sdl" >&2
      exit 1
  fi
+ # The double-buffer patch kept one dirty bounding box before entry 91; a tree
+ # patched with it must be re-extracted, since the new one would not apply.
+ if grep -qF "TinyVCMI: the frame's dirty rectangle -" src/render/software/SDL_render_sw.c; then
+     echo "$sdl has the old one-rectangle double-buffer patch; delete $out/$sdl" >&2
+     exit 1
+ fi
  apply_once "$root/firmware/sdl/sdl2-riscv-atomics.patch" \
             '"1: lw      %2, 0(%3)' src/atomic/SDL_spinlock.c
  apply_once "$root/firmware/sdl/sdl2-baremetal-dynapi.patch" \
@@ -79,9 +86,13 @@ sdl=SDL2-$ver
  apply_once "$root/firmware/sdl/sdl2-tinyvcmi-zerocopy.patch" \
             'TinyVCMI: a streaming texture' src/render/software/SDL_render_sw.c
  apply_once "$root/firmware/sdl/sdl2-tinyvcmi-doublebuffer.patch" \
-            'TinyVCMI: the frame'"'"'s dirty rectangle' src/render/software/SDL_render_sw.c
+            'TinyVCMI: the frame'"'"'s dirty rectangles' src/render/software/SDL_render_sw.c
  apply_once "$root/firmware/sdl/sdl2-tinyvcmi-dirtyblit.patch" \
-            'TinyVCMI: the display is double-buffered' src/video/SDL_surface.c) || exit 1
+            'TinyVCMI: the display is double-buffered' src/video/SDL_surface.c
+ apply_once "$root/firmware/sdl/sdl2-tinyvcmi-engineblit.patch" \
+            'TinyVCMI: a large enough copy' src/video/SDL_blit_copy.c &&
+ apply_once "$root/firmware/sdl/sdl2-tinyvcmi-enginekey.patch" \
+            'TinyVCMI: a large enough keyed blit' src/video/SDL_blit_N.c) || exit 1
 
 port=$root/firmware/sdl
 march=${SDL_MARCH:-rv32imc_zicsr_zifencei}

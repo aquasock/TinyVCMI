@@ -46,7 +46,7 @@
 /* Two pages, flipped at vertical blank (the runtime reserves 16 MiB for frame
    buffers below the block RAM).  VCMI always draws into page 0; the raster
    shows page 0 once a frame is drawn and page 1 in between, and page 1 is
-   brought level with page 0 by copying only the rectangle SDL says changed,
+   brought level with page 0 by copying only the rectangles SDL says changed,
    which it has time for because it runs while page 1 is off screen.  Drawing
    therefore never happens into the page on screen, so a part-drawn update
    cannot show.  The single buffer before this let the main menu's buttons be
@@ -57,13 +57,12 @@ static uint8_t *const page[2] = {
 };
 static int shown = 0;   /* the raster has been started */
 static int draw = 0;    /* the page the program draws into */
-static int stale[2];    /* the page was not made level with the last frame */
-static int last_full;   /* the last frame repainted the whole screen */
 #define PAGE_BYTES (TV_VID_STRIDE * TV_VID_HEIGHT)
 
-/* sdl2-tinyvcmi-doublebuffer.patch: the rectangle drawn since the last
-   present, or false when nothing was drawn. */
-extern SDL_bool SDL_TinyVCMIDirtyRect(SDL_Rect *out);
+/* sdl2-tinyvcmi-doublebuffer.patch: up to max rectangles drawn since the last
+   present, cleared; returns how many, 0 when nothing was drawn. */
+#define DIRTY_MAX 8
+extern int SDL_TinyVCMIDirtyRects(SDL_Rect *out, int max);
 /* Point every surface made over the page's memory at another page. */
 extern void SDL_TinyVCMIRebase(void *from, void *to, int pitch);
 /* sdl2-tinyvcmi-dirtyblit.patch: the blit and fill entry points mark the
@@ -343,9 +342,8 @@ static void flip_wait(void)
  * cache written back and invalidated, and the present below does that before
  * its first copy and leaves it empty until the copies are done.
  */
-/* A whole 1280x720 page with the raster on, and the first frame after a full
-   repaint carries up to four rectangles more: 100 ms is far past a slow frame
-   and still far short of a hang. */
+/* A whole 1280x720 page with the raster on is about 27 ms: 100 ms is far past
+   a slow copy and still far short of a hang. */
 #define BLIT_WAIT_CYCLES (TV_CORE_HZ / 10u)   /* 100 ms */
 
 /* Calls, pixels and failures the engine has taken, reported by the runtime's
@@ -357,6 +355,27 @@ volatile unsigned long tv_video_blit_fail;
    blitter or it refused the start, 2 it stayed busy past the limit, 3 it
    finished with a word count other than the rectangle's. */
 volatile unsigned long tv_video_blit_reason;
+
+/* A line of its own that engine_sync dirties and reads back. */
+static volatile uint32_t sync_line[8] __attribute__((aligned(32)));
+
+/* Make the DDR3 hold what the A25 wrote before the engine reads it.  The
+ * write-back alone is not enough: the bridge posts the A25's writes into its
+ * queue (AE350-009, docs/ahb-bridge-design.md section 3.2) and answers at once,
+ * and the engine reads the DDR3 through its own port, so a copy started right
+ * after the write-back read the source as it was before it -- a battlefield
+ * with its creatures missing, every other frame (core-log entry 91).  The
+ * queue keeps program order, and a write drops the bridge's copy of its line,
+ * so reading back a line just written back is a read that queues behind every
+ * write-back before it; the fence holds the engine's start until it returns. */
+static void engine_sync(void)
+{
+    sync_line[0]++;
+    tv_dcache_wbinval();
+    __asm__ volatile("fence" ::: "memory");
+    (void)sync_line[0];
+    __asm__ volatile("fence" ::: "memory");
+}
 
 /* The engine did not answer to one copy: stop asking it, and let the A25 copy
    from then on rather than risk a half-written page every present. */
@@ -431,28 +450,208 @@ static void copy_rect(uint8_t *dst, const uint8_t *src, const SDL_Rect *r)
     copy_area(dst, src, r->x, r->y, r->w, r->h);
 }
 
-/* Copy everything a rectangle leaves out: what a frame did not redraw still
-   has to match the frame before it.  That is at most four rectangles: the
-   bands above and below it, and its rows' margins to the left and right. */
-static void copy_complement(uint8_t *dst, const uint8_t *src, const SDL_Rect *r)
-{
-    const int right = r->x + r->w;
+/* ---------------------------------------------------------- surface copies
+ *
+ * SDL_BlitCopy -- the program's opaque copies between 32-bit surfaces, which
+ * is how VCMI puts its battlefield, its map and its windows on the screen --
+ * hands its copies here first (sdl2-tinyvcmi-engineblit.patch).  In a battle
+ * they were 36 per cent of the A25's time, all of it SDL_memcpy (core-log
+ * entry 91).  The engine takes a copy when both sides are in the DDR3, sit at
+ * the same pixel of their 32-byte words and have strides equal in their low
+ * five bits; SDL's surfaces are 32-byte aligned for it (the same patch).
+ * BlitNtoNKey's keyed blits between 32-bit pixels come here the same way
+ * for the engine's COLORKEY op (sdl2-tinyvcmi-enginekey.patch): they drew
+ * VCMI's 24-bit pictures, once converted at load, a byte at a time.
+ *
+ * The D-cache is written back and invalidated before every start, for the
+ * same reasons as the page copies above, and it is a whole-cache operation, so
+ * a copy below SBLIT_MIN_PX stays on the A25, where it is cheaper. */
+#define SBLIT_MIN_PX 4096u
 
-    copy_area(dst, src, 0, 0, (int)TV_VID_WIDTH, r->y);
-    copy_area(dst, src, 0, r->y + r->h, (int)TV_VID_WIDTH,
-              (int)TV_VID_HEIGHT - (r->y + r->h));
-    copy_area(dst, src, 0, r->y, r->x, r->h);
-    copy_area(dst, src, right, r->y, (int)TV_VID_WIDTH - right, r->h);
+/* Set by the program to keep its surface copies on the A25 (an A/B switch). */
+int tv_video_sblit_off;
+volatile unsigned long tv_video_sblit_calls;
+volatile unsigned long tv_video_sblit_px;
+volatile unsigned long tv_video_sblit_small_px;
+volatile unsigned long tv_video_sblit_align_px;
+volatile unsigned long tv_video_skey_px;
+
+/* Blit w x h 32-bit pixels with the engine, COPY or COLORKEY.  Returns 0
+   when the blit is in the DDR3, nonzero when the caller must make it. */
+static int engine_rect(uint32_t op, uint32_t key, void *dst, int dst_pitch,
+                       const void *src, int src_pitch, int w, int h)
+{
+    const uint32_t d = (uint32_t)(uintptr_t)dst, s = (uint32_t)(uintptr_t)src;
+    const unsigned long px = (unsigned long)w * (unsigned long)h;
+    uint32_t give_up, status, want;
+
+    if (blit_dead || tv_video_sblit_off || w <= 0 || h <= 0) {
+        return 1;
+    }
+    if (px < SBLIT_MIN_PX) {
+        tv_video_sblit_small_px += px;
+        return 1;
+    }
+    if ((d & 0xc0000003u) != 0x40000000u || (s & 0xc0000003u) != 0x40000000u ||
+        ((d ^ s) & 0x1cu) != 0 || w > 0xffff || h > 0xffff ||
+        dst_pitch <= 0 || src_pitch <= 0 || dst_pitch > 0xfffc || src_pitch > 0xfffc ||
+        ((dst_pitch | src_pitch) & 3) != 0 ||
+        (h > 1 && ((dst_pitch ^ src_pitch) & 0x1c) != 0) ||
+        TV_VID_ID != TV_VID_ID_VALUE) {
+        tv_video_sblit_align_px += px;
+        return 1;
+    }
+    /* The source's newest pixels are in the cache, and the destination's
+       cached lines would be written back over the copy later. */
+    engine_sync();
+    TV_BLIT_KEY = key;
+    tv_blit_start(op, d, (uint32_t)dst_pitch, s, (uint32_t)src_pitch,
+                  (uint32_t)w, (uint32_t)h);
+    give_up = tv_cycles() + BLIT_WAIT_CYCLES;
+    while ((status = TV_BLIT_STATUS) & TV_BLIT_STATUS_BUSY) {
+        if ((int32_t)(tv_cycles() - give_up) > 0) {
+            tv_video_blit_reason = 2;
+            goto failed;
+        }
+    }
+    if ((status & (TV_BLIT_STATUS_DONE | TV_BLIT_STATUS_ERR)) != TV_BLIT_STATUS_DONE) {
+        tv_video_blit_reason = 1;
+        goto failed;
+    }
+    want = (((d >> 2) & 7u) + (uint32_t)w - 1u) / 8u + 1u;
+    if (TV_BLIT_COUNT != want * (uint32_t)h) {
+        tv_video_blit_reason = 3;
+        goto failed;
+    }
+    /* Anything that ran during the wait (a thread switch, the profiler) may
+       have brought the destination's old lines back into the cache. */
+    tv_dcache_wbinval();
+    tv_video_sblit_calls++;
+    tv_video_sblit_px += px;
+    if (op == TV_BLIT_OP_COLORKEY) {
+        tv_video_skey_px += px;
+    }
+    return 0;
+failed:
+    /* A copy the engine did not finish may be part-written: the caller
+       makes it whole on the A25, and nothing goes to the engine again. */
+    tv_video_blit_fail++;
+    blit_dead = 1;
+    return 1;
+}
+
+int SDL_TinyVCMIEngineCopy(void *dst, int dst_pitch, const void *src, int src_pitch,
+                           int w, int h)
+{
+    return engine_rect(TV_BLIT_OP_COPY, 0, dst, dst_pitch, src, src_pitch, w, h);
+}
+
+/* SDL's BlitNtoNKey hands its keyed blits between 32-bit pixels here
+   (sdl2-tinyvcmi-enginekey.patch): source pixels equal to key in bits 23:0
+   are left out, as SDL leaves them. */
+int SDL_TinyVCMIEngineKey(void *dst, int dst_pitch, const void *src, int src_pitch,
+                          int w, int h, uint32_t key)
+{
+    return engine_rect(TV_BLIT_OP_COLORKEY, key, dst, dst_pitch, src, src_pitch, w, h);
+}
+
+/* Diagnostic, off unless the program sets it before its first present: every
+   present compares the two pages and logs a TVCHK line wherever they differ
+   where the bookkeeping says they cannot -- outside the frame's dirty
+   rectangle (drawing nobody marked) or inside a copy just made (a copy that
+   did not land).  Two whole-page reads a present: for finding faults only. */
+int tv_video_check;
+static unsigned long check_reports;
+
+/* How many pixels differ between the pages inside `in`, leaving out those
+   inside `out` (NULL for none), and their bounding box. */
+static unsigned long page_diff(const SDL_Rect *in, const SDL_Rect *out, SDL_Rect *box)
+{
+    unsigned long n = 0;
+    int x0 = (int)TV_VID_WIDTH, y0 = (int)TV_VID_HEIGHT, x1 = -1, y1 = -1;
+    int x, y;
+
+    for (y = in->y; y < in->y + in->h; y++) {
+        const uint32_t *a = (const uint32_t *)(page[0] + (size_t)y * TV_VID_STRIDE);
+        const uint32_t *b = (const uint32_t *)(page[1] + (size_t)y * TV_VID_STRIDE);
+        const int skip = out && y >= out->y && y < out->y + out->h;
+
+        for (x = in->x; x < in->x + in->w; x++) {
+            if (skip && x >= out->x && x < out->x + out->w) {
+                x = out->x + out->w - 1;
+                continue;
+            }
+            if (a[x] != b[x]) {
+                n++;
+                if (x < x0) x0 = x;
+                if (x > x1) x1 = x;
+                if (y < y0) y0 = y;
+                if (y > y1) y1 = y;
+            }
+        }
+    }
+    box->x = x0;
+    box->y = y0;
+    box->w = x1 - x0 + 1;
+    box->h = y1 - y0 + 1;
+    /* The reads left clean lines of both pages in the D-cache, and the engine
+       may write either page next. */
+    tv_dcache_wbinval();
+    return n;
+}
+
+static void page_check(const char *what, const SDL_Rect *in, const SDL_Rect *out,
+                       const SDL_Rect *dirty)
+{
+    SDL_Rect box;
+    unsigned long n = page_diff(in, out, &box);
+
+    if (n && check_reports++ < 400) {
+        SDL_Log("TVCHK %s frame=%lu n=%lu box=%d,%d,%dx%d dirty=%d,%d,%dx%d",
+                what, tv_video_frames, n, box.x, box.y, box.w, box.h,
+                dirty ? dirty->x : -1, dirty ? dirty->y : -1,
+                dirty ? dirty->w : 0, dirty ? dirty->h : 0);
+    }
+}
+
+/* Clamp rectangles to the page, dropping empty ones, and give their bounding
+   box.  SDL's rectangles are already within the window, but a float rect can
+   round outside it.  Returns how many are left. */
+static int clamp_rects(SDL_Rect *r, int n, SDL_Rect *box)
+{
+    int i, k = 0, x1 = 0, y1 = 0;
+
+    box->x = (int)TV_VID_WIDTH;
+    box->y = (int)TV_VID_HEIGHT;
+    for (i = 0; i < n; i++) {
+        SDL_Rect c = r[i];
+        if (c.x < 0) { c.w += c.x; c.x = 0; }
+        if (c.y < 0) { c.h += c.y; c.y = 0; }
+        if (c.x + c.w > (int)TV_VID_WIDTH)  { c.w = (int)TV_VID_WIDTH  - c.x; }
+        if (c.y + c.h > (int)TV_VID_HEIGHT) { c.h = (int)TV_VID_HEIGHT - c.y; }
+        if (c.w <= 0 || c.h <= 0) {
+            continue;
+        }
+        r[k++] = c;
+        if (c.x < box->x) box->x = c.x;
+        if (c.y < box->y) box->y = c.y;
+        if (c.x + c.w > x1) x1 = c.x + c.w;
+        if (c.y + c.h > y1) y1 = c.y + c.h;
+    }
+    box->w = k ? x1 - box->x : 0;
+    box->h = k ? y1 - box->y : 0;
+    return k;
 }
 
 int TINYVCMI_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
                                      const SDL_Rect *rects, int numrects)
 {
-    SDL_Rect dirty;
-    int full;
+    static const SDL_Rect whole = { 0, 0, (int)TV_VID_WIDTH, (int)TV_VID_HEIGHT };
+    SDL_Rect drawn[2 * DIRTY_MAX], box, late_box;
+    int n, late, i;
     tv_video_frames++;
     (void)_this;
-    (void)rects;
+    (void)rects;   /* SDL's are the whole window; the patch keeps its own */
     (void)numrects;
     if (!window->surface || window->surface->pixels != page[draw]) {
         return SDL_SetError("TinyVCMI: window surface is not the draw page");
@@ -495,7 +694,7 @@ int TINYVCMI_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
        knows nothing about.  This is the write-back the copies below rely on;
        they do not flush again until the present is over, since a flush per row
        would cost more than the copy it published. */
-    tv_dcache_wbinval();
+    engine_sync();
 
     if (!shown) {
         /* Both pages start level, so the first interval on page 1 shows the
@@ -506,63 +705,52 @@ int TINYVCMI_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
         TV_VID_CTRL = 1;
         shown = 1;
         draw = 0;
-        stale[0] = stale[1] = 0;
-        last_full = 1;      /* the first frame is the whole screen */
-        (void)SDL_TinyVCMIDirtyRect(&dirty);   /* the first frame is the whole screen */
+        (void)SDL_TinyVCMIDirtyRects(drawn, DIRTY_MAX);   /* the first frame is the whole screen */
         return 0;
     }
 
-    if (!SDL_TinyVCMIDirtyRect(&dirty)) {
+    n = clamp_rects(drawn, SDL_TinyVCMIDirtyRects(drawn, DIRTY_MAX), &box);
+    if (n == 0) {
+        if (tv_video_check) {
+            page_check("unshown", &whole, NULL, NULL);
+        }
         return 0;                        /* nothing was drawn: nothing to show */
     }
-    /* Clamp to the page; SDL's rectangles are already within the window, but a
-       float rect can round outside it. */
-    if (dirty.x < 0) { dirty.w += dirty.x; dirty.x = 0; }
-    if (dirty.y < 0) { dirty.h += dirty.y; dirty.y = 0; }
-    if (dirty.x + dirty.w > (int)TV_VID_WIDTH)  { dirty.w = (int)TV_VID_WIDTH  - dirty.x; }
-    if (dirty.y + dirty.h > (int)TV_VID_HEIGHT) { dirty.h = (int)TV_VID_HEIGHT - dirty.y; }
-    if (dirty.w <= 0 || dirty.h <= 0) {
-        return 0;
+    if (tv_video_check) {
+        page_check("unmarked", &whole, &box, &box);
     }
-
-    /* A frame that repainted the whole screen leaves nothing for the other
-       page to hold, so the copy below can be skipped for it.  99 per cent
-       rather than all of it: a full repaint's dirty rectangle is the window
-       minus whatever the window manager clipped. */
-    full = ((long)dirty.w * dirty.h) * 100 >= (long)TV_VID_WIDTH * TV_VID_HEIGHT * 99;
-
-    /* If the last frame was drawn over a page that was not level with the one
-       before it, and this frame did not repaint everything, the rest of this
-       page still shows the older frame: put the untouched pixels right before
-       showing it.  This costs a copy, and it happens only on the frame after
-       the screen stops repainting in full. */
-    if (stale[draw] && !full) {
-        copy_complement(page[draw], page[1 - draw], &dirty);
-        tv_dcache_wbinval();
-    }
-    stale[draw] = 0;
 
     /* Show the page just drawn: it holds the whole frame, so the raster never
        sees an update part drawn.  It stays on screen while the next frame is
        drawn into the other page, because the program is pointed at that one
-       below -- which is the saving: nothing is copied when the frame
-       repainted everything. */
+       below. */
     TV_VID_BASE = (uint32_t)(uintptr_t)page[draw];
     flip_wait();
 
-    /* Hand the next frame the other page.  Where the frame repainted
-       everything, the older content is about to be overwritten anyway and
-       copying 3.7 MB (AE350-010: 881.8 cycles a 32-byte line, 135 ms a
-       screen) buys nothing; where it did not, the other page is brought level
-       with what changed, which is what keeps a partial redraw correct. */
-    if (last_full) {
-        stale[1 - draw] = 1;
-    } else {
-        copy_rect(page[1 - draw], page[draw], &dirty);
-        tv_dcache_wbinval();
-        stale[1 - draw] = 0;
+    /* The wait yields, and VCMI presents outside its interface lock, so its
+       other threads may have drawn meanwhile -- the network thread redraws the
+       minimap and the resource bar -- into this page, now on screen.  Those
+       draws are carried over with the frame's, and must be written back
+       before the engine reads them. */
+    late = clamp_rects(drawn + n, SDL_TinyVCMIDirtyRects(drawn + n, DIRTY_MAX), &late_box);
+    if (late) {
+        engine_sync();
+        n += late;
     }
-    last_full = full;
+
+    /* Bring the other page level with this one wherever anything was drawn,
+       every frame.  This used to be skipped after a frame whose one dirty box
+       spanned 99 per cent of the screen, as if it had repainted everything;
+       a battle frame's box spans that with most of the screen untouched, and
+       the other page kept the adventure map's panels, shown every other frame
+       (entry 91). */
+    for (i = 0; i < n; i++) {
+        copy_rect(page[1 - draw], page[draw], &drawn[i]);
+    }
+    tv_dcache_wbinval();
+    if (tv_video_check) {
+        page_check("copy", &whole, NULL, &box);
+    }
 
     SDL_TinyVCMIRebase(page[draw], page[1 - draw], TV_VID_STRIDE);
     /* SDL's window surface is made by the video core, not by

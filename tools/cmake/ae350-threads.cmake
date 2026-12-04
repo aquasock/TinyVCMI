@@ -14,7 +14,13 @@
 
 get_filename_component(TV_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 set(TV_GCC "${TV_ROOT}/build/toolchain/gcc-posix/bin/riscv-none-elf-")
-set(TV_XPACK "$ENV{HOME}/tools/xpack-riscv-none-elf-gcc-15.2.0-1/bin/riscv-none-elf-")
+# The xPack binutils sit in TANG_TOOLS, as for rt.mk and the build scripts.
+if(DEFINED ENV{TANG_TOOLS})
+  set(TV_TOOLS "$ENV{TANG_TOOLS}")
+else()
+  get_filename_component(TV_TOOLS "${TV_ROOT}/../Tang-Build/toolchain" ABSOLUTE)
+endif()
+set(TV_XPACK "${TV_TOOLS}/xpack-riscv-none-elf-gcc-15.2.0-1/bin/riscv-none-elf-")
 
 set(CMAKE_SYSTEM_NAME Generic)
 set(CMAKE_SYSTEM_PROCESSOR riscv32)

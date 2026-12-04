@@ -1,0 +1,36 @@
+--- a/src/video/SDL_blit_N.c
++++ b/src/video/SDL_blit_N.c
+@@ -2591,6 +2591,11 @@
+     }
+ }
+ 
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++int SDL_TinyVCMIEngineKey(void *dst, int dst_pitch, const void *src, int src_pitch,
++                          int w, int h, Uint32 key);
++#endif
++
+ static void BlitNtoNKey(SDL_BlitInfo *info)
+ {
+     int width = info->dst_w;
+@@ -2617,6 +2622,21 @@
+         Uint32 *src32 = (Uint32 *)src;
+         Uint32 *dst32 = (Uint32 *)dst;
+ 
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++        /* TinyVCMI: a large enough keyed blit between 32-bit pixels goes to
++           the DDR3 blitter's COLORKEY op when it can take it
++           (firmware/sdl/SDL_tinyvcmivideo.c).  The engine compares bits
++           23:0 with the key and copies the source pixel whole, alpha byte
++           included, where the loops below set it to the surface alpha;
++           VCMI's keyed sources are opaque. */
++        if ((srcfmt->Rmask | srcfmt->Gmask | srcfmt->Bmask) == 0x00FFFFFFu &&
++            (!dstfmt->Amask || info->a == 0xFF) &&
++            SDL_TinyVCMIEngineKey(dst, info->dst_pitch, src, info->src_pitch,
++                                  width, height, ckey) == 0) {
++            return;
++        }
++#endif
++
+         if (dstfmt->Amask) {
+             /* RGB->RGBA, SET_ALPHA */
+             Uint32 mask = ((Uint32)info->a) << dstfmt->Ashift;

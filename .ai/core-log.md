@@ -3132,3 +3132,44 @@ Recover the copy rate before building on it, starting with the bench rather than
 - User Test: PASS
 
 ---
+## 91 COMMIT Unreleased 2026-12-03T22:01:00-07:00
+
+#### Coming From:
+
+Unreleased ddffaa9
+
+#### Purpose:
+
+Put VCMI's drawing on entry 90's blitter and make its screens fast and free of flicker, measuring each cause on the board before fixing it.
+
+#### Outcome:
+
+The main menu now runs at 60 fps, VCMI's own cap, up from about 5.6, with no flicker and no cursor trail, and the user accepted it; the battle and the adventure map still flicker, which the user rejected, so this cycle ends partly done. The battle had run at 5.6 fps with `memcpy` from SDL's `SDL_BlitCopy` its largest cost, so `firmware/sdl/sdl2-tinyvcmi-engineblit.patch` hands copies of at least `SBLIT_MIN_PX` (4,096) pixels to the engine through `SDL_TinyVCMIEngineCopy` in `firmware/sdl/SDL_tinyvcmivideo.c`, with `engine_sync` closing a race between posted CPU writes and the engine's reads, and the battle rose to about 13 fps; `SURFACE_BLIT=0` in `firmware/apps/vcmi/Makefile` keeps those copies on the A25 for comparison. The flicker was chased through the double buffer, which now tracks up to eight dirty rectangles in `firmware/sdl/sdl2-tinyvcmi-doublebuffer.patch` and copies them to the other page at each present, and `VIDEO_CHECK=1` makes the driver compare both pages at every present and log `TVCHK` where they differ outside what was drawn. That check found VCMI writing pixels directly, bypassing SDL's blit and fill hooks, in paletted sprite blits, lines, borders, points, scaled blits and colour schemes, so `firmware/vcmi/vcmi-1.7.5-ae350.patch` now calls `CSDL_Ext::markDrawn` at each of them, after which the check reported no divergence. Captures still showed battle frames with the background but no creatures, because `ScreenHandler::presentScreenTexture` ran the cursor and `SDL_RenderPresent` outside `interfaceMutex` while the present yields waiting for the flip, so under `VCMI_TINYVCMI` both now run inside the lock; none of these changes removed the battle flicker, and the user judged some of them worse. The user then redirected the cycle to the main menu alone. Profiling it showed 47 to 74 percent of the time in SDL's byte-wise `BlitNtoNKey`, drawing Heroes III's 24-bit PCX pictures with a colour key onto the 32-bit screen, because `CMenuScreen::show` redrew the whole menu every frame. VCMI now converts such pictures to ARGB8888 at load in `CBitmapHandler`, keying them only if a pixel matches the key colour, and under `VCMI_TINYVCMI` the menu redraws only what changed except under a video or the credits. `firmware/sdl/sdl2-tinyvcmi-enginekey.patch` routes large same-format keyed blits to the engine's key operation through `SDL_TinyVCMIEngineKey`, and `firmware/rt/profile.c` counts them as `skey`, but no screen tested reached it, so that path is unproven on the board. Without the full redraw, the software cursor, drawn into the screen surface that the zero-copy texture aliases, left a trail, so `CursorSoftware` now saves the pixels under it before rendering and restores them after the present. The locked present then exposed a fault in `firmware/rt/pthread.c`: with no preemption, a mutex released and retaken without a wait in between was never won by a thread polling for it, so VCMI's main loop kept `interfaceMutex` from the network thread, and starting a scenario hung at "connecting" after "Port 3030 will be used". The earlier `vcmi91-lock` run died at the same point with "Disaster happened", which this most likely explains. An unlock now yields when the mutex has waiters, which runs every waiter once round the thread ring, and test 12 in `firmware/apps/thread_test/main.cpp` checks that a waiter gets in past such a thread; the board printed `TinyVCMI THREADS OK, 0 wrong`, the waiter winning after one round. `tools/cmake/ae350-threads.cmake` and `firmware/rt/rt.mk` now find the xPack binutils through `TANG_TOOLS`, and `tools/build_sdl2.sh` applies the two new SDL patches and refuses a tree carrying the old single-rectangle double buffer. The last build ran on `tinyvcmi-bl2d.bin` from entry 90, unchanged, as `vcmi91-fair.elf`, SHA-256 `2445a3042dd3178df2e870965a12f329a21e5a695df1be3ac7388804a37d11fd`, built with `PROFILE_HZ=1000 PROFILE_MS=30000 VIDEO_CHECK=0 SURFACE_BLIT=1`. It held the menu at 60.0 fps, connected and loaded the map, and ran the battle at 11.6 to 13.4 fps with about 400 engine copies of 444,800 pixels per 30 s window. The battle's samples were 18.9 percent in an unresolved C++ symbol, 8.9 in `engine_rect` waiting for the engine, 8.1 in `copy_area`, 7.4 in the scheduler's `check_guard` and 5.8 in `Blit1to4Key`, SDL's keyed blit of paletted sprites. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` unchanged and only this entry added, checked its six sections in canonical order with a one-sentence Purpose, prose in Outcome and Next Steps, repository-relative paths in Files Modified and allowed Status values, and confirmed the log holds 91 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+Fix the battle flicker before its speed, using the method that fixed the menu: one measured cause at a time on `vcmi91-fair.elf`'s base. Capture the battle and the adventure map over HDMI and classify each bad frame by what it lacks. Run one `VIDEO_CHECK=1` battle to see whether the pages still agree. A likely suspect is VCMI code that redraws the whole battlefield each frame and draws into the shown page from a thread that does not take `interfaceMutex`, which the menu's full redraw also once hid. Then profile the battle with `tools/profile_report.py` and `RISCV_NM` set, so that the 18.9 percent symbol is named. Consider making `SDL_TinyVCMIEngineCopy` asynchronous so the A25 is not idle in `engine_rect`, and an 8-bit-to-ARGB conversion at load for paletted sprites, which would let their keyed blits reach the engine's key operation. Entry 90's slow engine copy and the lost read in the known-issues memory both remain open. Audio stays deferred at the operator's direction.
+
+#### Files Modified:
+
+- firmware/apps/thread_test/main.cpp
+- firmware/apps/vcmi/Makefile
+- firmware/apps/vcmi/main.cpp
+- firmware/rt/profile.c
+- firmware/rt/pthread.c
+- firmware/rt/rt.mk
+- firmware/sdl/SDL_tinyvcmivideo.c
+- firmware/sdl/sdl2-tinyvcmi-doublebuffer.patch
+- firmware/sdl/sdl2-tinyvcmi-engineblit.patch
+- firmware/sdl/sdl2-tinyvcmi-enginekey.patch
+- firmware/vcmi/vcmi-1.7.5-ae350.patch
+- tools/build_sdl2.sh
+- tools/cmake/ae350-threads.cmake
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: FAIL
+
+---

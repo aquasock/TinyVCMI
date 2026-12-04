@@ -5,8 +5,8 @@
 // condition-variable queue, recursive_mutex, shared_mutex, thread_local with
 // per-thread values and destructors, call_once retried after a throw,
 // promise and future, sleep_for and wait_for against the cycle counter,
-// exceptions thrown and caught in threads, detached threads, and a thousand
-// create-join rounds that must not leak.
+// exceptions thrown and caught in threads, detached threads, a thousand
+// create-join rounds that must not leak, and a mutex handed to a waiter.
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -303,6 +303,31 @@ int main()
 		check("no leak", after.uordblks == before.uordblks);
 		std::printf("11. 1000 create-join rounds in %.1f ms, %d bytes in use before, %d after\n",
 			    ms, before.uordblks, after.uordblks);
+	}
+
+	// 12. A thread that unlocks and relocks without waiting in between --
+	// VCMI's main loop round its interface mutex, yielding only while it
+	// holds it -- must still let a waiter in.
+	{
+		std::mutex m;
+		std::atomic<bool> got{false};
+		int rounds = 0;
+		std::thread hog([&] {
+			while (!got.load() && rounds < 1000) {
+				std::lock_guard<std::mutex> g(m);
+				std::this_thread::yield();
+				rounds++;
+			}
+		});
+		std::this_thread::yield();	// the hog takes the mutex first
+		std::thread waiter([&] {
+			std::lock_guard<std::mutex> g(m);
+			got = true;
+		});
+		hog.join();
+		waiter.join();
+		check("mutex handed to a waiter", rounds < 1000);
+		std::printf("12. waiter got the mutex after %d hog rounds\n", rounds);
 	}
 
 	std::printf("hardware_concurrency %u\n", std::thread::hardware_concurrency());

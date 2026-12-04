@@ -121,7 +121,7 @@ ifeq ($(RT_HAS_A),)
 	    rm -f $@; exit 1; fi
 endif
 ifeq ($(RT_FPU),1)
-	@python3 $(ROOT)/tools/fcsr_hazard_scan.py $@ > $@.fcsr || \
+	@RISCV_OBJDUMP=$(OBJDUMP) python3 $(ROOT)/tools/fcsr_hazard_scan.py $@ > $@.fcsr || \
 	    { cat $@.fcsr >&2; echo "$@: an FP CSR write fed by a load (A25, core-log entry 52)" >&2; \
 	      rm -f $@; exit 1; }
 endif

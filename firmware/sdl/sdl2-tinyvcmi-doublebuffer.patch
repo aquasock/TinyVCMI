@@ -1,11 +1,11 @@
 --- a/src/render/software/SDL_render_sw.c
 +++ b/src/render/software/SDL_render_sw.c
-@@ -50,6 +50,181 @@
+@@ -50,6 +50,230 @@
      SDL_Surface *window;
  } SW_RenderData;
  
 +#ifdef SDL_VIDEO_DRIVER_TINYVCMI
-+/* ---- TinyVCMI: the frame's dirty rectangle -------------------------------
++/* ---- TinyVCMI: the frame's dirty rectangles ------------------------------
 + *
 + * firmware/sdl/SDL_tinyvcmivideo.c keeps two frame-buffer pages and flips
 + * them at vertical blank, so that VCMI never draws into the page the raster
@@ -15,14 +15,42 @@
 + * SDL's own present path reports the whole window (SW_RenderPresent calls
 + * SDL_UpdateWindowSurface), so the destinations are collected here instead,
 + * at the queue functions, which see every draw before it runs.
++ *
++ * They are kept as a few rectangles rather than one bounding box: a battle
++ * frame redraws the battlefield and the cursor, and a box around both and a
++ * widget at the screen's edge spans the screen while most of it is untouched
++ * (core-log entry 91).  Two rectangles merge when their union is no larger
++ * than the two together (one inside the other, or neighbours that line up);
++ * when the list is full, the new one merges with the rectangle it adds least
++ * area to.
 + */
-+static SDL_Rect tinyvcmi_dirty;
-+static SDL_bool tinyvcmi_dirty_any = SDL_FALSE;
++#define TINYVCMI_RECTS 8
++static SDL_Rect tinyvcmi_rects[TINYVCMI_RECTS];
++static int tinyvcmi_nrects = 0;
 +static SDL_Surface *SW_ActivateRenderer(SDL_Renderer *renderer);
++
++static long tinyvcmi_area(const SDL_Rect *r)
++{
++    return (long)r->w * (long)r->h;
++}
++
++static SDL_Rect tinyvcmi_union(const SDL_Rect *a, const SDL_Rect *b)
++{
++    SDL_Rect u;
++    const int x1 = SDL_max(a->x + a->w, b->x + b->w);
++    const int y1 = SDL_max(a->y + a->h, b->y + b->h);
++
++    u.x = SDL_min(a->x, b->x);
++    u.y = SDL_min(a->y, b->y);
++    u.w = x1 - u.x;
++    u.h = y1 - u.y;
++    return u;
++}
 +
 +static void tinyvcmi_mark(float x, float y, float w, float h)
 +{
-+    int x0, y0, x1, y1;
++    SDL_Rect r;
++    int x0, y0, x1, y1, i;
 +
 +    if (!(w > 0.0f) || !(h > 0.0f)) {
 +        return;
@@ -36,22 +64,36 @@
 +    if (x1 <= x0 || y1 <= y0) {
 +        return;
 +    }
-+    if (!tinyvcmi_dirty_any) {
-+        tinyvcmi_dirty.x = x0;
-+        tinyvcmi_dirty.y = y0;
-+        tinyvcmi_dirty.w = x1 - x0;
-+        tinyvcmi_dirty.h = y1 - y0;
-+        tinyvcmi_dirty_any = SDL_TRUE;
-+        return;
++    r.x = x0;
++    r.y = y0;
++    r.w = x1 - x0;
++    r.h = y1 - y0;
++
++again:
++    for (i = 0; i < tinyvcmi_nrects; i++) {
++        const SDL_Rect u = tinyvcmi_union(&tinyvcmi_rects[i], &r);
++        if (tinyvcmi_area(&u) <= tinyvcmi_area(&tinyvcmi_rects[i]) + tinyvcmi_area(&r)) {
++            r = u;
++            tinyvcmi_rects[i] = tinyvcmi_rects[--tinyvcmi_nrects];
++            goto again;
++        }
 +    }
-+    if (x0 < tinyvcmi_dirty.x) { tinyvcmi_dirty.x = x0; }
-+    if (y0 < tinyvcmi_dirty.y) { tinyvcmi_dirty.y = y0; }
-+    if (x1 > tinyvcmi_dirty.x + tinyvcmi_dirty.w) {
-+        tinyvcmi_dirty.w = x1 - tinyvcmi_dirty.x;
++    if (tinyvcmi_nrects == TINYVCMI_RECTS) {
++        int best = 0;
++        long best_cost = -1;
++        for (i = 0; i < tinyvcmi_nrects; i++) {
++            const SDL_Rect u = tinyvcmi_union(&tinyvcmi_rects[i], &r);
++            const long cost = tinyvcmi_area(&u) - tinyvcmi_area(&tinyvcmi_rects[i]);
++            if (best_cost < 0 || cost < best_cost) {
++                best = i;
++                best_cost = cost;
++            }
++        }
++        r = tinyvcmi_union(&tinyvcmi_rects[best], &r);
++        tinyvcmi_rects[best] = tinyvcmi_rects[--tinyvcmi_nrects];
++        goto again;
 +    }
-+    if (y1 > tinyvcmi_dirty.y + tinyvcmi_dirty.h) {
-+        tinyvcmi_dirty.h = y1 - tinyvcmi_dirty.y;
-+    }
++    tinyvcmi_rects[tinyvcmi_nrects++] = r;
 +}
 +
 +/* The one surface whose drawing is carried to the other page: the window
@@ -166,15 +208,22 @@
 +            srcrect->w == (int)dstrect->w && srcrect->h == (int)dstrect->h) ? SDL_TRUE : SDL_FALSE;
 +}
 +
-+/* Called by the video driver: what changed since the last present, cleared. */
-+SDL_bool SDL_TinyVCMIDirtyRect(SDL_Rect *out)
++/* Called by the video driver: what changed since the last present, as up to
++ * max rectangles, and the list cleared.  Returns how many; 0 when nothing was
++ * drawn. */
++int SDL_TinyVCMIDirtyRects(SDL_Rect *out, int max)
 +{
-+    if (!tinyvcmi_dirty_any) {
-+        return SDL_FALSE;
++    int i, n = 0;
++
++    for (i = 0; i < tinyvcmi_nrects; i++) {
++        if (n < max) {
++            out[n++] = tinyvcmi_rects[i];
++        } else {
++            out[max - 1] = tinyvcmi_union(&out[max - 1], &tinyvcmi_rects[i]);
++        }
 +    }
-+    *out = tinyvcmi_dirty;
-+    tinyvcmi_dirty_any = SDL_FALSE;
-+    return SDL_TRUE;
++    tinyvcmi_nrects = 0;
++    return n;
 +}
 +
 +#endif /* SDL_VIDEO_DRIVER_TINYVCMI */
@@ -182,7 +231,7 @@
  static SDL_Surface *SW_ActivateRenderer(SDL_Renderer *renderer)
  {
      SW_RenderData *data = (SW_RenderData *)renderer->driverdata;
-@@ -218,6 +393,14 @@
+@@ -218,6 +442,14 @@
  
  static int SW_QueueDrawPoints(SDL_Renderer *renderer, SDL_RenderCommand *cmd, const SDL_FPoint *points, int count)
  {
@@ -197,7 +246,7 @@
      SDL_Point *verts = (SDL_Point *)SDL_AllocateRenderVertices(renderer, count * sizeof(SDL_Point), 0, &cmd->data.draw.first);
      int i;
  
-@@ -237,6 +420,14 @@
+@@ -237,6 +469,14 @@
  
  static int SW_QueueFillRects(SDL_Renderer *renderer, SDL_RenderCommand *cmd, const SDL_FRect *rects, int count)
  {
@@ -212,7 +261,7 @@
      SDL_Rect *verts = (SDL_Rect *)SDL_AllocateRenderVertices(renderer, count * sizeof(SDL_Rect), 0, &cmd->data.draw.first);
      int i;
  
-@@ -259,6 +450,15 @@
+@@ -259,6 +499,15 @@
  static int SW_QueueCopy(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL_Texture *texture,
                          const SDL_Rect *srcrect, const SDL_FRect *dstrect)
  {
@@ -228,7 +277,7 @@
      SDL_Rect *verts = (SDL_Rect *)SDL_AllocateRenderVertices(renderer, 2 * sizeof(SDL_Rect), 0, &cmd->data.draw.first);
  
      if (!verts) {
-@@ -293,6 +493,15 @@
+@@ -293,6 +542,15 @@
                            const SDL_Rect *srcrect, const SDL_FRect *dstrect,
                            const double angle, const SDL_FPoint *center, const SDL_RendererFlip flip, float scale_x, float scale_y)
  {
@@ -244,7 +293,7 @@
      CopyExData *verts = (CopyExData *)SDL_AllocateRenderVertices(renderer, sizeof(CopyExData), 0, &cmd->data.draw.first);
  
      if (!verts) {
-@@ -719,6 +928,9 @@
+@@ -719,6 +977,9 @@
                  const Uint8 g = cmd->data.color.g;
                  const Uint8 b = cmd->data.color.b;
                  const Uint8 a = cmd->data.color.a;

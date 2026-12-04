@@ -92,7 +92,7 @@ index 586efce..9089fd7 100644
  
  bool AdventureMapShortcuts::optionCanToggleLevel()
 diff --git a/client/gui/CursorHandler.cpp b/client/gui/CursorHandler.cpp
-index 9c793f9..d0448e0 100644
+index 9c793f9..686fe52 100644
 --- a/client/gui/CursorHandler.cpp
 +++ b/client/gui/CursorHandler.cpp
 @@ -30,6 +30,11 @@ std::unique_ptr<ICursor> CursorHandler::createCursor()
@@ -107,6 +107,70 @@ index 9c793f9..d0448e0 100644
  	if (settings["video"]["cursor"].String() == "hardware")
  		return std::make_unique<CursorHardware>();
  
+@@ -266,6 +271,19 @@ void CursorHandler::render()
+ 	cursor->render();
+ }
+ 
++#ifdef VCMI_TINYVCMI
++void CursorHandler::saveUnderlay(SDL_Surface * screen)
++{
++	if(showing)
++		cursor->saveUnderlay(screen);
++}
++
++void CursorHandler::restoreUnderlay(SDL_Surface * screen)
++{
++	cursor->restoreUnderlay(screen);
++}
++#endif
++
+ void CursorHandler::update()
+ {
+ 	if(!showing)
+diff --git a/client/gui/CursorHandler.h b/client/gui/CursorHandler.h
+index 7632dba..2d6e31c 100644
+--- a/client/gui/CursorHandler.h
++++ b/client/gui/CursorHandler.h
+@@ -15,6 +15,7 @@
+ class ICursor;
+ class IImage;
+ class CAnimation;
++struct SDL_Surface;
+ 
+ namespace Cursor
+ {
+@@ -164,6 +165,10 @@ public:
+ 
+ 	void render();
+ 	void update();
++#ifdef VCMI_TINYVCMI
++	void saveUnderlay(SDL_Surface * screen);
++	void restoreUnderlay(SDL_Surface * screen);
++#endif
+ 
+ 	void hide();
+ 	void show();
+diff --git a/client/mainmenu/CMainMenu.cpp b/client/mainmenu/CMainMenu.cpp
+index add5dd2..3861cdd 100644
+--- a/client/mainmenu/CMainMenu.cpp
++++ b/client/mainmenu/CMainMenu.cpp
+@@ -118,6 +118,16 @@ std::shared_ptr<CIntObject> CMenuScreen::createTab(size_t index)
+ 
+ void CMenuScreen::show(Canvas & to)
+ {
++#ifdef VCMI_TINYVCMI
++	// TinyVCMI: the whole menu drawn every frame was most of the A25's time on
++	// it. Only the video and the credits' scrolling text need it; the buttons
++	// draw themselves when they change, and a tab switch redraws its parent.
++	if(config["video"].isNull() && !std::dynamic_pointer_cast<CreditsScreen>(tabs->getItem()))
++	{
++		CIntObject::show(to);
++		return;
++	}
++#endif
+ 	// TODO: avoid excessive redraws
+ 	CIntObject::showAll(to);
+ }
 diff --git a/client/mapView/MapRendererContext.cpp b/client/mapView/MapRendererContext.cpp
 index 921d171..a297073 100644
 --- a/client/mapView/MapRendererContext.cpp
@@ -131,6 +195,283 @@ index 921d171..a297073 100644
  
  	return -1;
  }
+diff --git a/client/render/CBitmapHandler.cpp b/client/render/CBitmapHandler.cpp
+index 1318ca1..6dbac7e 100644
+--- a/client/render/CBitmapHandler.cpp
++++ b/client/render/CBitmapHandler.cpp
+@@ -10,6 +10,7 @@
+ #include "StdInc.h"
+ #include "CBitmapHandler.h"
+ 
++#include "Colors.h"
+ #include "../renderSDL/SDL_Extensions.h"
+ 
+ #include "../lib/ExceptionsCommon.h"
+@@ -188,6 +189,36 @@ SDL_Surface * BitmapHandler::loadBitmapFromDir(const ImagePath & path)
+ 	}
+ 	else // always set
+ 	{
++#ifdef VCMI_TINYVCMI
++		// TinyVCMI: a 24-bit picture keyed against the 32-bit screen took
++		// SDL's slowest blit, a byte at a time, on every draw. Converted once
++		// here it is a word-wide copy the DDR3 blitter takes, keyed only if
++		// any pixel is the key colour.
++		SDL_Surface * converted = SDL_ConvertSurfaceFormat(ret, SDL_PIXELFORMAT_ARGB8888, 0);
++		if(converted)
++		{
++			SDL_FreeSurface(ret);
++			ret = converted;
++			SDL_SetSurfaceBlendMode(ret, SDL_BLENDMODE_NONE);
++			const uint32_t key = SDL_MapRGB(ret->format, Colors::DEFAULT_KEY_COLOR.r, Colors::DEFAULT_KEY_COLOR.g, Colors::DEFAULT_KEY_COLOR.b) & 0xFFFFFF;
++			bool keyed = false;
++			for(int y = 0; y < ret->h && !keyed; y++)
++			{
++				const auto * row = reinterpret_cast<const uint32_t *>(static_cast<const uint8_t *>(ret->pixels) + y * ret->pitch);
++				for(int x = 0; x < ret->w; x++)
++				{
++					if((row[x] & 0xFFFFFF) == key)
++					{
++						keyed = true;
++						break;
++					}
++				}
++			}
++			if(keyed)
++				CSDL_Ext::setDefaultColorKey(ret);
++			return ret;
++		}
++#endif
+ 		CSDL_Ext::setDefaultColorKey(ret);
+ 	}
+ 	return ret;
+diff --git a/client/render/Canvas.cpp b/client/render/Canvas.cpp
+index e238cec..247caf9 100644
+--- a/client/render/Canvas.cpp
++++ b/client/render/Canvas.cpp
+@@ -148,12 +148,14 @@ void Canvas::drawTransparent(const Canvas & image, const Point & pos, double tra
+ void Canvas::drawScaled(const Canvas & image, const Point & pos, const Point & targetSize)
+ {
+ 	SDL_Rect targetRect = CSDL_Ext::toSDL(Rect(transformPos(pos), transformSize(targetSize)));
++	CSDL_Ext::markDrawn(surface, CSDL_Ext::fromSDL(targetRect));
+ 	SDL_BlitScaled(image.surface, nullptr, surface, &targetRect);
+ }
+ 
+ void Canvas::drawPoint(const Point & dest, const ColorRGBA & color)
+ {
+ 	Point point = transformPos(dest);
++	CSDL_Ext::markDrawn(surface, Rect(point, Point(1, 1)));
+ 	CSDL_Ext::putPixelWithoutRefreshIfInSurf(surface, point.x, point.y, color.r, color.g, color.b, color.a);
+ }
+ 
+diff --git a/client/render/ICursor.h b/client/render/ICursor.h
+index 6e0fa4f..2b2ba18 100644
+--- a/client/render/ICursor.h
++++ b/client/render/ICursor.h
+@@ -14,6 +14,7 @@ class Point;
+ VCMI_LIB_NAMESPACE_END
+ 
+ class IImage;
++struct SDL_Surface;
+ 
+ class ICursor
+ {
+@@ -25,5 +26,11 @@ public:
+ 	virtual void render() = 0;
+ 	virtual void update() = 0;
+ 	virtual void setVisible( bool on) = 0;
++#ifdef VCMI_TINYVCMI
++	// TinyVCMI: a cursor drawn into the screen surface itself keeps the
++	// pixels it covers, to put them back once the frame is shown.
++	virtual void saveUnderlay(SDL_Surface * screen) {}
++	virtual void restoreUnderlay(SDL_Surface * screen) {}
++#endif
+ };
+ 
+diff --git a/client/renderSDL/CursorSoftware.cpp b/client/renderSDL/CursorSoftware.cpp
+index dc8a7f9..bd698dd 100644
+--- a/client/renderSDL/CursorSoftware.cpp
++++ b/client/renderSDL/CursorSoftware.cpp
+@@ -41,6 +41,43 @@ void CursorSoftware::render()
+ 	SDL_RenderCopy(mainRenderer, cursorTexture, nullptr, &destRect);
+ }
+ 
++#ifdef VCMI_TINYVCMI
++// TinyVCMI: the software renderer draws the cursor texture into the window
++// framebuffer, which is the screen surface itself (the zero-copy texture), so
++// the cursor stays in the frame after it is shown. A screen redrawn whole every
++// frame hid that; the main menu, drawn only where it changes, left a trail.
++void CursorSoftware::saveUnderlay(SDL_Surface * screen)
++{
++	if(!cursorSurface || !screen)
++		return;
++
++	if(!underlay || underlay->w != cursorSurface->w || underlay->h != cursorSurface->h)
++	{
++		if(underlay)
++			SDL_FreeSurface(underlay);
++		underlay = CSDL_Ext::newSurface(Point(cursorSurface->w, cursorSurface->h));
++		SDL_SetSurfaceBlendMode(underlay, SDL_BLENDMODE_NONE);
++	}
++
++	underlayPos = pos - pivot;
++	SDL_Rect source{underlayPos.x, underlayPos.y, underlay->w, underlay->h};
++	SDL_BlitSurface(screen, &source, underlay, nullptr);
++	underlaySaved = true;
++}
++
++// Called after the present: the screen is then the next frame's page, a copy
++// of the one shown, cursor included.
++void CursorSoftware::restoreUnderlay(SDL_Surface * screen)
++{
++	if(!underlaySaved || !screen)
++		return;
++
++	SDL_Rect dest{underlayPos.x, underlayPos.y, underlay->w, underlay->h};
++	SDL_BlitSurface(underlay, nullptr, screen, &dest);
++	underlaySaved = false;
++}
++#endif
++
+ void CursorSoftware::createTexture(const Point & dimensions)
+ {
+ 	if(cursorTexture)
+@@ -108,5 +145,9 @@ CursorSoftware::~CursorSoftware()
+ 
+ 	if (cursorSurface)
+ 		SDL_FreeSurface(cursorSurface);
++#ifdef VCMI_TINYVCMI
++	if (underlay)
++		SDL_FreeSurface(underlay);
++#endif
+ }
+ 
+diff --git a/client/renderSDL/CursorSoftware.h b/client/renderSDL/CursorSoftware.h
+index 5462f97..13209b3 100644
+--- a/client/renderSDL/CursorSoftware.h
++++ b/client/renderSDL/CursorSoftware.h
+@@ -28,6 +28,11 @@ class CursorSoftware : public ICursor
+ 	Point pivot;
+ 	bool needUpdate;
+ 	bool visible;
++#ifdef VCMI_TINYVCMI
++	SDL_Surface * underlay = nullptr;
++	Point underlayPos;
++	bool underlaySaved = false;
++#endif
+ 
+ 	void createTexture(const Point & dimensions);
+ 	void updateTexture();
+@@ -40,5 +45,9 @@ public:
+ 	void render() override;
+ 	void update() override;
+ 	void setVisible( bool on) override;
++#ifdef VCMI_TINYVCMI
++	void saveUnderlay(SDL_Surface * screen) override;
++	void restoreUnderlay(SDL_Surface * screen) override;
++#endif
+ };
+ 
+diff --git a/client/renderSDL/SDLImage.cpp b/client/renderSDL/SDLImage.cpp
+index c7c04b7..e1d6ca5 100644
+--- a/client/renderSDL/SDLImage.cpp
++++ b/client/renderSDL/SDLImage.cpp
+@@ -147,6 +147,7 @@ void SDLImageShared::scaledDraw(SDL_Surface * where, SDL_Palette * palette, cons
+ 		logGlobal->info("???");
+ 
+ 	SDL_Surface * tempSurface = SDL_ConvertSurface(surf, where->format, 0);
++	CSDL_Ext::markDrawn(where, CSDL_Ext::fromSDL(dstRect));
+ 	int result = SDL_BlitScaled(tempSurface, &srcRect, where, &dstRect);
+ 
+ 	SDL_FreeSurface(tempSurface);
+diff --git a/client/renderSDL/SDL_Extensions.cpp b/client/renderSDL/SDL_Extensions.cpp
+index 91adab4..20f9544 100644
+--- a/client/renderSDL/SDL_Extensions.cpp
++++ b/client/renderSDL/SDL_Extensions.cpp
+@@ -269,6 +269,8 @@ int CSDL_Ext::blit8bppAlphaTo24bppT(const SDL_Surface * src, const Rect & srcRec
+ 		return -1;
+ 	}
+ 
++	markDrawn(dst, Rect(dstPointInput, srcRectInput.dimensions()));
++
+ 	if (src->format->BytesPerPixel==1 && (bpp==3 || bpp==4 || bpp==2)) //everything's ok
+ 	{
+ 		SDL_Rect fulldst;
+@@ -499,6 +501,8 @@ void CSDL_Ext::drawLine(SDL_Surface * sur, const Point & from, const Point & des
+ 	int width = std::abs(from.x - dest.x);
+ 	int height = std::abs(from.y - dest.y);
+ 
++	markDrawn(sur, Rect(std::min(from.x, dest.x), std::min(from.y, dest.y), width + thickness + 1, height + thickness + 1));
++
+ 	if(width == 0 && height == 0)
+ 	{
+ 		uint8_t * p = CSDL_Ext::getPxPtr(sur, from.x, from.y);
+@@ -531,6 +535,8 @@ void CSDL_Ext::drawLineDashed(SDL_Surface * sur, const Point & from, const Point
+ 	int width  = std::abs(from.x - dest.x);
+ 	int height = std::abs(from.y - dest.y);
+ 
++	markDrawn(sur, Rect(std::min(from.x, dest.x), std::min(from.y, dest.y), width + 1, height + 1));
++
+ 	if ( width == 0 && height == 0)
+ 	{
+ 		CSDL_Ext::putPixelWithoutRefreshIfInSurf(sur, from.x, from.y, color.r, color.g, color.b);
+@@ -556,6 +562,7 @@ void CSDL_Ext::drawLineDashed(SDL_Surface * sur, const Point & from, const Point
+ void CSDL_Ext::drawBorder(SDL_Surface * sur, int x, int y, int w, int h, const SDL_Color &color, int depth)
+ {
+ 	depth = std::max(1, depth);
++	markDrawn(sur, Rect(x, y, w, h));
+ 	for(int depthIterator = 0; depthIterator < depth; depthIterator++)
+ 	{
+ 		for(int i = 0; i < w; i++)
+@@ -576,6 +583,26 @@ void CSDL_Ext::drawBorder( SDL_Surface * sur, const Rect &r, const SDL_Color &co
+ 	drawBorder(sur, r.x, r.y, r.w, r.h, color, depth);
+ }
+ 
++#ifdef VCMI_TINYVCMI
++extern "C" void SDL_TinyVCMIMarkRect(SDL_Surface * dst, const SDL_Rect * r);
++#endif
++
++// TinyVCMI: the screen surface is one of two DDR3 pages, and the video driver
++// carries to the other page only what it was told was drawn: SDL marks its
++// blits and fills, but the writers here set pixels themselves.  Unmarked, a
++// sprite or line drawn into one page alone showed every other frame (core-log
++// entry 91).  Does nothing for any other surface.
++void CSDL_Ext::markDrawn(SDL_Surface * dst, const Rect & r)
++{
++#ifdef VCMI_TINYVCMI
++	SDL_Rect rect = toSDL(r);
++	SDL_TinyVCMIMarkRect(dst, &rect);
++#else
++	(void)dst;
++	(void)r;
++#endif
++}
++
+ uint8_t * CSDL_Ext::getPxPtr(const SDL_Surface * const &srf, const int x, const int y)
+ {
+ 	return (uint8_t *)srf->pixels + y * srf->pitch + x * srf->format->BytesPerPixel;
+@@ -610,6 +637,8 @@ void loopOverPixel(SDL_Surface * surf, const Rect & rect, Functor functor)
+ {
+ 	uint8_t * pixels = static_cast<uint8_t*>(surf->pixels);
+ 
++	CSDL_Ext::markDrawn(surf, rect);
++
+ 	tbb::parallel_for(tbb::blocked_range<size_t>(rect.top(), rect.bottom()), [&](const tbb::blocked_range<size_t>& r)
+ 	{
+ 		for(int yp = r.begin(); yp != r.end(); ++yp)
+diff --git a/client/renderSDL/SDL_Extensions.h b/client/renderSDL/SDL_Extensions.h
+index abcdde9..0ff4d5a 100644
+--- a/client/renderSDL/SDL_Extensions.h
++++ b/client/renderSDL/SDL_Extensions.h
+@@ -54,6 +54,9 @@ SDL_Color toSDL(const ColorRGBA & color);
+ 
+ 	uint8_t * getPxPtr(const SDL_Surface * const & srf, const int x, const int y);
+ 
++	/// TinyVCMI: tells the video driver that `r` of `dst` was drawn without SDL_UpperBlit or SDL_FillRect
++	void markDrawn(SDL_Surface * dst, const Rect & r);
++
+ 	template<int bpp, bool useAlpha>
+ 	int blit8bppAlphaTo24bppT(const SDL_Surface * src, const Rect & srcRect, SDL_Surface * dst, const Point & dstPoint, uint8_t alpha); //blits 8 bpp surface with alpha channel to 24 bpp surface
+ 	int blit8bppAlphaTo24bpp(const SDL_Surface * src, const Rect & srcRect, SDL_Surface * dst, const Point & dstPoint, uint8_t alpha); //blits 8 bpp surface with alpha channel to 24 bpp surface
 diff --git a/client/renderSDL/ScalableImage.cpp b/client/renderSDL/ScalableImage.cpp
 index 8eb3b03..3724013 100644
 --- a/client/renderSDL/ScalableImage.cpp
@@ -151,7 +492,7 @@ index 8eb3b03..3724013 100644
  
  	if (parameters.palette)
 diff --git a/client/renderSDL/ScreenHandler.cpp b/client/renderSDL/ScreenHandler.cpp
-index 09819e1..34f146f 100644
+index 09819e1..56f18a3 100644
 --- a/client/renderSDL/ScreenHandler.cpp
 +++ b/client/renderSDL/ScreenHandler.cpp
 @@ -230,7 +230,13 @@ ScreenHandler::ScreenHandler()
@@ -213,7 +554,7 @@ index 09819e1..34f146f 100644
  		return;
  	}
  
-@@ -678,8 +713,24 @@ void ScreenHandler::updateScreenTexture()
+@@ -678,10 +713,39 @@ void ScreenHandler::updateScreenTexture()
  
  void ScreenHandler::presentScreenTexture()
  {
@@ -236,10 +577,25 @@ index 09819e1..34f146f 100644
 +
 +		SDL_RenderCopy(mainRenderer, screenTexture, nullptr, nullptr);
 +		SDL_RenderFlush(mainRenderer);
++#ifdef VCMI_TINYVCMI
++		// TinyVCMI: the screen surface is the DDR3 page the present puts on
++		// screen, and the present yields while it waits for the flip.  Outside
++		// the lock, the network thread redrew the battle into that page, now
++		// shown, in that time -- the background first, the creatures after --
++		// and a frame without them flashed up (core-log entry 91).
++		ENGINE->cursor().saveUnderlay(screen);
++		ENGINE->cursor().render();
++		SDL_RenderPresent(mainRenderer);
++		ENGINE->cursor().restoreUnderlay(screen);
++#endif
 +	}
++#ifndef VCMI_TINYVCMI
  	ENGINE->cursor().render();
  	SDL_RenderPresent(mainRenderer);
++#endif
  }
+ 
+ std::vector<Point> ScreenHandler::getSupportedResolutions() const
 diff --git a/clientapp/CMakeLists.txt b/clientapp/CMakeLists.txt
 index 61caed1..b77ee17 100644
 --- a/clientapp/CMakeLists.txt
