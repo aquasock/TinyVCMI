@@ -288,10 +288,18 @@ index 6e0fa4f..2b2ba18 100644
  };
  
 diff --git a/client/renderSDL/CursorSoftware.cpp b/client/renderSDL/CursorSoftware.cpp
-index dc8a7f9..bd698dd 100644
+index dc8a7f9..085be00 100644
 --- a/client/renderSDL/CursorSoftware.cpp
 +++ b/client/renderSDL/CursorSoftware.cpp
-@@ -41,6 +41,43 @@ void CursorSoftware::render()
+@@ -20,6 +20,7 @@
+ 
+ #include <SDL_render.h>
+ #include <SDL_events.h>
++#include <SDL_log.h>
+ 
+ void CursorSoftware::update()
+ {
+@@ -41,6 +42,78 @@ void CursorSoftware::render()
  	SDL_RenderCopy(mainRenderer, cursorTexture, nullptr, &destRect);
  }
  
@@ -313,6 +321,23 @@ index dc8a7f9..bd698dd 100644
 +		SDL_SetSurfaceBlendMode(underlay, SDL_BLENDMODE_NONE);
 +	}
 +
++	// Keep the previous frame's underlay: the page this present will hand back
++	// was shown one frame ago with the cursor at that frame's position, and the
++	// erase below only reaches the current one (see restoreUnderlay).
++	if(underlaySaved)
++	{
++		if(!prevUnderlay || prevUnderlay->w != underlay->w || prevUnderlay->h != underlay->h)
++		{
++			if(prevUnderlay)
++				SDL_FreeSurface(prevUnderlay);
++			prevUnderlay = CSDL_Ext::newSurface(Point(underlay->w, underlay->h));
++			SDL_SetSurfaceBlendMode(prevUnderlay, SDL_BLENDMODE_NONE);
++		}
++		SDL_BlitSurface(underlay, nullptr, prevUnderlay, nullptr);
++		prevUnderlayPos = underlayPos;
++		prevUnderlaySaved = true;
++	}
++
 +	underlayPos = pos - pivot;
 +	SDL_Rect source{underlayPos.x, underlayPos.y, underlay->w, underlay->h};
 +	SDL_BlitSurface(screen, &source, underlay, nullptr);
@@ -327,7 +352,25 @@ index dc8a7f9..bd698dd 100644
 +		return;
 +
 +	SDL_Rect dest{underlayPos.x, underlayPos.y, underlay->w, underlay->h};
++
++	// A clip rectangle left on the screen surface by VCMI's drawing would clip
++	// this erase, and the erase is the only thing that removes the cursor from
++	// the page the next frame is drawn into.
++	SDL_Rect clip;
++	SDL_GetClipRect(screen, &clip);
++	SDL_SetClipRect(screen, nullptr);
++	// The ghost one frame older than this one, at the position that frame's
++	// cursor was drawn at.  Written first, so the current underlay wins where
++	// the two overlap.
++	if(prevUnderlaySaved && prevUnderlay && prevUnderlay->w == underlay->w && prevUnderlay->h == underlay->h)
++	{
++		SDL_Rect prevDest{prevUnderlayPos.x, prevUnderlayPos.y, prevUnderlay->w, prevUnderlay->h};
++		if(SDL_BlitSurface(prevUnderlay, nullptr, screen, &prevDest) == 0)
++			CSDL_Ext::markDrawn(screen, CSDL_Ext::fromSDL(prevDest));
++	}
 +	SDL_BlitSurface(underlay, nullptr, screen, &dest);
++	SDL_SetClipRect(screen, &clip);
++	CSDL_Ext::markDrawn(screen, CSDL_Ext::fromSDL(dest));
 +	underlaySaved = false;
 +}
 +#endif
@@ -335,21 +378,23 @@ index dc8a7f9..bd698dd 100644
  void CursorSoftware::createTexture(const Point & dimensions)
  {
  	if(cursorTexture)
-@@ -108,5 +145,9 @@ CursorSoftware::~CursorSoftware()
+@@ -108,5 +181,11 @@ CursorSoftware::~CursorSoftware()
  
  	if (cursorSurface)
  		SDL_FreeSurface(cursorSurface);
 +#ifdef VCMI_TINYVCMI
 +	if (underlay)
 +		SDL_FreeSurface(underlay);
++	if (prevUnderlay)
++		SDL_FreeSurface(prevUnderlay);
 +#endif
  }
  
 diff --git a/client/renderSDL/CursorSoftware.h b/client/renderSDL/CursorSoftware.h
-index 5462f97..13209b3 100644
+index 5462f97..583e11a 100644
 --- a/client/renderSDL/CursorSoftware.h
 +++ b/client/renderSDL/CursorSoftware.h
-@@ -28,6 +28,11 @@ class CursorSoftware : public ICursor
+@@ -28,6 +28,17 @@ class CursorSoftware : public ICursor
  	Point pivot;
  	bool needUpdate;
  	bool visible;
@@ -357,11 +402,17 @@ index 5462f97..13209b3 100644
 +	SDL_Surface * underlay = nullptr;
 +	Point underlayPos;
 +	bool underlaySaved = false;
++	// The same for the previous present: the page a present hands back was
++	// last shown one frame earlier, so it still carries the cursor at the
++	// position of that frame, which the current erase does not reach.
++	SDL_Surface * prevUnderlay = nullptr;
++	Point prevUnderlayPos;
++	bool prevUnderlaySaved = false;
 +#endif
  
  	void createTexture(const Point & dimensions);
  	void updateTexture();
-@@ -40,5 +45,9 @@ public:
+@@ -40,5 +51,9 @@ public:
  	void render() override;
  	void update() override;
  	void setVisible( bool on) override;

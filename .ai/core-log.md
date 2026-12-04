@@ -3173,3 +3173,35 @@ Fix the battle flicker before its speed, using the method that fixed the menu: o
 - User Test: FAIL
 
 ---
+## 92 COMMIT Unreleased 2026-12-04T13:38:18-07:00
+
+#### Coming From:
+
+Unreleased 0ca33c4
+
+#### Purpose:
+
+Find and fix why entry 91's blitter-backed main menu leaves a trail behind the software cursor and flickers its five buttons, measuring each cause on the board rather than inferring it.
+
+#### Outcome:
+
+Verified first that the card's `vcmi91-fair.elf` is entry 91's build (SHA-256 match) and that no host-side VCMI artifact survived, so every cycle ran the card's copy with a new `tools/tang_run_card_elf.py`; that plus `PROFILE_HZ=0` moved the menu from the stutter the user reported to about 60 fps, and A/B against `vcmi91-fair` on the same board proved the 12 fps regression was mine rather than the board's. Four changes landed. `CursorSoftware` keeps one frame of underlay history (`prevUnderlay`): the erase wrote only at the cursor's current position, but the page a present hands back was last *shown* one frame earlier and still carried the cursor there, so every moving frame left one ghost; the trail fell from the screenshot's chain to at most two faint arrows. The erase now also clears any stale clip rectangle before blitting. `firmware/apps/vcmi/Makefile`'s rebuild stamp omitted `VIDEO_CHECK` and `SURFACE_BLIT`, so switching either silently relinked a stale `main.cpp` while the comment claimed a rebuild -- it cost one wasted build and is fixed. Page copies below `PAGE_COPY_MIN_PX` (65,536) now run on the A25 in `firmware/sdl/SDL_tinyvcmivideo.c`, because a new `verify_rect` check (`VIDEO_CHECK=1`) caught the engine writing 3 wrong bytes inside a 40x40 copy, and that check found nothing above the threshold. Two diagnostics were added and both print with `printf`, since `SDL_Log` does not reach this board's UART -- which is why entry 91's `TVCHK` and `page_check` never printed a line, and why their two whole-page reads per present made a `VIDEO_CHECK=1` build crawl; those calls were removed and `TVPG` compares only a bounded dirty box. Measured on the board: the erase lands pixel-exact while the pointer is still and mismatches only in a burst when it moves; `TVPG` saw 2 bad frames in 5,400 and then a permanent 687-pixel divergence, so page divergence is rare and sticky rather than a steady per-frame fault. Instrumenting the mark path showed 10,507 of 12,800 draws discarded on a pixel mismatch with `dst=0x435cc480` against `watched=0x7f000000`, which is VCMI drawing into an off-screen buffer, not the frame. Restoring entry 91's `showAll` did make the buttons light up correctly -- so a stuck highlight is the selective redraw, not the copy path -- but with it the dirty box is only the cursor's 40x40 and the icons flicker at about 0.5 s, and that experiment was reverted. The last deployed build, `vcmi100-best.elf` (SHA-256 `9ddb5b5c...c58815`), is the selective-redraw configuration with both diagnostics still present but off; the user judged that build the best so far -- about 60 fps, no stutter, icons lighting properly, and the trail much reduced but not gone -- and also reported the remaining faults across the rest of the game: the scenario selection screen is fast but keeps the mouse trail, the adventure map redraws fully at every hero step, and the battle screen still flickers. Build verified PASS for both `VIDEO_CHECK=0` and `VIDEO_CHECK=1`; deployment PASS, reaching the menu in 99.7 s with no diagnostic output. The cycle is recorded FAIL because the buttons still flicker and the trail is not fully gone.
+
+#### Next Steps:
+
+The remaining menu fault is now narrow: with a full menu redraw the box is only the cursor's 40x40 and the icons flicker about twice a second, so the next cycle should instrument the engine's large-copy path -- `copy_rect` above `PAGE_COPY_MIN_PX`, whose pixels nothing has verified since `verify_rect` only runs under `VIDEO_CHECK` and the small-rect threshold bypasses the engine entirely -- and check it byte for byte against a full-screen menu frame, since entry 88's "completes the fetch and writes a wrong word" and the 3 bad bytes found this cycle are the same family and a large copy is the one path still unchecked. In parallel, "the box is only the cursor's 40x40 while the whole menu is redrawn" needs explaining before it is trusted: the `showAll` build marked roughly 2,300 large rectangles, so either the marks are being merged away or the full redraw happens on a frame whose box is later clamped, and `tools/profile_report.py` plus a `TVPG` sample during a hover change would settle it. The battle flicker and the adventure map's full redraw at every hero step are the same class of question and should use the same instrumentation rather than a new one. Entry 90's slow engine copy and the known-issues lost DDR3 read both stand open. Audio remains deferred at the operator's direction.
+
+#### Files Modified:
+
+- firmware/apps/vcmi/Makefile
+- firmware/sdl/SDL_tinyvcmivideo.c
+- firmware/vcmi/vcmi-1.7.5-ae350.patch
+- tools/tang_run_card_elf.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: FAIL
+
+---

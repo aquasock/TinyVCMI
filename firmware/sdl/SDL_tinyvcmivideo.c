@@ -40,6 +40,7 @@
 
 #include <tinyvcmi.h>
 #include <tv_card.h>
+#include <stdio.h>   /* printf for the diagnostics: SDL_Log does not reach the UART here */
 
 #define TINYVCMIVID_DRIVER_NAME "tinyvcmi"
 
@@ -430,13 +431,24 @@ failed:
    once the engine has failed.  The D-cache must already be written back and
    invalidated, and it is left as it was: a memcpy leaves the destination's
    lines dirty, and the caller's write-back after the copies publishes them. */
+/* A page copy below this many pixels stays on the A25.  The engine reports the
+   words it started, not what they hold, so a page copy it makes has no check of
+   its own; the verifier above (tv_video_check) has twice now caught it writing
+   the wrong bytes into a small rectangle, which leaves a mark on one page that
+   the other does not have -- the pointer's ghost, and a button that shimmers
+   while the two pages disagree.  A rectangle this small costs almost nothing to
+   copy on the A25: the pointer's 40x40 is 6 KiB against the engine's per-copy
+   setup.  Large rectangles, where the engine earns its place, are unchanged. */
+#define PAGE_COPY_MIN_PX 65536u   /* 256x256 */
+
 static void copy_area(uint8_t *dst, const uint8_t *src, int x, int y, int w, int h)
 {
     int row;
 
     if (w <= 0 || h <= 0)
         return;
-    if (!blit_dead && blit_rect(dst, src, x, y, w, h) == 0)
+    if ((long)w * (long)h >= (long)PAGE_COPY_MIN_PX &&
+        !blit_dead && blit_rect(dst, src, x, y, w, h) == 0)
         return;
     for (row = y; row < y + h; row++) {
         const size_t off = (size_t)row * TV_VID_STRIDE + (size_t)x * 4u;
@@ -448,6 +460,36 @@ static void copy_area(uint8_t *dst, const uint8_t *src, int x, int y, int w, int
 static void copy_rect(uint8_t *dst, const uint8_t *src, const SDL_Rect *r)
 {
     copy_area(dst, src, r->x, r->y, r->w, r->h);
+}
+
+/* Diagnostic (tv_video_check): did the rectangle the copy just made land in the
+   destination page?  The engine reports the number of words it started, not
+   what they hold, so nothing so far has checked the pixels a page copy
+   produced; entry 88 of the core log found the engine completing a fetch and
+   writing a wrong word, and a page copy is what carries the pointer's erase to
+   the page the next frame is drawn into.  Compared bytewise, since a wrong
+   word need not be wrong in every byte. */
+static void verify_rect(const uint8_t *dst, const uint8_t *src, const SDL_Rect *r)
+{
+    long bad = 0, first_x = -1, first_y = -1;
+    int row, col;
+
+    for (row = r->y; row < r->y + r->h; row++) {
+        const size_t off = (size_t)row * TV_VID_STRIDE + (size_t)r->x * 4u;
+        for (col = 0; col < r->w * 4; col++) {
+            if (dst[off + col] != src[off + col]) {
+                if (first_x < 0) {
+                    first_x = r->x + col / 4;
+                    first_y = row;
+                }
+                bad++;
+            }
+        }
+    }
+    if (bad) {
+        printf("TVCP copy bad=%ld rect=%d,%d,%dx%d first=%ld,%ld frame=%lu\n",
+               bad, r->x, r->y, r->w, r->h, first_x, first_y, tv_video_frames);
+    }
 }
 
 /* ---------------------------------------------------------- surface copies
@@ -555,13 +597,12 @@ int SDL_TinyVCMIEngineKey(void *dst, int dst_pitch, const void *src, int src_pit
     return engine_rect(TV_BLIT_OP_COLORKEY, key, dst, dst_pitch, src, src_pitch, w, h);
 }
 
-/* Diagnostic, off unless the program sets it before its first present: every
-   present compares the two pages and logs a TVCHK line wherever they differ
-   where the bookkeeping says they cannot -- outside the frame's dirty
-   rectangle (drawing nobody marked) or inside a copy just made (a copy that
-   did not land).  Two whole-page reads a present: for finding faults only. */
+/* Diagnostic, off unless the program sets it before its first present: the
+   page copies are verified byte for byte (verify_rect) and a bounded dirty box
+   is compared after them (TVPG).  Whole-page comparisons were removed in entry
+   92: they printed through SDL_Log, which does not reach this board's UART, so
+   they reported nothing while costing two 3.7 MB reads a present. */
 int tv_video_check;
-static unsigned long check_reports;
 
 /* How many pixels differ between the pages inside `in`, leaving out those
    inside `out` (NULL for none), and their bounding box. */
@@ -600,19 +641,6 @@ static unsigned long page_diff(const SDL_Rect *in, const SDL_Rect *out, SDL_Rect
     return n;
 }
 
-static void page_check(const char *what, const SDL_Rect *in, const SDL_Rect *out,
-                       const SDL_Rect *dirty)
-{
-    SDL_Rect box;
-    unsigned long n = page_diff(in, out, &box);
-
-    if (n && check_reports++ < 400) {
-        SDL_Log("TVCHK %s frame=%lu n=%lu box=%d,%d,%dx%d dirty=%d,%d,%dx%d",
-                what, tv_video_frames, n, box.x, box.y, box.w, box.h,
-                dirty ? dirty->x : -1, dirty ? dirty->y : -1,
-                dirty ? dirty->w : 0, dirty ? dirty->h : 0);
-    }
-}
 
 /* Clamp rectangles to the page, dropping empty ones, and give their bounding
    box.  SDL's rectangles are already within the window, but a float rect can
@@ -646,7 +674,6 @@ static int clamp_rects(SDL_Rect *r, int n, SDL_Rect *box)
 int TINYVCMI_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
                                      const SDL_Rect *rects, int numrects)
 {
-    static const SDL_Rect whole = { 0, 0, (int)TV_VID_WIDTH, (int)TV_VID_HEIGHT };
     SDL_Rect drawn[2 * DIRTY_MAX], box, late_box;
     int n, late, i;
     tv_video_frames++;
@@ -711,13 +738,7 @@ int TINYVCMI_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
 
     n = clamp_rects(drawn, SDL_TinyVCMIDirtyRects(drawn, DIRTY_MAX), &box);
     if (n == 0) {
-        if (tv_video_check) {
-            page_check("unshown", &whole, NULL, NULL);
-        }
         return 0;                        /* nothing was drawn: nothing to show */
-    }
-    if (tv_video_check) {
-        page_check("unmarked", &whole, &box, &box);
     }
 
     /* Show the page just drawn: it holds the whole frame, so the raster never
@@ -746,10 +767,33 @@ int TINYVCMI_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
        (entry 91). */
     for (i = 0; i < n; i++) {
         copy_rect(page[1 - draw], page[draw], &drawn[i]);
+        if (tv_video_check) {
+            verify_rect(page[1 - draw], page[draw], &drawn[i]);
+        }
     }
     tv_dcache_wbinval();
-    if (tv_video_check) {
-        page_check("copy", &whole, NULL, &box);
+    /* Diagnostic: after the copies, do the two pages agree everywhere the frame
+       drew?  A disagreement is the copy not landing; agreement on a screen that
+       still looks wrong means the program never drew the change at all.  Only
+       small boxes are compared, which is the menu and its buttons: a full-screen
+       box is the map redrawing and costs a whole-page read.  Printed rarely and
+       through printf, since SDL_Log does not reach this board's UART and every
+       line written stalls the present behind it. */
+    if (tv_video_check && box.w > 0 && box.h > 0 &&
+        (long)box.w * (long)box.h <= 300000L) {
+        static unsigned long pg_frames, pg_bad_frames, pg_bad_px;
+        SDL_Rect d = { 0, 0, 0, 0 };
+        const unsigned long nd = page_diff(&box, NULL, &d);
+        pg_frames++;
+        if (nd) {
+            pg_bad_frames++;
+            pg_bad_px += nd;
+        }
+        if ((pg_frames % 300) == 0) {
+            printf("TVPG f=%lu nrects=%d box=%d,%d,%dx%d bad_frames=%lu bad_px=%lu last=%lu at=%d,%d\n",
+                   pg_frames, n, box.x, box.y, box.w, box.h,
+                   pg_bad_frames, pg_bad_px, nd, d.x, d.y);
+        }
     }
 
     SDL_TinyVCMIRebase(page[draw], page[1 - draw], TV_VID_STRIDE);
