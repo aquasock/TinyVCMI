@@ -3205,3 +3205,32 @@ The remaining menu fault is now narrow: with a full menu redraw the box is only 
 - User Test: FAIL
 
 ---
+## 93 COMMIT Unreleased 2026-12-04T18:04:44-07:00
+
+#### Coming From:
+
+Unreleased fafbbf3
+
+#### Purpose:
+
+Find why entry 92's main menu leaves a trail behind the software cursor and flickers its five buttons, by measuring the running board instead of inferring from the code.
+
+#### Outcome:
+
+The cycle answered the button question and re-opened the cursor one, and its most useful result is a check that had been trusted and now is not. Instrumenting `ButtonBase::hover` showed the menu's hover logic is correct: six transitions over three gestures, `on=1` with state NORMAL and `on=0` with state HIGHLIGHTED, alternating cleanly, so no oscillation existed. Instrumenting `CAnimImage::showAll` then showed the button artwork was drawn only twice in a whole run, both at startup and both at frame 0, which means a hover changed the state and the image frame and painted nothing; the gate is `ButtonBase::update`'s `if (isActive()) redraw();`, and `redraw()` checks `isActive()` again, so an inactive button has no repaint path at all. `firmware/vcmi/vcmi-1.7.5-ae350.patch` now paints the button directly in the inactive case, leaving the active case's `redraw()` untouched, and the same instrumentation afterwards recorded frame 3 on entry and frame 0 on exit for the same object, so hover now paints the right frame in both directions. That did not remove the visible fault, and the cycle's second half explains why: capturing 200 frames off `/dev/video0` with `tools/profile_flicker.py` and cropping consecutive pairs showed the alternating content is a chain of about eight ghost arrow images laid across a button, not a button state. The ghosts are the cursor, and the mechanism is that `ScreenHandler::presentScreenTexture` saves the underlay and draws the cursor into the page it is about to show, then erases the cursor only on the page the present hands back, so the page left on screen keeps an arrow at an old position that nothing ever erases, one more per cycle; because the two pages then carry different numbers of ghosts they alternate, which is what read as flicker. Entry 92's two-position erase corrected the wrong axis, tracking two positions in time when the fault is two pages in space. Retracted: entry 92's claim that the two pages are identical everywhere rested on a check that samples one present in sixty and only every fourth pixel, so it could not see a thin arrow, and it ran only under `VIDEO_CHECK`; it was over-trusted and must not be cited again. Build PASS for `VIDEO_CHECK=0` and `VIDEO_CHECK=1`; deployment PASS, reaching the menu in 99.5 s, and the saved patch reverse-applies against the built tree. User Test FAIL: the cursor still ghosts across the menu and the user reported after this cycle that the icons still flicker when the pointer leaves them.
+
+#### Next Steps:
+
+Erase the cursor on both pages at every present, which is the one change the evidence now points at: after `SDL_TinyVCMIRebase`, restore the underlay on the page just shown as well as the page handed back, or better, save the underlay from the page that will be shown and restore it there before the next present, so no page ever leaves the present carrying the cursor. Verify it with a capture rather than with a page comparator, since the comparator's blind spots are what misled this cycle: 200 frames off `/dev/video0` through `tools/profile_flicker.py` must show the changed share near zero on a still menu, and a hovered icon must change nothing at all once the pointer stops. Only then re-examine the icon flicker, because the capture suggests it was the same cursor ghosts drawn over a button rather than a separate fault, and if it survives that fix the next suspect is `CMenuScreen::show` drawing only `UPDATE`-flagged children while a hover change reaches neither the parent's redraw nor the dirty rectangle. The battle screen's flicker and the adventure map's full redraw at every hero step remain open and are the same class of question. Entry 90's slow engine copy and the known-issues lost DDR3 read both stand. Audio remains deferred at the operator's direction.
+
+#### Files Modified:
+
+- firmware/vcmi/vcmi-1.7.5-ae350.patch
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: FAIL
+
+---

@@ -647,6 +647,41 @@ index 09819e1..56f18a3 100644
  }
  
  std::vector<Point> ScreenHandler::getSupportedResolutions() const
+diff --git a/client/widgets/Buttons.cpp b/client/widgets/Buttons.cpp
+index 7200eaa..20ea2e2 100644
+--- a/client/widgets/Buttons.cpp
++++ b/client/widgets/Buttons.cpp
+@@ -24,6 +24,7 @@
+ #include "../media/ISoundPlayer.h"
+ #include "../windows/InfoWindows.h"
+ #include "../render/Canvas.h"
++#include "../render/IScreenHandler.h"
+ #include "../render/IRenderHandler.h"
+ 
+ #include "../../lib/CConfigHandler.h"
+@@ -54,7 +55,22 @@ void ButtonBase::update()
+ 	}
+ 
+ 	if (isActive())
++	{
+ 		redraw();
++	}
++#ifdef VCMI_TINYVCMI
++	else
++	{
++		// An inactive button has no repaint path at all: redraw() is gated on
++		// isActive() and repaints its parent only when redrawParent is set, and
++		// the main menu draws only what changed (entry 91).  So a hover used to
++		// change the state, set the image frame and paint nothing, which left the
++		// un-hovered button showing its highlighted frame.  Drawing the button
++		// costs one button-sized blit per state change, not one per frame.
++		Canvas buffer = ENGINE->screenHandler().getScreenCanvas();
++		showAll(buffer);
++	}
++#endif
+ }
+ 
+ void CButton::setBorderColor(std::optional<ColorRGBA> newBorderColor)
 diff --git a/clientapp/CMakeLists.txt b/clientapp/CMakeLists.txt
 index 61caed1..b77ee17 100644
 --- a/clientapp/CMakeLists.txt
