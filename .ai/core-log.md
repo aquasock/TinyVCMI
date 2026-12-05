@@ -86,3 +86,35 @@ Resume entry 2's open work: instrument the present period on the board with a on
 - User Test: PASS
 
 ---
+## 4 COMMIT Unreleased 2026-12-05T11:03:41-07:00
+
+#### Coming From:
+
+Unreleased 8124ff0
+
+#### Purpose:
+
+Find why the adventure map froze with the mouse still moving, and why the windmill stutters, after the operator reported both on the shipped build.
+
+#### Outcome:
+
+The freeze was an unbounded retry in the card layer: `receive()` in `firmware/rt/card.c` re-asked for a failed image block with `continue` and no attempt limit or deadline, so a sender that stopped left the game thread spinning in the UART poll for the rest of the session while the present thread, a different one, kept flipping pages -- the screen held still and the mouse moved. `BLOCK_TRIES` now bounds it at three attempts per block, reset on a good block, and `nak()`'s wait for a quiet line is capped so arriving bytes cannot hold it either; the profiler's own evidence was `get_byte` at 21.8 per cent, `tv_cycles64` at 17.3 per cent and `read` frozen at 890 calls while `frames` climbed. This is also the unexplained entry 96 fault whose log froze mid-load at `Opening BattleAI`, same signature. Separately, one blitter timeout per session used to latch `blit_dead` forever, converting every later whole-page copy from 23.5 ms on the engine to about 140 ms of A25 `memcpy` and pinning the map at 6.1 presents a second; the measured cause was arbitration, not an engine fault -- `TVBLITFAIL reason=2 status=00000001 ... starts=2847 mine=2847 clobbered=0` with `fpga/ae350_ddr3/ddr3_arb.v` granting the blitter only when the video slot and the A25 are both idle. `blit_dead` now latches only on a wrong ID, an `ERR` bit or a bad word count, a page copy gets 400 ms before falling back to the A25 once, `engine_pending` makes the next present wait for a copy still in flight so it cannot land in the page being drawn into, and only 1.2 s of continuous busy ends the engine. Verified on hardware through `build/runs/up-20261205T105257/vcmi-hangfix.log`: 67 windows, reads and retries continuing, no `TVBLITFAIL`, `TVBLITSTUCK` or `TVBLITSLOW` line ever printed, `vsync_timeouts=0`, and the map at 11.0 presents a second against 29.1 at the menu. Two hypotheses were recorded and then refuted by measurement, and are written down so they are not re-derived: the 84 to 98 per cent of rejected marks is not evidence of a fault, since it counts every intermediate conversion surface, and the windmill was not explained by the present rate, by the cooperative scheduler, or by `FramerateManager`'s 100 ms clamp on the frame interval, because the operator observed the software cursor flickering on exactly the windmill's beat and the cursor reads no animation clock at all. A `FramerateManager` change raising that clamp to 1000 ms was written into `build/vcmi/src` and then reverted, so the engine source again matches `firmware/vcmi/vcmi-1.7.5-ae350.patch` byte for byte; the operator then still reported the stutter unchanged, which is consistent with the revert. The remaining windmill fault is the dirty-mark attribution: a mark that reaches the driver after the flip names the page the raster is showing and is discarded, and the map issues 2,679 tile blits a frame, so the presented frame is a mixture of this frame and the last.
+
+#### Next Steps:
+
+Fix the mark attribution rather than the copy: tag each mark with the page it was drawn into so a mark that arrives after the flip is carried to that page or discarded knowingly, instead of being dropped because it names the page now on screen, whose count `marks=.../124632` shows was still climbing at about 9,000 per window on the map. Then re-test the windmill and cursor together, since the cursor flickering on the same beat is the evidence that this, and not any animation clock, is the fault. `firmware/sdl/sdl2-tinyvcmi-doublebuffer.patch`'s `tinyvcmi_marks_bad`, `tinyvcmi_mark_last_pixels` and `tinyvcmi_mark_watched` already report what is needed to confirm the fix; once it lands, those counters and the `blitslow` pair in `firmware/rt/profile.c` can stay as permanent diagnostics. Still open from earlier entries: the adventure map drawing tiles outside its viewport displaced 128 pixels, the `sched_yield` entry 96 added to `blit_rect` and `engine_rect` remaining unproven, MiSTer-VCMI's `0004` and `0005` patches unread, the battle screen untested since entry 96, and audio deferred. The card link's underlying drops are unmeasured: bounding the retry made them survivable, not understood, and a run that starts showing repeated failed reads rather than a freeze is the evidence to look for.
+
+#### Files Modified:
+
+- firmware/rt/card.c
+- firmware/rt/profile.c
+- firmware/sdl/SDL_tinyvcmivideo.c
+- firmware/sdl/sdl2-tinyvcmi-doublebuffer.patch
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

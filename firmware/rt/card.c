@@ -45,6 +45,13 @@
 #define REPLY_WAIT   ((uint64_t)TV_CORE_HZ * 4u) /* for the reply to start */
 #define QUIET_CYCLES (TV_CORE_HZ / 100)
 #define TRIES        3
+/* How many times one block of an image is asked for again before the image is
+   abandoned.  Without this the block loop below had no exit: a sender that
+   stopped (the link dropped, or TinyTang's file service gave up) left the
+   caller spinning in the UART poll for the rest of the session, and the game
+   thread that asked never returned -- the screen froze with the mouse still
+   moving, because the present thread is a different one. */
+#define BLOCK_TRIES  3
 
 /* ------------------------------------------------------------ the receiver */
 
@@ -98,9 +105,13 @@ static void rx_clear(void)
 
 static void nak(char reason)
 {
-	uint32_t start = tv_cycles();
+	uint32_t begin = tv_cycles();
+	uint32_t start = begin;
 
-	while (tv_cycles() - start < QUIET_CYCLES)
+	/* Quiet, not silent forever: a link that keeps delivering bytes must not
+	   hold this here, so the wait for quiet is itself capped. */
+	while (tv_cycles() - start < QUIET_CYCLES &&
+	       tv_cycles() - begin < 10u * QUIET_CYCLES)
 		if (TV_UART_RX & TV_UART_RX_VALID)
 			start = tv_cycles();
 	rx_clear();
@@ -153,6 +164,8 @@ static int receive(uint8_t *dst, uint32_t room)
 	}
 	tv_put_char((char)TV_LOAD_ACK);
 
+	int block_tries = 0;
+
 	for (uint32_t done = 0; done < length;) {
 		uint32_t count = length - done, block_crc;
 		uint8_t *p = dst + done;
@@ -167,19 +180,30 @@ static int receive(uint8_t *dst, uint32_t room)
 		crc = crc32_byte(~0u, (uint8_t)first);
 		if (get_bytes(p + 1, count - 1, &crc) ||
 		    get_word(&block_crc, &unused)) {
+			/* Bounded: a block that never arrives ends the image, and
+			   request() retries the whole request a bounded number of
+			   times.  Ending here is what the other refusals above and
+			   below already do. */
+			if (++block_tries > BLOCK_TRIES)
+				return -1;
 			nak(TV_LOAD_TIMEOUT);
 			continue;
 		}
 		if (TV_UART_STATUS & TV_UART_RX_OVERRUN) {
+			if (++block_tries > BLOCK_TRIES)
+				return -1;
 			nak(TV_LOAD_OVERRUN);
 			continue;
 		}
 		if (~crc != block_crc) {
+			if (++block_tries > BLOCK_TRIES)
+				return -1;
 			nak(TV_LOAD_BLOCK_CRC);
 			continue;
 		}
 		tv_put_char((char)TV_LOAD_ACK);
 		done += count;
+		block_tries = 0;
 	}
 
 	/* The CPU wrote every byte itself, so the cache holds them. */

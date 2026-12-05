@@ -41,6 +41,13 @@ extern volatile unsigned long tv_video_vsync_timeouts __attribute__((weak));
 extern volatile unsigned long tv_video_blit_calls __attribute__((weak));
 extern volatile unsigned long tv_video_blit_px __attribute__((weak));
 extern volatile unsigned long tv_video_blit_fail __attribute__((weak));
+extern volatile unsigned long tv_video_blit_slow __attribute__((weak));
+extern volatile unsigned long tv_video_blit_busy_skips __attribute__((weak));
+extern volatile unsigned long tinyvcmi_marks_seen __attribute__((weak));
+extern volatile unsigned long tinyvcmi_marks_ok __attribute__((weak));
+extern volatile unsigned long tinyvcmi_marks_bad __attribute__((weak));
+extern volatile unsigned long tinyvcmi_mark_last_pixels __attribute__((weak));
+extern volatile unsigned long tinyvcmi_mark_watched __attribute__((weak));
 extern volatile unsigned long tv_video_sblit_calls __attribute__((weak));
 extern volatile unsigned long tv_video_sblit_px __attribute__((weak));
 extern volatile unsigned long tv_video_sblit_small_px __attribute__((weak));
@@ -139,6 +146,26 @@ static void dump(void)
 	tv_put_dec(&tv_video_blit_px ? (uint32_t)tv_video_blit_px : 0);
 	tv_put_char('/');
 	tv_put_dec(&tv_video_blit_fail ? (uint32_t)tv_video_blit_fail : 0);
+	/* copies the engine took but did not finish in time, and surface blits it
+	   was too busy to take: both are recoverable and the engine is asked again
+	   (core-log: option A after the blitter starvation) */
+	tv_put_str(" blitslow=");
+	tv_put_dec(&tv_video_blit_slow ? (uint32_t)tv_video_blit_slow : 0);
+	tv_put_char('/');
+	tv_put_dec(&tv_video_blit_busy_skips ? (uint32_t)tv_video_blit_busy_skips : 0);
+	/* the marks VCMI's drawing offers the driver: seen, taken, and rejected
+	   because the surface was not the watched one.  A saw/marks pair that
+	   stops growing while frames still climb means VCMI stopped drawing. */
+	tv_put_str(" marks=");
+	tv_put_dec(&tinyvcmi_marks_seen ? (uint32_t)tinyvcmi_marks_seen : 0);
+	tv_put_char('/');
+	tv_put_dec(&tinyvcmi_marks_ok ? (uint32_t)tinyvcmi_marks_ok : 0);
+	tv_put_char('/');
+	tv_put_dec(&tinyvcmi_marks_bad ? (uint32_t)tinyvcmi_marks_bad : 0);
+	tv_put_str(" ptr=");
+	tv_put_hex(&tinyvcmi_mark_last_pixels ? (uint32_t)tinyvcmi_mark_last_pixels : 0);
+	tv_put_char('/');
+	tv_put_hex(&tinyvcmi_mark_watched ? (uint32_t)tinyvcmi_mark_watched : 0);
 	/* the program's own surface copies (SDL_BlitCopy) and keyed blits
 	   (BlitNtoNKey): calls and pixels the blitter moved, and pixels left to
 	   the A25 as too small to be worth it or at alignments the engine cannot

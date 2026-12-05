@@ -386,9 +386,68 @@ static void engine_sync(void)
     __asm__ volatile("fence" ::: "memory");
 }
 
-/* The engine did not answer to one copy: stop asking it, and let the A25 copy
-   from then on rather than risk a half-written page every present. */
+/* The engine answered to a start with something other than a finished copy of
+   the right size: a wrong ID, an ERR bit, or a word count that does not match
+   the rectangle.  Those are engine faults, and nothing is asked of it again.
+
+   A copy that is merely *slow* is not one of these.  The DDR3 arbiter gives
+   the blitter only what the video slot and the A25 leave it
+   (fpga/ae350_ddr3/ddr3_arb.v: `b_grant = b_valid_q && !c_valid && !v_slot`),
+   so a page copy that collides with a burst of A25 misses takes far longer
+   than its usual 23.5 ms.  Latching on that turned one slow copy into a
+   permanent 6 fps: every later present copied the whole page with
+   SDL_memcpy on the A25, about 140 ms, and nothing ever cleared the latch.
+   A slow copy is now paid for once, on the A25, and the engine is asked again
+   at the next present. */
 static int blit_dead;
+
+/* Copies the engine was not asked to make because it was still busy, and
+   copies it started but did not finish before the wait ran out.  Both are
+   recoverable: the copy goes to the A25 and the engine is asked again next
+   time.  Kept apart from tv_video_blit_fail, which counts the engine faults
+   above. */
+volatile unsigned long tv_video_blit_busy_skips;
+volatile unsigned long tv_video_blit_slow;
+
+/* Set when a copy was left running past its budget: the engine still owns the
+   page it is writing, so the next page copy must wait for it to retire before
+   that page is drawn into again. */
+static int engine_pending;
+
+/* The total a page copy gives an outstanding operation before concluding the
+   engine is not merely starved.  Twelve times the 100 ms this port used to
+   wait: a copy slowed by arbitration is expected, one that has not retired in
+   1.2 s is not. */
+#define ENGINE_STALL_CYCLES ((TV_CORE_HZ / 10u) * 12u)        /* 1.2 s */
+
+/* The RTL takes a start only when it is idle -- `go = !busy && (req_s[1] !=
+   ack_tog)` in fpga/ae350_ddr3/blit_stream.v -- so an operation offered while
+   BUSY is dropped, not queued.  Every caller therefore waits for idle before
+   starting.  Two spare frames' worth is enough for a copy already in flight
+   to retire. */
+#define ENGINE_IDLE_WAIT_CYCLES ((TV_CORE_HZ / 10u) * 2u)   /* 200 ms */
+
+/* How long a whole-page copy may take before the A25 makes that copy instead.
+   Four times the 23.5 ms an unobstructed copy costs, so a copy that is only
+   slowed by arbitration still finishes here and the present stays on the
+   engine. */
+#define PAGE_COPY_WAIT_CYCLES ((TV_CORE_HZ / 10u) * 4u)     /* 400 ms */
+
+/* Wait for the engine to report idle.  Returns 1 when it is, 0 when the budget
+   ran out and the caller must not start anything. */
+static int engine_wait_idle(uint32_t cycles)
+{
+    uint32_t give_up = tv_cycles() + cycles;
+    uint32_t status;
+
+    while ((status = TV_BLIT_STATUS) & TV_BLIT_STATUS_BUSY) {
+        if ((int32_t)(tv_cycles() - give_up) > 0)
+            return 0;
+        if (sched_yield)
+            sched_yield();
+    }
+    return 1;
+}
 
 /* ------------------------------------------------------- the cursor overlay
  *
@@ -459,27 +518,45 @@ static void copy_back(uint8_t *dst, const uint8_t *src, const SDL_Rect *r)
 }
 
 /* Move one rectangle with the engine.  Returns 0 when it is in the DDR3
-   afterwards, 1 when the engine did not finish it and the caller must copy it
-   on the A25. */
+   afterwards, 1 when the engine did not take it and the caller must copy it on
+   the A25. */
 static int blit_rect(uint8_t *dst, const uint8_t *src, int x, int y, int w, int h)
 {
     const size_t off = (size_t)y * TV_VID_STRIDE + (size_t)x * 4u;
     uint32_t give_up, status, want;
 
-    if (TV_VID_ID != TV_VID_ID_VALUE) {
+    if (blit_dead || TV_VID_ID != TV_VID_ID_VALUE) {
         tv_video_blit_reason = 1;
-        goto failed;
+        goto not_taken;
+    }
+    /* A start offered while the engine is busy is dropped by the RTL, and a
+       copy left running past its budget still owns the page it is writing --
+       which is this present's draw page, since a present's copy writes into
+       the page the program is pointed at next.  So an outstanding copy is
+       waited for, generously: a starved one is slow, not lost. */
+    if (engine_pending || (TV_BLIT_STATUS & TV_BLIT_STATUS_BUSY)) {
+        if (!engine_wait_idle(ENGINE_STALL_CYCLES)) {
+            /* It has now had 1.2 s and has not retired.  That is not
+               arbitration any more, so stop asking rather than freeze every
+               present behind a wait. */
+            tv_video_blit_reason = 5;
+            printf("TVBLITSTUCK engine busy after %lu ms; giving up on it, frame=%lu\n",
+                   (unsigned long)(ENGINE_STALL_CYCLES / (TV_CORE_HZ / 1000u)),
+                   tv_video_frames);
+            goto fault;
+        }
+        engine_pending = 0;
     }
     /* The start is taken, or refused, on the write: STATUS shows busy or ERR
        from the next read, so there is no waiting for busy to rise. */
     tv_blit_start(TV_BLIT_OP_COPY, (uint32_t)(uintptr_t)(dst + off), TV_VID_STRIDE,
                   (uint32_t)(uintptr_t)(src + off), TV_VID_STRIDE,
                   (uint32_t)w, (uint32_t)h);
-    give_up = tv_cycles() + BLIT_WAIT_CYCLES;
+    give_up = tv_cycles() + PAGE_COPY_WAIT_CYCLES;
     while ((status = TV_BLIT_STATUS) & TV_BLIT_STATUS_BUSY) {
         if ((int32_t)(tv_cycles() - give_up) > 0) {
             tv_video_blit_reason = 2;
-            goto failed;
+            goto slow;
         }
         /* Let the other threads run while the engine works (entry 96).  A page
            copy takes 23.5 ms and the scheduler is cooperative, so a bare spin
@@ -491,7 +568,7 @@ static int blit_rect(uint8_t *dst, const uint8_t *src, int x, int y, int w, int 
     }
     if ((status & (TV_BLIT_STATUS_DONE | TV_BLIT_STATUS_ERR)) != TV_BLIT_STATUS_DONE) {
         tv_video_blit_reason = 1;
-        goto failed;
+        goto fault;
     }
     /* The engine counts the words it wrote, so any other count is a rectangle
        not wholly in the DDR3.  Each row covers the words from its first pixel's
@@ -499,14 +576,39 @@ static int blit_rect(uint8_t *dst, const uint8_t *src, int x, int y, int w, int 
     want = (((uint32_t)x & 7u) + (uint32_t)w - 1u) / 8u + 1u;
     if (TV_BLIT_COUNT != want * (uint32_t)h) {
         tv_video_blit_reason = 3;
-        goto failed;
+        goto fault;
     }
     tv_video_blit_calls++;
     tv_video_blit_px += (unsigned long)w * (unsigned long)h;
     return 0;
-failed:
-    tv_video_blit_fail++;
+
+fault:
+    /* A wrong ID, an ERR bit or a bad word count: the engine is not doing what
+       it is told, so it is not asked again.  Say so once. */
+    if (!blit_dead) {
+        printf("TVBLITFAIL reason=%lu status=%08lx rect=%d,%d,%dx%d dstpage=%d frame=%lu\n",
+               (unsigned long)tv_video_blit_reason, (unsigned long)status,
+               x, y, w, h, dst == page[0] ? 0 : 1, tv_video_frames);
+    }
     blit_dead = 1;
+    /* fall through */
+not_taken:
+    tv_video_blit_fail++;
+    return 1;
+
+slow:
+    /* The engine took it but did not finish inside the budget.  It is not
+       dead: leave it alone to retire and copy this rectangle on the A25.  The
+       bytes are the same as the copy the engine is making, so the two cannot
+       disagree about this rectangle; what the copy must not do is land in the
+       page afterwards, which is what engine_pending guards. */
+    engine_pending = 1;
+    tv_video_blit_slow++;
+    if (tv_video_blit_slow == 1) {
+        printf("TVBLITSLOW first overrun: rect=%d,%d,%dx%d frame=%lu\n",
+               x, y, w, h, tv_video_frames);
+    }
+    tv_video_blit_fail++;
     return 1;
 }
 
@@ -531,7 +633,7 @@ static void copy_area(uint8_t *dst, const uint8_t *src, int x, int y, int w, int
     if (w <= 0 || h <= 0)
         return;
     if ((long)w * (long)h >= (long)PAGE_COPY_MIN_PX &&
-        !blit_dead && blit_rect(dst, src, x, y, w, h) == 0)
+        blit_rect(dst, src, x, y, w, h) == 0)
         return;
     for (row = y; row < y + h; row++) {
         const size_t off = (size_t)row * TV_VID_STRIDE + (size_t)x * 4u;
@@ -608,7 +710,7 @@ static int engine_rect(uint32_t op, uint32_t key, void *dst, int dst_pitch,
 {
     const uint32_t d = (uint32_t)(uintptr_t)dst, s = (uint32_t)(uintptr_t)src;
     const unsigned long px = (unsigned long)w * (unsigned long)h;
-    uint32_t give_up, status, want;
+    uint32_t give_up, status = 0, want;
 
     if (blit_dead || tv_video_sblit_off || w <= 0 || h <= 0) {
         return 1;
@@ -626,6 +728,14 @@ static int engine_rect(uint32_t op, uint32_t key, void *dst, int dst_pitch,
         tv_video_sblit_align_px += px;
         return 1;
     }
+    /* The engine takes a start only when idle, so a surface blit that finds it
+       busy is made on the A25 instead.  These are small and frequent, and
+       waiting here would stall the caller behind a whole-page copy; the page
+       copy is what waits its turn (blit_rect), because a present needs it. */
+    if (!engine_wait_idle(ENGINE_IDLE_WAIT_CYCLES)) {
+        tv_video_blit_busy_skips++;
+        return 1;
+    }
     /* The source's newest pixels are in the cache, and the destination's
        cached lines would be written back over the copy later. */
     engine_sync();
@@ -635,8 +745,11 @@ static int engine_rect(uint32_t op, uint32_t key, void *dst, int dst_pitch,
     give_up = tv_cycles() + BLIT_WAIT_CYCLES;
     while ((status = TV_BLIT_STATUS) & TV_BLIT_STATUS_BUSY) {
         if ((int32_t)(tv_cycles() - give_up) > 0) {
-            tv_video_blit_reason = 2;
-            goto failed;
+            /* Slow, not dead: the engine gets this one eventually and the A25
+               makes it now.  Same bytes either way. */
+            tv_video_blit_slow++;
+            tv_video_blit_fail++;
+            return 1;
         }
         /* As in blit_rect: the engine's work yields to the other threads. */
         if (sched_yield) {
@@ -662,9 +775,17 @@ static int engine_rect(uint32_t op, uint32_t key, void *dst, int dst_pitch,
     }
     return 0;
 failed:
-    /* A copy the engine did not finish may be part-written: the caller
-       makes it whole on the A25, and nothing goes to the engine again. */
+    /* An ERR bit or a bad word count: the engine is not doing what it is told,
+       so nothing more is asked of it.  A copy it did not finish is made whole
+       by the caller on the A25. */
     tv_video_blit_fail++;
+    if (!blit_dead) {
+        printf("TVBLITFAIL surface reason=%lu status=%08lx rect=%dx%d dstpage=%d frame=%lu\n",
+               (unsigned long)tv_video_blit_reason, (unsigned long)status,
+               w, h, (d >= (uint32_t)(uintptr_t)page[0] &&
+                      d < (uint32_t)(uintptr_t)(page[1] + PAGE_BYTES)) ? 1 : -1,
+               tv_video_frames);
+    }
     blit_dead = 1;
     return 1;
 }

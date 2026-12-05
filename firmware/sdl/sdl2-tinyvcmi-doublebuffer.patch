@@ -1,6 +1,6 @@
 --- a/src/render/software/SDL_render_sw.c
 +++ b/src/render/software/SDL_render_sw.c
-@@ -50,6 +50,230 @@
+@@ -50,6 +50,247 @@
      SDL_Surface *window;
  } SW_RenderData;
  
@@ -27,6 +27,15 @@
 +#define TINYVCMI_RECTS 8
 +static SDL_Rect tinyvcmi_rects[TINYVCMI_RECTS];
 +static int tinyvcmi_nrects = 0;
++/* Diagnostic: marks offered, marks taken, and marks rejected because the
++   surface they came from is not the one the driver is presenting.  A rejected
++   mark is a draw VCMI made that never reaches the screen; the pointer tells
++   us which page the orphaned surface is aimed at. */
++volatile unsigned long tinyvcmi_marks_seen;
++volatile unsigned long tinyvcmi_marks_ok;
++volatile unsigned long tinyvcmi_marks_bad;
++volatile unsigned long tinyvcmi_mark_last_pixels;
++volatile unsigned long tinyvcmi_mark_watched;
 +static SDL_Surface *SW_ActivateRenderer(SDL_Renderer *renderer);
 +
 +static long tinyvcmi_area(const SDL_Rect *r)
@@ -178,9 +187,17 @@
 +     * made with SDL_CreateRGBSurfaceFrom over the page's memory, so it is a
 +     * different SDL_Surface from the window's while drawing into the same
 +     * frame.  Comparing surfaces would discard every draw the program makes. */
-+    if (!dst || !r || dst->pixels != tinyvcmi_watched_pixels) {
++    if (!dst || !r) {
 +        return;
 +    }
++    tinyvcmi_marks_seen++;
++    if (dst->pixels != tinyvcmi_watched_pixels) {
++        tinyvcmi_marks_bad++;
++        tinyvcmi_mark_last_pixels = (unsigned long)(uintptr_t)dst->pixels;
++        tinyvcmi_mark_watched = (unsigned long)(uintptr_t)tinyvcmi_watched_pixels;
++        return;
++    }
++    tinyvcmi_marks_ok++;
 +    tinyvcmi_mark((float)r->x, (float)r->y, (float)r->w, (float)r->h);
 +}
 +
