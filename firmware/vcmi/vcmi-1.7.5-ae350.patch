@@ -288,7 +288,7 @@ index 6e0fa4f..2b2ba18 100644
  };
  
 diff --git a/client/renderSDL/CursorSoftware.cpp b/client/renderSDL/CursorSoftware.cpp
-index dc8a7f9..085be00 100644
+index dc8a7f9..9a6aa8c 100644
 --- a/client/renderSDL/CursorSoftware.cpp
 +++ b/client/renderSDL/CursorSoftware.cpp
 @@ -20,6 +20,7 @@
@@ -299,120 +299,57 @@ index dc8a7f9..085be00 100644
  
  void CursorSoftware::update()
  {
-@@ -41,6 +42,78 @@ void CursorSoftware::render()
+@@ -41,6 +42,34 @@ void CursorSoftware::render()
  	SDL_RenderCopy(mainRenderer, cursorTexture, nullptr, &destRect);
  }
  
 +#ifdef VCMI_TINYVCMI
-+// TinyVCMI: the software renderer draws the cursor texture into the window
-+// framebuffer, which is the screen surface itself (the zero-copy texture), so
-+// the cursor stays in the frame after it is shown. A screen redrawn whole every
-+// frame hid that; the main menu, drawn only where it changes, left a trail.
++// TinyVCMI: the software renderer draws the cursor into the screen surface,
++// which with zero-copy is the frame page itself, so the arrow becomes part of
++// that page's content.  The video driver keeps those pixels and puts them back
++// into both frame pages at every present, so no page can carry an arrow into a
++// later frame; that is the whole of the erase, and doing it here could only
++// reach one of the two pages (core-log entry 94).
++extern "C" void SDL_TinyVCMISaveCursorRect(int x, int y, int w, int h);
++
 +void CursorSoftware::saveUnderlay(SDL_Surface * screen)
 +{
 +	if(!cursorSurface || !screen)
 +		return;
 +
-+	if(!underlay || underlay->w != cursorSurface->w || underlay->h != cursorSurface->h)
-+	{
-+		if(underlay)
-+			SDL_FreeSurface(underlay);
-+		underlay = CSDL_Ext::newSurface(Point(cursorSurface->w, cursorSurface->h));
-+		SDL_SetSurfaceBlendMode(underlay, SDL_BLENDMODE_NONE);
-+	}
-+
-+	// Keep the previous frame's underlay: the page this present will hand back
-+	// was shown one frame ago with the cursor at that frame's position, and the
-+	// erase below only reaches the current one (see restoreUnderlay).
-+	if(underlaySaved)
-+	{
-+		if(!prevUnderlay || prevUnderlay->w != underlay->w || prevUnderlay->h != underlay->h)
-+		{
-+			if(prevUnderlay)
-+				SDL_FreeSurface(prevUnderlay);
-+			prevUnderlay = CSDL_Ext::newSurface(Point(underlay->w, underlay->h));
-+			SDL_SetSurfaceBlendMode(prevUnderlay, SDL_BLENDMODE_NONE);
-+		}
-+		SDL_BlitSurface(underlay, nullptr, prevUnderlay, nullptr);
-+		prevUnderlayPos = underlayPos;
-+		prevUnderlaySaved = true;
-+	}
-+
-+	underlayPos = pos - pivot;
-+	SDL_Rect source{underlayPos.x, underlayPos.y, underlay->w, underlay->h};
-+	SDL_BlitSurface(screen, &source, underlay, nullptr);
-+	underlaySaved = true;
++	// The draw page still holds the content under the arrow at this point.
++	const Point renderPos = pos - pivot;
++	SDL_TinyVCMISaveCursorRect(renderPos.x, renderPos.y,
++	                           cursorSurface->w, cursorSurface->h);
 +}
 +
-+// Called after the present: the screen is then the next frame's page, a copy
-+// of the one shown, cursor included.
++// The driver erases the arrow from both pages itself, so there is nothing left
++// for this to do.
 +void CursorSoftware::restoreUnderlay(SDL_Surface * screen)
 +{
-+	if(!underlaySaved || !screen)
-+		return;
-+
-+	SDL_Rect dest{underlayPos.x, underlayPos.y, underlay->w, underlay->h};
-+
-+	// A clip rectangle left on the screen surface by VCMI's drawing would clip
-+	// this erase, and the erase is the only thing that removes the cursor from
-+	// the page the next frame is drawn into.
-+	SDL_Rect clip;
-+	SDL_GetClipRect(screen, &clip);
-+	SDL_SetClipRect(screen, nullptr);
-+	// The ghost one frame older than this one, at the position that frame's
-+	// cursor was drawn at.  Written first, so the current underlay wins where
-+	// the two overlap.
-+	if(prevUnderlaySaved && prevUnderlay && prevUnderlay->w == underlay->w && prevUnderlay->h == underlay->h)
-+	{
-+		SDL_Rect prevDest{prevUnderlayPos.x, prevUnderlayPos.y, prevUnderlay->w, prevUnderlay->h};
-+		if(SDL_BlitSurface(prevUnderlay, nullptr, screen, &prevDest) == 0)
-+			CSDL_Ext::markDrawn(screen, CSDL_Ext::fromSDL(prevDest));
-+	}
-+	SDL_BlitSurface(underlay, nullptr, screen, &dest);
-+	SDL_SetClipRect(screen, &clip);
-+	CSDL_Ext::markDrawn(screen, CSDL_Ext::fromSDL(dest));
-+	underlaySaved = false;
++	(void)screen;
 +}
 +#endif
 +
  void CursorSoftware::createTexture(const Point & dimensions)
  {
  	if(cursorTexture)
-@@ -108,5 +181,11 @@ CursorSoftware::~CursorSoftware()
- 
- 	if (cursorSurface)
- 		SDL_FreeSurface(cursorSurface);
-+#ifdef VCMI_TINYVCMI
-+	if (underlay)
-+		SDL_FreeSurface(underlay);
-+	if (prevUnderlay)
-+		SDL_FreeSurface(prevUnderlay);
-+#endif
- }
- 
 diff --git a/client/renderSDL/CursorSoftware.h b/client/renderSDL/CursorSoftware.h
-index 5462f97..583e11a 100644
+index 5462f97..bf7113e 100644
 --- a/client/renderSDL/CursorSoftware.h
 +++ b/client/renderSDL/CursorSoftware.h
-@@ -28,6 +28,17 @@ class CursorSoftware : public ICursor
+@@ -28,6 +28,10 @@ class CursorSoftware : public ICursor
  	Point pivot;
  	bool needUpdate;
  	bool visible;
 +#ifdef VCMI_TINYVCMI
-+	SDL_Surface * underlay = nullptr;
-+	Point underlayPos;
-+	bool underlaySaved = false;
-+	// The same for the previous present: the page a present hands back was
-+	// last shown one frame earlier, so it still carries the cursor at the
-+	// position of that frame, which the current erase does not reach.
-+	SDL_Surface * prevUnderlay = nullptr;
-+	Point prevUnderlayPos;
-+	bool prevUnderlaySaved = false;
++	// The underlay itself lives in the video driver: it has to reach both frame
++	// pages, and only the driver owns them (core-log entry 94).
 +#endif
  
  	void createTexture(const Point & dimensions);
  	void updateTexture();
-@@ -40,5 +51,9 @@ public:
+@@ -40,5 +44,9 @@ public:
  	void render() override;
  	void update() override;
  	void setVisible( bool on) override;

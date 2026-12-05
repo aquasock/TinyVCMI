@@ -3234,3 +3234,33 @@ Erase the cursor on both pages at every present, which is the one change the evi
 - User Test: FAIL
 
 ---
+## 94 COMMIT Unreleased 2026-12-04T18:45:34-07:00
+
+#### Coming From:
+
+Unreleased 90e69ca
+
+#### Purpose:
+
+Fix the cursor trail left open by entry 93, taking the approach MiSTer-VCMI is known to survive, and identify what still makes the main menu's buttons flicker.
+
+#### Outcome:
+
+The cursor trail is fixed and the user reports the mouse perfect and the frame rate perfect. Reading `MiSTer-VCMI`'s `sdl-driver/mister/SDL_mistervideo.c` and `patches/0003-software-renderer-draw-into-texture.patch` showed why that port never trails and, more usefully, that it has no cursor workaround at all: its zero-copy mode is off by default (`SDL_MISTER_ZEROCOPY`, default false), so its present copies the whole screen over the whole window every frame and the cursor is wiped by construction. That full-page rebuild costs 3.7 MB and 27 ms here, which is the trade this port declined, so the invariant was taken and the mechanism was not: no page may keep an arrow it should not. The ownership moved from VCMI to the driver, because only the driver holds both pages. `firmware/sdl/SDL_tinyvcmivideo.c` now keeps a 96x96 buffer of the pixels under the arrow, saved by `SDL_TinyVCMISaveCursorRect` from `CursorSoftware::saveUnderlay` just before VCMI draws it, and `CursorSoftware` no longer keeps an underlay or a previous-position underlay of its own, so the 85 lines of that machinery are gone. The first version of this erased the arrow from both pages at every present and the cursor vanished after moving: the page on screen is being read by the raster continuously, so erasing it removes the visible arrow. The correction, and the one deployed, gives each page its own recorded arrow rect (`page_arrow`, `page_arrow_valid`): the page just shown keeps its one arrow at the position VCMI drew it, and the other page, the one the program draws into next, is cleaned both at the arrow the dirty copies just carried across and at any arrow left from two frames earlier, using the clean page as the source. A capture of 120 frames off `/dev/video0` measured this: before the change 114 of 114 frame pairs changed, with about eight ghost arrows across a button; after it 1 of 119 changed, and that one is the capture card's own blank. Captures of the remaining button flicker show the two alternating renderings are both highlighted artwork, which is the finding that matters for the next cycle: buttons are drawn into the frame but never enter the dirty set, so the two pages never converge over them and the flip alternates the two. That is measurable in the evidence already collected, where every dirty box recorded in any run was `40x40` at the cursor and not one was button-sized, so entry 93's paint-on-change draws the button without marking its rectangle. Build PASS for `VIDEO_CHECK=0` and `VIDEO_CHECK=1`; deployment PASS, reaching the menu in 99.8 s. User Test FAIL only for the buttons: the cursor, the trail and the frame rate all passed.
+
+#### Next Steps:
+
+Give the button repaint a dirty mark. Entry 93 makes `ButtonBase::update` draw an inactive button, but nothing records that rectangle, so the copy to the other page never carries it and the two pages keep different renderings of the same state; mark the drawn rect at that call, or route the button draw through a path that `SDL_TinyVCMIMarkRect` sees, and confirm with a capture that the changed share of a hovered-then-abandoned button falls to zero. The comparison with MiSTer-VCMI should continue but in a smaller way: `patches/0004-mapview-batch-tile-blits.patch` and `0005-mapview-fast-pan.patch` are the likely answers to the adventure map redrawing fully at every hero step, and its three-buffer presenter thread (`d->bufs`, `ready`/`busy`/`work`, condvar) is worth reading before another attempt at present-time yielding. The battle screen's flicker is the same class of question as the buttons and should be attacked with the same dirty-mark check rather than a new instrument. Entry 90's slow engine copy and the known-issues lost DDR3 read both stand. Audio remains deferred at the operator's direction.
+
+#### Files Modified:
+
+- firmware/sdl/SDL_tinyvcmivideo.c
+- firmware/vcmi/vcmi-1.7.5-ae350.patch
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: FAIL
+
+---

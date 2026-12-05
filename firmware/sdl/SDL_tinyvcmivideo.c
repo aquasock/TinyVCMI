@@ -382,6 +382,74 @@ static void engine_sync(void)
    from then on rather than risk a half-written page every present. */
 static int blit_dead;
 
+/* ------------------------------------------------------- the cursor overlay
+ *
+ * VCMI draws its cursor into the screen surface, which with zero-copy is the
+ * frame page itself, so the arrow becomes part of the page's content and only
+ * an explicit erase can remove it.  The erase used to happen on the page a
+ * present handed back, which left the page that had just been *shown* holding
+ * an arrow at an old position forever -- one more each frame, which is the
+ * trail, and two pages carrying different numbers of arrows is the flicker.
+ *
+ * MiSTer-VCMI never meets this because its present copies the whole screen
+ * over the whole window every frame, so the cursor is wiped by construction;
+ * that costs a full 3.7 MB page copy here (27 ms), which is the trade this
+ * port declined.  The invariant is worth keeping though: no page may persist
+ * the cursor.  So the pixels under the arrow are saved from the draw page just
+ * before VCMI draws it, and written back to *both* pages at every present.
+ * That is 6 KiB a page for a 40x40 arrow, and after it neither page holds the
+ * arrow, so no page can carry a ghost into a later frame. */
+#define CURSOR_MAX_PX 96
+static uint8_t cursor_clean[CURSOR_MAX_PX * CURSOR_MAX_PX * 4];
+static SDL_Rect cursor_rect;      /* where the arrow is this frame */
+static int cursor_valid;          /* cursor_clean holds this rect's content */
+/* The arrow baked into each page, and where.  A page cannot simply be cleaned
+   while it is the one on screen -- the raster reads that memory continuously,
+   so erasing the arrow there removes the visible cursor, which is exactly what
+   a first version of this did.  Instead each page keeps the arrow it is shown
+   with, and is cleaned at this rect the next time it becomes the draw page,
+   before anything is drawn into it. */
+static SDL_Rect page_arrow[2];
+static int page_arrow_valid[2];
+
+/* Called by CursorSoftware::saveUnderlay before it draws the arrow, while the
+   draw page still holds the content there.  Out-of-range or oversized rects
+   disable the overlay rather than clamp, since a partial save would leave part
+   of the arrow behind. */
+void SDL_TinyVCMISaveCursorRect(int x, int y, int w, int h)
+{
+    int row;
+
+    cursor_valid = 0;
+    if (w <= 0 || h <= 0 || w > CURSOR_MAX_PX || h > CURSOR_MAX_PX) {
+        return;
+    }
+    if (x < 0 || y < 0 || x + w > (int)TV_VID_WIDTH || y + h > (int)TV_VID_HEIGHT) {
+        return;
+    }
+    for (row = 0; row < h; row++) {
+        const size_t off = (size_t)(y + row) * TV_VID_STRIDE + (size_t)x * 4u;
+        SDL_memcpy(cursor_clean + (size_t)row * (size_t)w * 4u, page[draw] + off,
+                   (size_t)w * 4u);
+    }
+    cursor_rect.x = x;
+    cursor_rect.y = y;
+    cursor_rect.w = w;
+    cursor_rect.h = h;
+    cursor_valid = 1;
+}
+
+/* Copy a rectangle of clean pixels from `src` into `dst`. */
+static void copy_back(uint8_t *dst, const uint8_t *src, const SDL_Rect *r)
+{
+    int row;
+
+    for (row = 0; row < r->h; row++) {
+        const size_t off = (size_t)(r->y + row) * TV_VID_STRIDE + (size_t)r->x * 4u;
+        SDL_memcpy(dst + off, src + off, (size_t)r->w * 4u);
+    }
+}
+
 /* Move one rectangle with the engine.  Returns 0 when it is in the DDR3
    afterwards, 1 when the engine did not finish it and the caller must copy it
    on the A25. */
@@ -795,6 +863,30 @@ int TINYVCMI_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
                    pg_bad_frames, pg_bad_px, nd, d.x, d.y);
         }
     }
+
+    /* The page just shown keeps its one arrow, at the position VCMI drew it:
+       the raster is reading that memory now, so it must stay.  Record it, and
+       clean the other page -- the one the program draws into next frame --
+       both at the arrow the copies just carried across and at any arrow left
+       there from two frames ago.  page[draw] is clean at that older position,
+       because it was cleaned before it was drawn into, so it is the source. */
+    if (cursor_valid) {
+        page_arrow[draw] = cursor_rect;
+        page_arrow_valid[draw] = 1;
+
+        if (page_arrow_valid[1 - draw]) {
+            copy_back(page[1 - draw], page[draw], &page_arrow[1 - draw]);
+            page_arrow_valid[1 - draw] = 0;
+        }
+        for (i = 0; i < cursor_rect.h; i++) {
+            const size_t off = (size_t)(cursor_rect.y + i) * TV_VID_STRIDE +
+                               (size_t)cursor_rect.x * 4u;
+            SDL_memcpy(page[1 - draw] + off,
+                       cursor_clean + (size_t)i * (size_t)cursor_rect.w * 4u,
+                       (size_t)cursor_rect.w * 4u);
+        }
+    }
+    tv_dcache_wbinval();
 
     SDL_TinyVCMIRebase(page[draw], page[1 - draw], TV_VID_STRIDE);
     /* SDL's window surface is made by the video core, not by
