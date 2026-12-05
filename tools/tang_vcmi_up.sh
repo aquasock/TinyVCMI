@@ -5,11 +5,13 @@
 #
 #   tools/tang_vcmi_up.sh [card image]      (default tinyvcmi.bin)
 #
-# The default is the card's own default image, build/ae350/n1/s6/ctrl.bin since
-# core-log entry 65 (4,780,726 bytes).  It is not tinyvcmi5.bin, which is byte
-# for byte build/ae350/u2/s2, the v0.2.0 image that entry 63 recorded drawing
-# thin vertical lines and that predates the line-buffer launch fix of entry 64;
-# bringing that up would screen a picture already known to be wrong.
+# The card's tinyvcmi.bin is the image every 2026-12-04 up-run loaded (last as
+# tinyvcmi-bl2d.bin, 4,751,744 bytes); it trained, handed over and screened
+# without the vertical lines on 2026-12-05.  It is not the 4,780,726-byte
+# build/ae350/n1/s6/ctrl.bin that entry 65 named as the default, nor the
+# 4,748,982-byte bl20/s6 image that had overwritten the name and screened thin
+# vertical lines -- the fault entry 63 recorded; both are gone from the card,
+# along with the old per-cycle vcmi*.elf builds.
 #
 # 1. tangload the image from /root/cores/console138k.
 # 2. Check the DDR3 training and memory test over fpgapipe, at 2 Mbaud:

@@ -57,3 +57,32 @@ Do not infer the present period from a capture again, since the capture card dup
 - User Test: FAIL
 
 ---
+## 3 COMMIT Unreleased 2026-12-05T08:38:12-07:00
+
+#### Coming From:
+
+Unreleased d469107
+
+#### Purpose:
+
+Clear the card of superseded VCMI artifacts and make the boot script's default image name truthful, after a boot from the script's default `tinyvcmi.bin` screened vertical distortion lines and lag.
+
+#### Outcome:
+
+The board was booted with `tools/tang_vcmi_up.sh` and its default `tinyvcmi.bin`, which this card held as 4,748,982 bytes, and the operator reported vertical distortion lines and lag; the same script with `tinyvcmi-bl2d.bin` at 4,751,744 bytes trained, handed over and ran `vcmi117-full.elf` cleanly, so the fault was the image and not the ELF or the DDR3. The card's `tinyvcmi.bin` was not the 4,780,726-byte `build/ae350/n1/s6/ctrl.bin` that the script's header named as the default and that core-log entry 65 recorded; it was the `bl20/s6` image, which had overwritten the name, and the `bl2d` file that every 2026-12-04 up-run logged was the one that worked, so the script's documented default had been stale for at least a day and no entry recorded the swap. Cleanup then deleted the 4,748,982-byte core, renamed the 4,751,744-byte core to `tinyvcmi.bin`, deleted 56 superseded `vcmi*` ELFs from `/root/tinyvcmi` (about 1.2 GB, including the failed `vcmi118-pace.elf` and `vcmi119-anchor.elf` of entry 2), and renamed `vcmi117-full.elf` at 22,966,912 bytes to `vcmi.elf`; `tinyvcmi.fs.gz` and the non-VCMI ELFs were left alone and the card held no `.tpi` files. `build/vcmi` no longer exists on the host, so those 56 ELFs were the only copies and their deletion is irreversible, which the operator approved after being told. The `tools/tang_vcmi_up.sh` header was rewritten to record what `tinyvcmi.bin` actually is and to drop the false claim about `n1/s6`, and `bash -n` passed. A verification boot with no argument then loaded the renamed core: DDR3 trained with error 0, lanes locked 1111 over 422 trials, hand-over succeeded, UART1 at 5 Mbaud, and `vcmi.elf` reached the menu in 99.9 s with no `TinyVCMI EXIT`, matching the 99.7 s that the same binary took before the rename; the operator played and passed it as the same behaviour as entry 96, so the vertical lines and lag are attributed to the stale image alone. The map-tile artifact and the windmill stutter of entry 96 are unchanged in this build and were not addressed.
+
+#### Next Steps:
+
+Resume entry 2's open work: instrument the present period on the board with a once-a-second counter beside `TV_VID_FRAMES` rather than inferring it from a capture, then instrument whether `MapViewController::tick`'s `animationTime` advances evenly, since the pacing change was reverted and the source is back at entry 96's text. The adventure map drawing tiles outside its viewport, displaced 128 pixels and byte-identical to frames about 450 frames older, and the run that stopped on its own with a black screen mid-load at `Opening BattleAI` both remain unexplained; entry 96's `sched_yield` in `blit_rect` and `engine_rect` remains the only non-deterministic change in the driver, MiSTer-VCMI's `0004` and `0005` patches remain unread, and audio stays deferred. No v0.2.0-era `tinyvcmi5.bin` equivalence check is needed, since the image that screened correctly is now the card's only core.
+
+#### Files Modified:
+
+- tools/tang_vcmi_up.sh
+
+#### Status:
+
+- Build: N/A
+- Deployment: PASS
+- User Test: PASS
+
+---
