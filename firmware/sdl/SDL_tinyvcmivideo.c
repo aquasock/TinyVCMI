@@ -879,8 +879,64 @@ static int clamp_rects(SDL_Rect *r, int n, SDL_Rect *box)
     return k;
 }
 
+/* Diagnostic: the interval between successive presents, in 1 ms buckets, and
+   the time each present itself takes.  The adventure map's animation advances
+   on 180 ms steps and can only be sampled at a present, so what the eye sees is
+   decided by how evenly presents fall -- not by the mean rate.  Equal buckets
+   mean a steady cadence; a spread across two adjacent buckets is the beat that
+   reads as stutter.  Printed on its own line by firmware/rt/profile.c. */
+volatile unsigned long tv_video_period_bucket[9];
+volatile unsigned long tv_video_period_sum;
+volatile unsigned long tv_video_period_n;
+volatile unsigned long tv_video_period_max;
+volatile unsigned long tv_video_present_sum;
+volatile unsigned long tv_video_present_max;
+static uint32_t tv_video_period_last;
+
+static void present_sample(uint32_t start)
+{
+    const uint32_t now = tv_cycles();
+    const uint32_t ms = (now - tv_video_period_last) / (TV_CORE_HZ / 1000u);
+    const uint32_t in = (now - start) / (TV_CORE_HZ / 1000u);
+    int b;
+
+    if (tv_video_period_last) {
+        if (ms < 40) b = 0;
+        else if (ms < 60) b = 1;
+        else if (ms < 80) b = 2;
+        else if (ms < 90) b = 3;
+        else if (ms < 100) b = 4;
+        else if (ms < 120) b = 5;
+        else if (ms < 160) b = 6;
+        else if (ms < 250) b = 7;
+        else b = 8;
+        tv_video_period_bucket[b]++;
+        tv_video_period_sum += ms;
+        tv_video_period_n++;
+        if (ms > tv_video_period_max)
+            tv_video_period_max = ms;
+    }
+    tv_video_present_sum += in;
+    if (in > tv_video_present_max)
+        tv_video_present_max = in;
+    tv_video_period_last = now;
+}
+
+static int present_impl(_THIS, SDL_Window *window,
+                        const SDL_Rect *rects, int numrects);
+
 int TINYVCMI_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
                                      const SDL_Rect *rects, int numrects)
+{
+    const uint32_t start = tv_cycles();
+    const int rc = present_impl(_this, window, rects, numrects);
+
+    present_sample(start);
+    return rc;
+}
+
+static int present_impl(_THIS, SDL_Window *window, const SDL_Rect *rects,
+                        int numrects)
 {
     SDL_Rect drawn[2 * DIRTY_MAX], box, late_box;
     int n, late, i;

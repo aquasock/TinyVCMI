@@ -209,6 +209,38 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
 	return 0;
 }
 
+/* Diagnostic, called by the profiler's dump (firmware/rt/profile.c): one line
+ * per thread on the ring, with the return address each was switched out at and
+ * its saved stack pointer.  A run whose screen stops while the presenter keeps
+ * flipping needs this: it names which thread is stuck and where, which the
+ * sampling profiler cannot, since it only sees whichever thread happens to be
+ * running.
+ *
+ * Safe to call from the timer interrupt: it only reads.  cur moving under it
+ * changes which thread is called current, and nothing here depends on that. */
+void tv_thread_report(void)
+{
+	struct tv_thread *t = first.next;
+	int n = 0;
+
+	while (t != &first && n < 12) {
+		tv_put_str("THR ");
+		tv_put_dec((uint32_t)n);
+		tv_put_str(t == cur ? " *ra=" : "  ra=");
+		tv_put_hex(t->ctx[0]);
+		tv_put_str(" sp=");
+		tv_put_hex(t->ctx[1]);
+		tv_put_str(" done=");
+		tv_put_dec((uint32_t)(t->done ? 1 : 0));
+		tv_put_str("\r\n");
+		t = t->next;
+		n++;
+	}
+	tv_put_str("THR total=");
+	tv_put_dec((uint32_t)n);
+	tv_put_str("\r\n");
+}
+
 int pthread_join(pthread_t thread, void **ret)
 {
 	struct tv_thread *t = (struct tv_thread *)(uintptr_t)thread;

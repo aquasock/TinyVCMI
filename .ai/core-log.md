@@ -118,3 +118,34 @@ Fix the mark attribution rather than the copy: tag each mark with the page it wa
 - User Test: PASS
 
 ---
+## 5 COMMIT Unreleased 2026-12-05T16:36:02-07:00
+
+#### Coming From:
+
+Unreleased bafd0c4
+
+#### Purpose:
+
+Hand off after a session that fixed nothing and disproved four hypotheses, recording the measured shape of the adventure map freeze and the safe instrumentation for the next attempt.
+
+#### Outcome:
+
+The operator asked for the windmill stutter and the freeze, and this session ended with both still present, but with the freeze localised and four wrong diagnoses written down so they are not repeated. The freeze was reproduced on the untouched engine as well as on instrumented builds: `build/runs/up-20261205T162024/` was taken with `build/vcmi/src` byte-identical to `firmware/vcmi/vcmi-1.7.5-ae350.patch`, verified by comparing its `git diff` against the patch, and it froze on the adventure map within a minute of entering. Recorded in `build/runs/up-20261205T162024/vcmi-thr.log`, the frozen state is seven threads and not one of them working: thread 0 is in `sched_yield` inside `pthread_join`'s `while (!t->done) tv_thread_yield()`, the running thread is in `wait_until`, three threads are in `sem_until` on semaphores and two more in `wait_until` on condition variables. Because `sem_until` and `wait_until` both spin on `tv_thread_yield`, they all round-robin and none can satisfy another's condition, so this is livelock on the cooperative scheduler rather than a deadlock, which is why the presenter and the cursor keep running. Two further counters say where it stops: `sblit` small pixels never rose above 1,441,895, the menu's value, so the adventure map's tiles were never blitted once and this is a stall at game start rather than the map ceasing to draw; and the last card operations the log carries are the AI startup's `nk2ai-settings.json` and `object-priorities.txt` followed by two LOD reads, after which `read` stays at 890 while `frames` and `input` advance one per present. The thread count went 1, 2, 4, 3, 6, 7 across windows 0 to 63, and the freeze follows the seventh. Four hypotheses were disproved and must not be revived: the present rate is not the cause, since a 6.1 per second map and an 11.0 per second map stutter identically and the menu at 29.1 is clean; the cooperative scheduler's `check_guard` cost is not the cause; `FramerateManager`'s 100 ms frame clamp is not the cause, and a build raising it to 1000 ms was reverted after the operator reported the stutter unchanged; and no instrumentation of this session's caused the freeze, since the untouched build freezes too. A fifth theory, that the animation clock runs fast, rests on a pose counter that wrote out of bounds, because `ObjectInstanceID::NONE` is `-1` and `id % 64` indexed one entry before a static array, so that measurement and the 143 ms pose period derived from it are void; both engine files were reverted and the tree restored by applying the patch afresh. What this cycle does add is safe instrumentation, all of it firmware-side and read-only: `tv_thread_report` in `firmware/rt/pthread.c` prints one line per thread with its parked return address, stack pointer and done flag, wired into the profiler's dump through a weak extern; `firmware/sdl/SDL_tinyvcmivideo.c` keeps a histogram of present intervals in nine buckets with the mean, the worst and the present's own cost, printed as a `TVPH` line; and `firmware/rt/profile.c` now emits `input=` early in the line because the console truncates at 319 characters and that field, the one that shows a stuck run still servicing input, was the first thing lost. The stutter's only surviving measurement is that a present interval of 91 ms against a 180 ms pose gives a non-integer ratio, and the pose counters needed to confirm it cannot be run without engine changes that have twice coincided with freezes.
+
+#### Next Steps:
+
+Take the frozen snapshot further before writing anything: extend `tv_thread_report` to print, for each waiter, which semaphore or condition variable it is on and that object's count or owner, which separates a wait nobody can ever signal from a mutex still held by a thread that already left the ring, and check `wait_until`'s and `finish()`'s re-acquire paths for the second. The freeze is in game start around the client, server and AI handshake, so the seven threads' creation order, recorded at windows 0 to 63, is the map of it. Once the freeze is fixed, return to the stutter: the pose index must be measured with a bounded index such as `(unsigned)id % 64` or an explicit skip of `ObjectInstanceID::NONE`, and the present histogram in `TVPH` is the other half of that comparison. Do not instrument `build/vcmi/src` again without first being able to tell an engine freeze from a runtime one, since the engine tree must keep matching `firmware/vcmi/vcmi-1.7.5-ae350.patch` or `tools/build_vcmi.sh` will reconfigure; restore it with `git checkout -- .` then `git apply` of that patch, never `git checkout` of a single file, because the patch also touches `MapRendererContext.cpp`. Still open from earlier entries: the adventure map drawing tiles outside its viewport displaced 128 pixels, MiSTer-VCMI's `0004` and `0005` patches unread, the battle screen untested since entry 96, and audio deferred. `.codewhale/` is untracked and not in `.gitignore`.
+
+#### Files Modified:
+
+- firmware/rt/profile.c
+- firmware/rt/pthread.c
+- firmware/sdl/SDL_tinyvcmivideo.c
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: FAIL
+
+---

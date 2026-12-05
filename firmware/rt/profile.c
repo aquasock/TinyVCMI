@@ -46,8 +46,14 @@ extern volatile unsigned long tv_video_blit_busy_skips __attribute__((weak));
 extern volatile unsigned long tinyvcmi_marks_seen __attribute__((weak));
 extern volatile unsigned long tinyvcmi_marks_ok __attribute__((weak));
 extern volatile unsigned long tinyvcmi_marks_bad __attribute__((weak));
-extern volatile unsigned long tinyvcmi_mark_last_pixels __attribute__((weak));
 extern volatile unsigned long tinyvcmi_mark_watched __attribute__((weak));
+extern volatile unsigned long tinyvcmi_mark_last_pixels __attribute__((weak));
+extern volatile unsigned long tv_video_period_bucket[] __attribute__((weak));
+extern volatile unsigned long tv_video_period_sum __attribute__((weak));
+extern volatile unsigned long tv_video_period_n __attribute__((weak));
+extern volatile unsigned long tv_video_period_max __attribute__((weak));
+extern volatile unsigned long tv_video_present_sum __attribute__((weak));
+extern volatile unsigned long tv_video_present_max __attribute__((weak));
 extern volatile unsigned long tv_video_sblit_calls __attribute__((weak));
 extern volatile unsigned long tv_video_sblit_px __attribute__((weak));
 extern volatile unsigned long tv_video_sblit_small_px __attribute__((weak));
@@ -56,6 +62,9 @@ extern volatile unsigned long tv_video_skey_px __attribute__((weak));
 uint32_t tv_prof_ra;
 
 void tv_profile_vector(void);
+/* firmware/rt/pthread.c: one line per thread, when the program has threads */
+extern void tv_thread_report(void) __attribute__((weak));
+#define tv_thread_report_weak tv_thread_report
 void tv_rt_trap_entry(void);
 void tv_profile_isr(void) __attribute__((interrupt("machine")));
 
@@ -136,6 +145,16 @@ static void dump(void)
 	/* frames the SDL driver has presented, when it is linked */
 	tv_put_str(" frames=");
 	tv_put_dec(&tv_video_frames ? (uint32_t)tv_video_frames : 0);
+	/* the keyboard and mouse requests, count/ms/bytes.  Placed early in the
+	   line because the console truncates a line at 319 characters, and at
+	   the end this field was the first thing lost -- exactly the counter
+	   that says whether input is still being serviced while a run is stuck. */
+	tv_put_str(" input=");
+	tv_put_dec(cs.op_count[TV_CARD_OP_INPUT]);
+	tv_put_char('/');
+	tv_put_dec((uint32_t)(cs.op_cycles[TV_CARD_OP_INPUT] / (TV_CORE_HZ / 1000u)));
+	tv_put_char('/');
+	tv_put_dec(cs.op_bytes[TV_CARD_OP_INPUT]);
 	tv_put_str(" vsync_timeouts=");
 	tv_put_dec(&tv_video_vsync_timeouts ? (uint32_t)tv_video_vsync_timeouts : 0);
 	/* the blitter's share of the presents: calls, pixels it moved and calls it
@@ -189,15 +208,30 @@ static void dump(void)
 	tv_put_dec(cs.cache_misses);
 	tv_put_str(" stat_hits=");
 	tv_put_dec(cs.stat_hits);
-	/* the keyboard and mouse requests, count/ms/bytes, last so that
-	   older readers of this line still parse it */
-	tv_put_str(" input=");
-	tv_put_dec(cs.op_count[TV_CARD_OP_INPUT]);
-	tv_put_char('/');
-	tv_put_dec((uint32_t)(cs.op_cycles[TV_CARD_OP_INPUT] / (TV_CORE_HZ / 1000u)));
-	tv_put_char('/');
-	tv_put_dec(cs.op_bytes[TV_CARD_OP_INPUT]);
 	tv_put_str("\r\n");
+	/* Present cadence on its own line: the interval buckets in ms
+	   (<40,40-59,60-79,80-89,90-99,100-119,120-159,160-249,250+), the mean,
+	   the worst, and how long a present itself takes. */
+	if (&tv_video_period_n && tv_video_period_n) {
+		tv_put_str("TVPH p=");
+		for (int b = 0; b < 9; b++) {
+			/* the array's address is never NULL, so tv_video_period_n
+			   above is the guard that this driver provides it */
+			tv_put_dec((uint32_t)tv_video_period_bucket[b]);
+			if (b < 8)
+				tv_put_char(',');
+		}
+		tv_put_str(" mean=");
+		tv_put_dec((uint32_t)(tv_video_period_sum / tv_video_period_n));
+		tv_put_str(" max=");
+		tv_put_dec((uint32_t)tv_video_period_max);
+		tv_put_str(" in=");
+		tv_put_dec((uint32_t)(&tv_video_present_sum && tv_video_period_n
+				      ? tv_video_present_sum / tv_video_period_n : 0));
+		tv_put_str(" inmax=");
+		tv_put_dec((uint32_t)(tv_video_present_max ? tv_video_present_max : 0));
+		end_line();
+	}
 	int on_line = 0;
 	for (uint32_t i = 0; i < TABLE_SIZE; i++) {
 		struct entry *e = &table[i];
@@ -219,6 +253,10 @@ static void dump(void)
 		end_line();
 	/* files whose card counts changed in this window */
 	tv_card_report_files(end_line);
+	/* where every thread is parked, one line each: the profiler samples only
+	   the running thread, which cannot show a thread blocked on a lock */
+	if (tv_thread_report_weak)
+		tv_thread_report_weak();
 	tv_put_str("TinyVCMI PROF END w=");
 	tv_put_dec(window);
 	tv_put_str("\r\n");
