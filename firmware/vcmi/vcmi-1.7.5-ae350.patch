@@ -263,6 +263,24 @@ index e238cec..247caf9 100644
  	CSDL_Ext::putPixelWithoutRefreshIfInSurf(surface, point.x, point.y, color.r, color.g, color.b, color.a);
  }
  
+diff --git a/client/render/Canvas.h b/client/render/Canvas.h
+index 37d2f0f..ceb3534 100644
+--- a/client/render/Canvas.h
++++ b/client/render/Canvas.h
+@@ -82,6 +82,13 @@ public:
+ 	/// renders section of image bounded by sourceRect at specified position
+ 	void draw(const std::shared_ptr<IImage>& image, const Point & pos, const Rect & sourceRect);
+ 
++#ifdef VCMI_TINYVCMI
++	/// TinyVCMI: the surface this canvas draws into.  The video driver tracks
++	/// dirty rectangles by destination surface, so a caller that draws outside
++	/// the blit path needs it to mark what it drew (core-log entry 95).
++	SDL_Surface * getSurface() const { return surface; }
++#endif
++
+ 	/// renders another canvas onto this canvas
+ 	void draw(const Canvas &image, const Point & pos);
+ 
 diff --git a/client/render/ICursor.h b/client/render/ICursor.h
 index 6e0fa4f..2b2ba18 100644
 --- a/client/render/ICursor.h
@@ -585,18 +603,19 @@ index 09819e1..56f18a3 100644
  
  std::vector<Point> ScreenHandler::getSupportedResolutions() const
 diff --git a/client/widgets/Buttons.cpp b/client/widgets/Buttons.cpp
-index 7200eaa..20ea2e2 100644
+index 7200eaa..13aa53f 100644
 --- a/client/widgets/Buttons.cpp
 +++ b/client/widgets/Buttons.cpp
-@@ -24,6 +24,7 @@
+@@ -24,6 +24,8 @@
  #include "../media/ISoundPlayer.h"
  #include "../windows/InfoWindows.h"
  #include "../render/Canvas.h"
++#include "../renderSDL/SDL_Extensions.h"
 +#include "../render/IScreenHandler.h"
  #include "../render/IRenderHandler.h"
  
  #include "../../lib/CConfigHandler.h"
-@@ -54,7 +55,22 @@ void ButtonBase::update()
+@@ -54,7 +56,29 @@ void ButtonBase::update()
  	}
  
  	if (isActive())
@@ -614,6 +633,13 @@ index 7200eaa..20ea2e2 100644
 +		// costs one button-sized blit per state change, not one per frame.
 +		Canvas buffer = ENGINE->screenHandler().getScreenCanvas();
 +		showAll(buffer);
++		// Mark the rectangle as drawn as well.  Drawing without a mark leaves
++		// the other frame page holding the previous state, and the two pages
++		// alternating is the flicker: a captured gesture marked one button-sized
++		// rectangle once while every other frame carried only the cursor's
++		// 40x40.  Marking here, at the draw, does not depend on which blit entry
++		// point the image happens to take.
++		CSDL_Ext::markDrawn(buffer.getSurface(), Rect(pos));
 +	}
 +#endif
  }

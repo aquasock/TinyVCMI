@@ -3264,3 +3264,32 @@ Give the button repaint a dirty mark. Entry 93 makes `ButtonBase::update` draw a
 - User Test: FAIL
 
 ---
+## 95 COMMIT Unreleased 2026-12-04T19:35:52-07:00
+
+#### Coming From:
+
+Unreleased 28ec6ef
+
+#### Purpose:
+
+Make the main menu's hover repaint record its rectangle, after entry 94 found that a button lit on only one of the two frame pages.
+
+#### Outcome:
+
+This is a partial result: the mark is now made, and the buttons still do not converge. `Canvas` gained a `getSurface()` accessor so a caller drawing outside the blit path can name its destination, and the hover paint in `ButtonBase::update` now calls `CSDL_Ext::markDrawn` for the button's rectangle straight after `showAll`. The marker demonstrably runs: instrumenting the dirty set showed two marked frames in a run before the change, one at startup and one at frame 18,426, and ten after it, clustered at the user's gesture and carrying button-sized rectangles such as `[990,45 64x64]` and `[226,45 64x64]`. It is not sufficient. A comparator reading the whole button column at full pixel density, x760-1010 by y55-315 and then x700-1100 by y40-700, found the two pages hold a permanent difference of 27,168 pixels in a 27-wide, 233-tall strip at x880, y70, identical across every frame from 1,634 to 4,439, so the region never converges and the fault is not the alternating-pages model that earlier entries described. One frame in that run did carry a rectangle covering the strip, `[240,60 814x615]`, which contains x880 and y70-303, and the divergence appeared later with no button-sized mark in between, so either the mark is real but the wrong rectangle or something in that strip bypasses marking entirely; the two were not separated. Also recorded: entry 94's statement that buttons "never enter the dirty set" was wrong and is corrected here, since they do, just not reliably. Build PASS for the clean configuration and the probe configuration. Deployment PASS on `vcmi113-clean.elf`, reaching the menu after training with error 0 and lanes 1111. User test is NOT RUN rather than FAIL: the user asked for this build to judge the current state and did not report a result before the cycle closed.
+
+#### Next Steps:
+
+Log the marked rectangle at the instant of the hover draw and compare it with the strip at x880-907, y70-303. That single measurement separates the two remaining possibilities: a correct draw carrying a wrong rectangle, or drawing that bypasses marking. Do not widen a comparison window again after the fact, which cost this cycle two runs because the first window ended at x760 and the strip ran to x907. The strip's 27-pixel width and 233-pixel height are the numbers to explain, and 233 spans NEWGAME through LOADGAME, so it is likely one column of a merged multi-button draw rather than one button. The battle screen and the adventure map remain open on the same question, and `MiSTer-VCMI`'s `patches/0004-mapview-batch-tile-blits.patch` and `0005-mapview-fast-pan.patch` are still unread. Entry 90's slow engine copy and the known-issues lost DDR3 read both stand. Audio remains deferred at the operator's direction.
+
+#### Files Modified:
+
+- firmware/vcmi/vcmi-1.7.5-ae350.patch
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
