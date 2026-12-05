@@ -295,6 +295,14 @@ volatile unsigned long tv_video_frames;
    (firmware/rt/pthread.c); a program without them has no other thread to
    run while this one waits. */
 extern int sched_yield(void) __attribute__((weak));
+/* How many vertical blanks a present waits for: two, which is 30 frames a
+ * second on the 60 Hz raster (core-log entry 96).  The game targets 30 fps, so
+ * sixty was twice the work for pictures the source never produces, and the
+ * frame budget that decides whether the full-page copy fits is 33.3 ms rather
+ * than 16.7.  A present whose frame overruns still finds its blank gone and
+ * returns at once, so this is a floor on the period, not a guarantee. */
+#define PRESENT_BLANKS 2u
+
 static uint32_t last_vblank;
 
 /* Presents whose wait for a vertical blank gave up after VSYNC_LIMIT_US. */
@@ -473,6 +481,13 @@ static int blit_rect(uint8_t *dst, const uint8_t *src, int x, int y, int w, int 
             tv_video_blit_reason = 2;
             goto failed;
         }
+        /* Let the other threads run while the engine works (entry 96).  A page
+           copy takes 23.5 ms and the scheduler is cooperative, so a bare spin
+           starves every other thread for that long.  The destination's cached
+           lines are invalidated after the wait anyway. */
+        if (sched_yield) {
+            sched_yield();
+        }
     }
     if ((status & (TV_BLIT_STATUS_DONE | TV_BLIT_STATUS_ERR)) != TV_BLIT_STATUS_DONE) {
         tv_video_blit_reason = 1;
@@ -623,6 +638,10 @@ static int engine_rect(uint32_t op, uint32_t key, void *dst, int dst_pitch,
             tv_video_blit_reason = 2;
             goto failed;
         }
+        /* As in blit_rect: the engine's work yields to the other threads. */
+        if (sched_yield) {
+            sched_yield();
+        }
     }
     if ((status & (TV_BLIT_STATUS_DONE | TV_BLIT_STATUS_ERR)) != TV_BLIT_STATUS_DONE) {
         tv_video_blit_reason = 1;
@@ -772,7 +791,7 @@ int TINYVCMI_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
     }
     if (shown) {
         uint64_t give_up = tv_cycles64() + (uint64_t)VSYNC_LIMIT_US * (TV_CORE_HZ / 1000000u);
-        while (TV_VID_FRAMES == last_vblank) {
+        while ((uint32_t)(TV_VID_FRAMES - last_vblank) < PRESENT_BLANKS) {
             if (tv_cycles64() > give_up) {
                 tv_video_vsync_timeouts++;
                 break;
@@ -827,17 +846,34 @@ int TINYVCMI_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
         n += late;
     }
 
-    /* Bring the other page level with this one wherever anything was drawn,
-       every frame.  This used to be skipped after a frame whose one dirty box
-       spanned 99 per cent of the screen, as if it had repainted everything;
-       a battle frame's box spans that with most of the screen untouched, and
-       the other page kept the adventure map's panels, shown every other frame
-       (entry 91). */
-    for (i = 0; i < n; i++) {
-        copy_rect(page[1 - draw], page[draw], &drawn[i]);
-        if (tv_video_check) {
-            verify_rect(page[1 - draw], page[draw], &drawn[i]);
-        }
+    /* Bring the other page level with this one: the whole page, every frame
+       (core-log entry 96).
+
+       This replaces the dirty-rectangle copies that entries 91 to 95 iterated
+       on, and with them the whole class of fault those entries were chasing.
+       The marking was never complete: the adventure map's 27,258 tile blits
+       land on the frame buffer's own address while the driver alternates
+       which page is current, so 83 per cent of them were rejected, and the
+       rectangles that did get through covered 29,378 pixels inside a 740,288
+       pixel box.  A frame whose marks are guesses cannot be copied correctly,
+       and the two pages then hold different pictures -- which the raster shows
+       as flicker on everything inside the map viewport.
+
+       Copying the whole page removes the guess.  It costs 23.5 ms of engine
+       time per present (firmware/apps/blit_test), which is why this port
+       avoided it; the arithmetic that makes it acceptable is that the game
+       targets 30 fps, so the frame is 33.3 ms, and the copy happens while the
+       raster shows the frame just flipped to.  The correctness is worth more
+       than the milliseconds: an unusable picture is not a fast one.
+
+       Nothing is drawn on a frame that marks no rectangle (a still menu), and
+       the pages are already level from the last copy, so that present costs
+       nothing. */
+    copy_area(page[1 - draw], page[draw], 0, 0,
+              (int)TV_VID_WIDTH, (int)TV_VID_HEIGHT);
+    if (tv_video_check) {
+        const SDL_Rect whole = { 0, 0, (int)TV_VID_WIDTH, (int)TV_VID_HEIGHT };
+        verify_rect(page[1 - draw], page[draw], &whole);
     }
     tv_dcache_wbinval();
     /* Diagnostic: after the copies, do the two pages agree everywhere the frame

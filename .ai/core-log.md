@@ -3293,3 +3293,32 @@ Log the marked rectangle at the instant of the hover draw and compare it with th
 - User Test: NOT RUN
 
 ---
+## 96 COMMIT Unreleased 2026-12-04T22:02:02-07:00
+
+#### Coming From:
+
+Unreleased d12f9da
+
+#### Purpose:
+
+Copy the whole frame page at every present instead of a set of marked rectangles, which ends the two-page divergence that made every screen flicker, and present at 30 frames a second because the game targets 30.
+
+#### Outcome:
+
+The flicker is gone and the user confirmed it on the board: the adventure map's windmill, minimap, movement button and the strip that had stayed permanently different in entry 95 no longer alternate, because the pages cannot differ after a present. `firmware/sdl/SDL_tinyvcmivideo.c` now calls `copy_area` for the whole 1280x720 page in place of the `copy_rect` loop over the marked rectangles; a present that marked nothing still returns before the copy, so a still menu costs nothing. `PRESENT_BLANKS` is 2, which waits two vertical blanks of the 60 Hz raster and gives a 33.3 ms frame for the 23.5 ms copy, and both engine wait loops in `blit_rect` and `engine_rect` now call `sched_yield`, which the vsync and flip waits already did. The decision rests on arithmetic this cycle measured or derived: the game targets 30 fps, not 60; the copy is 23.5 ms on the blitter against 145.5 ms for `memcpy`; and the dirty-rect scheme it replaces never worked on the screens that mattered, having been measured in entry 95 at 83 per cent of the map's blits rejected and 29,378 marked pixels inside a 740,288 pixel box. Recording the blitter findings because they cost this cycle its first half and close a question entry 90 left open: a calibrated bench, `fpga/ae350_ddr3/tb_blit_arb.v` with a `TURN` parameter charging clocks for a read/write direction change, reproduces the board's 23.5 ms at `TURN` 8 where the uncalibrated model said 9.90 ms, and against that calibrated model `DEPTH` 16 gives exactly the 25.31 ms that `DEPTH` 8 gives, so the `DEPTH` 16 change proposed earlier in the same cycle would have bought nothing and was not built. The bench also shows why the engine's own batching cannot help: the blitter's FIFO fills to 8 and its handshake runs 8 reads and 7 writes at a time, yet the port still sees 230,385 direction changes for 230,400 transactions, so the alternation is introduced between the blitter and the memory port and not by the engine. What this did not fix is recorded as the next cycle's work and not as done: the adventure map still draws map tiles outside its own viewport, in a slab that measures 128 pixels to the right of its in-map twin and is pixel-identical to frames from roughly 450 frames earlier, so it is stale content that nothing repaints rather than anything the copy can cause, and the earlier dirty-rect copy had been hiding it by never carrying that region across, which is what the user saw as a black rectangle near the screen's centre. The `sched_yield` in the engine waits is unproven and is the only non-deterministic change in the build, so the next cycle should revert it before attributing anything to it. Build PASS for `VIDEO_CHECK=0`; deployment PASS on `vcmi117-full.elf`, reaching the menu in about 100 s. User Test PASS for the flicker and FAIL for the map artifact, which the user reported as two windmills and a hero that snapped back after it stopped.
+
+#### Next Steps:
+
+Revert the `sched_yield` from `blit_rect` and `engine_rect` first, since it is the only unproven change in the build. Then make the map repaint whole: call `render(to, true)` from `BasicMapView::show` so the walking path, which the user reports looks correct, becomes the only path, and instrument that function to print `pos`, the clip rectangle it sets and the destination of the first tile each frame, so the 128-pixel displacement is measured rather than guessed; `CanvasClipRectGuard` itself was read this cycle and computes `oldRect.intersect(scaled)` and restores `oldRect`, so the suspect is not the guard but a draw whose rectangle and clip rectangle disagree. Delete the marking machinery once the copy is settled: `sdl2-tinyvcmi-dirtyblit.patch`, the rectangle merging in `sdl2-tinyvcmi-doublebuffer.patch` and the `markDrawn` call in `ButtonBase::update` now only decide whether a frame drew anything. The windmill's stutter is separate and measured: a 480-frame capture at 60 Hz showed the screen changing only 57 times, about 4.5 pictures a second, so the game is not producing frames rather than the presenter repeating one, and the 30 fps cap was not the cause. MiSTer-VCMI's `patches/0004-mapview-batch-tile-blits.patch` and `0005-mapview-fast-pan.patch` remain unread and are still the likely answer to the map's cost. Audio stays deferred at the operator's direction and would need an I2S path in the FPGA before any CPU cost, since `top.cst` has no audio pins and `SDL_config_tinyvcmi.h` sets `SDL_AUDIO_DISABLED`.
+
+#### Files Modified:
+
+- firmware/sdl/SDL_tinyvcmivideo.c
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: FAIL
+
+---
