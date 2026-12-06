@@ -60,6 +60,35 @@ static int shown = 0;   /* the raster has been started */
 static int draw = 0;    /* the page the program draws into */
 #define PAGE_BYTES (TV_VID_STRIDE * TV_VID_HEIGHT)
 
+/* The window is a sub-rectangle of the page (core-log entry 13).  The raster
+   still scans out TV_VID_WIDTH x TV_VID_HEIGHT and the pages are still that
+   big, but SDL -- and therefore VCMI -- sees only WIN_W x WIN_H at (WIN_X,
+   WIN_Y), centred in the page, and every present copies only that rectangle.
+   The rest of the page is cleared to black once at start and never written
+   again, so the border costs nothing per frame and cannot show a stale frame.
+
+   800x600 is Heroes III's native resolution (VIDEO-002) and 0.52 of the
+   pixels of 1280x720, so every whole-frame cost scales with it.
+
+   The origin keeps the DDR3 blitter's 32-byte word alignment: WIN_Y * stride
+   is 60 * 5120 = 307,200 and WIN_X * 4 is 960, both multiples of 32, and a
+   window-relative x of 0 is therefore word-aligned exactly as the page's is.
+   blit_rect's word-count check counts from the window's first pixel, so it
+   stays valid unchanged. */
+#define WIN_X 240
+#define WIN_Y 60
+#define WIN_W 800
+#define WIN_H 600
+#define WIN_OFF (WIN_Y * TV_VID_STRIDE + WIN_X * 4u)
+
+/* The window's first pixel in a page.  Every routine below works in window
+   coordinates off this pointer; the page stride is unchanged, so a row offset
+   is still `y * TV_VID_STRIDE` and only the base moves. */
+static uint8_t *win_page(int i)
+{
+    return page[i] + WIN_OFF;
+}
+
 /* sdl2-tinyvcmi-doublebuffer.patch: up to max rectangles drawn since the last
    present, cleared; returns how many, 0 when nothing was drawn. */
 #define DIRTY_MAX 8
@@ -93,11 +122,11 @@ static int TINYVCMI_Available(void)
 #define MS_CYCLES(ms)   ((uint64_t)(ms) * (TV_CORE_HZ / 1000u))
 
 static struct tv_card_input held;  /* the last report */
-static int pointer_x = TV_VID_WIDTH / 2, pointer_y = TV_VID_HEIGHT / 2;
+static int pointer_x = WIN_W / 2, pointer_y = WIN_H / 2;
 /* the same two, readable from firmware/rt/profile.c, so a scripted run can be
    aimed at where the pointer actually is instead of a guess */
-volatile unsigned long tv_input_pointer_x = TV_VID_WIDTH / 2;
-volatile unsigned long tv_input_pointer_y = TV_VID_HEIGHT / 2;
+volatile unsigned long tv_input_pointer_x = WIN_W / 2;
+volatile unsigned long tv_input_pointer_y = WIN_H / 2;
 static int focused;
 static uint8_t repeat_code;
 static uint64_t next_poll, next_repeat;
@@ -357,8 +386,8 @@ int TINYVCMI_VideoInit(_THIS)
     SDL_Log("tinyvcmi: VideoInit");
     SDL_zero(mode);
     mode.format = SDL_PIXELFORMAT_ARGB8888;
-    mode.w = TV_VID_WIDTH;
-    mode.h = TV_VID_HEIGHT;
+    mode.w = WIN_W;
+    mode.h = WIN_H;
     mode.refresh_rate = 60;
     mode.driverdata = NULL;
     if (SDL_AddBasicVideoDisplay(&mode) < 0) {
@@ -385,9 +414,8 @@ int TINYVCMI_CreateWindowFramebuffer(_THIS, SDL_Window *window, Uint32 *format,
                                      void **pixels, int *pitch)
 {
     (void)_this;
-    if (window->w != TV_VID_WIDTH || window->h != TV_VID_HEIGHT) {
-        return SDL_SetError("TinyVCMI: window must be %dx%d", TV_VID_WIDTH,
-                            TV_VID_HEIGHT);
+    if (window->w != WIN_W || window->h != WIN_H) {
+        return SDL_SetError("TinyVCMI: window must be %dx%d", WIN_W, WIN_H);
     }
     /* No allocation: the page is the surface's memory, and SDL marks a
        surface over given pixels SDL_PREALLOC, so it never frees them.  Both
@@ -397,7 +425,9 @@ int TINYVCMI_CreateWindowFramebuffer(_THIS, SDL_Window *window, Uint32 *format,
     SDL_memset(page[1], 0, PAGE_BYTES);
     tv_dcache_wbinval();
     *format = SDL_PIXELFORMAT_ARGB8888;
-    *pixels = (void *)page[0];
+    /* The window's first pixel inside page 0.  The pitch stays the page's, so
+       SDL sees a window narrower than its stride, which it supports. */
+    *pixels = (void *)win_page(0);
     *pitch = TV_VID_STRIDE;
     return 0;
 }
@@ -612,12 +642,12 @@ void SDL_TinyVCMISaveCursorRect(int x, int y, int w, int h)
     if (w <= 0 || h <= 0 || w > CURSOR_MAX_PX || h > CURSOR_MAX_PX) {
         return;
     }
-    if (x < 0 || y < 0 || x + w > (int)TV_VID_WIDTH || y + h > (int)TV_VID_HEIGHT) {
+    if (x < 0 || y < 0 || x + w > WIN_W || y + h > WIN_H) {
         return;
     }
     for (row = 0; row < h; row++) {
         const size_t off = (size_t)(y + row) * TV_VID_STRIDE + (size_t)x * 4u;
-        SDL_memcpy(cursor_clean + (size_t)row * (size_t)w * 4u, page[draw] + off,
+        SDL_memcpy(cursor_clean + (size_t)row * (size_t)w * 4u, win_page(draw) + off,
                    (size_t)w * 4u);
     }
     cursor_rect.x = x;
@@ -709,7 +739,7 @@ fault:
     if (!blit_dead) {
         printf("TVBLITFAIL reason=%lu status=%08lx rect=%d,%d,%dx%d dstpage=%d frame=%lu\n",
                (unsigned long)tv_video_blit_reason, (unsigned long)status,
-               x, y, w, h, dst == page[0] ? 0 : 1, tv_video_frames);
+               x, y, w, h, dst == win_page(0) ? 0 : 1, tv_video_frames);
     }
     blit_dead = 1;
     /* fall through */
@@ -942,12 +972,12 @@ int tv_video_check;
 static unsigned long page_diff(const SDL_Rect *in, const SDL_Rect *out, SDL_Rect *box)
 {
     unsigned long n = 0;
-    int x0 = (int)TV_VID_WIDTH, y0 = (int)TV_VID_HEIGHT, x1 = -1, y1 = -1;
+    int x0 = (int)WIN_W, y0 = (int)WIN_H, x1 = -1, y1 = -1;
     int x, y;
 
     for (y = in->y; y < in->y + in->h; y++) {
-        const uint32_t *a = (const uint32_t *)(page[0] + (size_t)y * TV_VID_STRIDE);
-        const uint32_t *b = (const uint32_t *)(page[1] + (size_t)y * TV_VID_STRIDE);
+        const uint32_t *a = (const uint32_t *)(win_page(0) + (size_t)y * TV_VID_STRIDE);
+        const uint32_t *b = (const uint32_t *)(win_page(1) + (size_t)y * TV_VID_STRIDE);
         const int skip = out && y >= out->y && y < out->y + out->h;
 
         for (x = in->x; x < in->x + in->w; x++) {
@@ -988,14 +1018,14 @@ static void mark_census(const SDL_Rect *r, int n, unsigned long *all,
                         unsigned long *in, unsigned long *out, SDL_Rect *outbox)
 {
     unsigned long a = 0, o = 0;
-    int x0 = (int)TV_VID_WIDTH, y0 = (int)TV_VID_HEIGHT, x1 = -1, y1 = -1;
+    int x0 = (int)WIN_W, y0 = (int)WIN_H, x1 = -1, y1 = -1;
     int x, y, k;
 
-    for (y = 0; y < (int)TV_VID_HEIGHT; y++) {
-        const uint32_t *pa = (const uint32_t *)(page[0] + (size_t)y * TV_VID_STRIDE);
-        const uint32_t *pb = (const uint32_t *)(page[1] + (size_t)y * TV_VID_STRIDE);
+    for (y = 0; y < (int)WIN_H; y++) {
+        const uint32_t *pa = (const uint32_t *)(win_page(0) + (size_t)y * TV_VID_STRIDE);
+        const uint32_t *pb = (const uint32_t *)(win_page(1) + (size_t)y * TV_VID_STRIDE);
 
-        for (x = 0; x < (int)TV_VID_WIDTH; x++) {
+        for (x = 0; x < (int)WIN_W; x++) {
             if (pa[x] == pb[x]) {
                 continue;
             }
@@ -1034,14 +1064,14 @@ static int clamp_rects(SDL_Rect *r, int n, SDL_Rect *box)
 {
     int i, k = 0, x1 = 0, y1 = 0;
 
-    box->x = (int)TV_VID_WIDTH;
-    box->y = (int)TV_VID_HEIGHT;
+    box->x = (int)WIN_W;
+    box->y = (int)WIN_H;
     for (i = 0; i < n; i++) {
         SDL_Rect c = r[i];
         if (c.x < 0) { c.w += c.x; c.x = 0; }
         if (c.y < 0) { c.h += c.y; c.y = 0; }
-        if (c.x + c.w > (int)TV_VID_WIDTH)  { c.w = (int)TV_VID_WIDTH  - c.x; }
-        if (c.y + c.h > (int)TV_VID_HEIGHT) { c.h = (int)TV_VID_HEIGHT - c.y; }
+        if (c.x + c.w > WIN_W) { c.w = WIN_W - c.x; }
+        if (c.y + c.h > WIN_H) { c.h = WIN_H - c.y; }
         if (c.w <= 0 || c.h <= 0) {
             continue;
         }
@@ -1136,7 +1166,7 @@ static int present_impl(_THIS, SDL_Window *window, const SDL_Rect *rects,
     (void)_this;
     (void)rects;   /* SDL's are the whole window; the patch keeps its own */
     (void)numrects;
-    if (!window->surface || window->surface->pixels != page[draw]) {
+    if (!window->surface || window->surface->pixels != win_page(draw)) {
         return SDL_SetError("TinyVCMI: window surface is not the draw page");
     }
     /* Only drawing into this surface is carried to the other page.  It is
@@ -1182,7 +1212,7 @@ static int present_impl(_THIS, SDL_Window *window, const SDL_Rect *rects,
     if (!shown) {
         /* Both pages start level, so the first interval on page 1 shows the
            first frame rather than what was in that page before: one blit. */
-        copy_area(page[1], page[0], 0, 0, (int)TV_VID_WIDTH, (int)TV_VID_HEIGHT);
+        copy_area(win_page(1), win_page(0), 0, 0, WIN_W, WIN_H);
         tv_dcache_wbinval();
         TV_VID_BASE = (uint32_t)(uintptr_t)page[0];
         TV_VID_CTRL = 1;
@@ -1248,7 +1278,7 @@ static int present_impl(_THIS, SDL_Window *window, const SDL_Rect *rects,
         tv_video_dirty_rect_px += rect_px;
         tv_video_dirty_box_px += (unsigned long)box.w * (unsigned long)box.h;
         tv_video_dirty_nrects += (unsigned long)n;
-        tv_video_whole_px += (unsigned long)TV_VID_WIDTH * (unsigned long)TV_VID_HEIGHT;
+        tv_video_whole_px += (unsigned long)WIN_W * (unsigned long)WIN_H;
     }
     /* Are the marks the whole of what changed?  A whole-page read of both
        pages costs more than the copy does, so it is not done on every present:
@@ -1269,19 +1299,18 @@ static int present_impl(_THIS, SDL_Window *window, const SDL_Rect *rects,
                    outbox.w, outbox.h, box.x, box.y, box.w, box.h);
         }
     }
-    copy_area(page[1 - draw], page[draw], 0, 0,
-              (int)TV_VID_WIDTH, (int)TV_VID_HEIGHT);
+    copy_area(win_page(1 - draw), win_page(draw), 0, 0, WIN_W, WIN_H);
     if (tv_video_check) {
         int k;
 
         /* The marks are what a rectangle copy would carry: check those every
            present, and the whole page on a sampled one. */
         for (k = 0; k < n; k++) {
-            verify_rect(page[1 - draw], page[draw], &drawn[k]);
+            verify_rect(win_page(1 - draw), win_page(draw), &drawn[k]);
         }
         if (mark_sampled) {
-            const SDL_Rect whole = { 0, 0, (int)TV_VID_WIDTH, (int)TV_VID_HEIGHT };
-            verify_rect(page[1 - draw], page[draw], &whole);
+            const SDL_Rect whole = { 0, 0, WIN_W, WIN_H };
+            verify_rect(win_page(1 - draw), win_page(draw), &whole);
         }
     }
     tv_dcache_wbinval();
@@ -1320,23 +1349,23 @@ static int present_impl(_THIS, SDL_Window *window, const SDL_Rect *rects,
         page_arrow_valid[draw] = 1;
 
         if (page_arrow_valid[1 - draw]) {
-            copy_back(page[1 - draw], page[draw], &page_arrow[1 - draw]);
+            copy_back(win_page(1 - draw), win_page(draw), &page_arrow[1 - draw]);
             page_arrow_valid[1 - draw] = 0;
         }
         for (i = 0; i < cursor_rect.h; i++) {
             const size_t off = (size_t)(cursor_rect.y + i) * TV_VID_STRIDE +
                                (size_t)cursor_rect.x * 4u;
-            SDL_memcpy(page[1 - draw] + off,
+            SDL_memcpy(win_page(1 - draw) + off,
                        cursor_clean + (size_t)i * (size_t)cursor_rect.w * 4u,
                        (size_t)cursor_rect.w * 4u);
         }
     }
     tv_dcache_wbinval();
 
-    SDL_TinyVCMIRebase(page[draw], page[1 - draw], TV_VID_STRIDE);
+    SDL_TinyVCMIRebase(win_page(draw), win_page(1 - draw), TV_VID_STRIDE);
     /* SDL's window surface is made by the video core, not by
        SDL_CreateRGBSurfaceFrom, so the rebase above does not reach it. */
-    window->surface->pixels = (void *)page[1 - draw];
+    window->surface->pixels = (void *)win_page(1 - draw);
     window->surface->pitch = TV_VID_STRIDE;
     draw = 1 - draw;
     return 0;

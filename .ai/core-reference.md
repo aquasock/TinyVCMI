@@ -693,7 +693,7 @@ PROV-001: "Reuse source and interface ideas with their original license boundari
     - "TinyVCMI fpga/ae350_ddr3/video_ddr3.v, ddr3_arb.v, dvi_tx.v, exts_video.sv; firmware/apps/video_test/main.c"
     - "TinyVCMI tools/sim_ae350_ddr3.sh (tb_video.v) and tools/sim_ddr3_ctrl.sh (TB_VIDEO)"
     - "User's observation of the HDMI monitor, 2026-11-25 (core-log entry 18)"
-  verification: "Simulated: every pixel of three frames and two flips, the TMDS symbols decoded, CPU traffic beside it, and 40 lines through the real ddr3_ctl and PHY model, with mutants of the arbiter's tags, the pixel pairs and the TMDS disparity each failing. Measured on the board once, warm, about two hours after a cold start; the heat behaviour TinyNES DEV-018 found in its HDMI path has not been tested on this image."
+  verification: "Simulated: every pixel of three frames and two flips, the TMDS symbols decoded, CPU traffic beside it, and 40 lines through the real ddr3_ctl and PHY model, with mutants of the arbiter's tags, the pixel pairs and the TMDS disparity each failing. Measured on the board once, warm, about two hours after a cold start; the heat behaviour TinyNES DEV-018 found in its HDMI path has not been tested on this image. Revised 2026-12-06 (core-log entry 13): the raster is still 1280x720p60 and this record still describes it, but VCMI no longer draws into the whole page. Since entry 13 its window is the 800x600 sub-rectangle at (240,60) of the page, and the rest is cleared to black once; the picture was accepted by the operator on the board. The video unit was not changed."
 
 - record_id: INPUT-001
   topic_id: INPUT

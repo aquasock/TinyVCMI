@@ -15,6 +15,9 @@
 
 #include "tv_profile.h"
 
+// The runtime's in-memory /ram tree (firmware/rt/files.h, ramfs.c).
+extern "C" int tv_ram_mkdir(const char *name);
+
 int tinyvcmi_client_main(int argc, char *argv[]);
 // The video driver's page check and its surface-copy switch
 // (firmware/sdl/SDL_tinyvcmivideo.c).
@@ -23,6 +26,43 @@ extern "C" int tv_video_sblit_off;
 
 static constexpr size_t client_stack = 16u << 20;
 static int exit_code = -1;
+
+// The display is a 1280x720 raster with an 800x600 window centred in it
+// (firmware/sdl/SDL_tinyvcmivideo.c: WIN_X, WIN_Y, WIN_W, WIN_H), and the video
+// driver refuses a window of any other size.  VCMI takes its resolution from
+// its own settings, whose schema default is 1280x720, and this port keeps
+// those settings in /ram, which is empty at every boot -- so without this the
+// first frame of every session asks for a window the driver cannot give it.
+// Seeding the file is the same mechanism MiSTer-VCMI uses (its scripts/bundle.sh
+// writes save/settings.json with 800x600 before starting the client).  A
+// partial file is expected: VCMI fills every unlisted key from its schema.
+// An existing file is left alone, so a session's own settings survive.
+static void seed_resolution()
+{
+	static const char settings[] =
+		"{\n"
+		"\t\"video\" : {\n"
+		"\t\t\"resolution\" : { \"width\" : 800, \"height\" : 600, \"scaling\" : 0 },\n"
+		"\t\t\"fullscreen\" : false,\n"
+		"\t\t\"realFullscreen\" : false\n"
+		"\t}\n"
+		"}\n";
+	const char *path = "/ram/config/settings.json";
+
+	if (FILE *have = std::fopen(path, "rb")) {
+		std::fclose(have);
+		return;
+	}
+	(void)tv_ram_mkdir("/ram/config");
+	FILE *f = std::fopen(path, "wb");
+	if (!f) {
+		std::printf("TinyVCMI: cannot write %s; VCMI will ask for 1280x720\n", path);
+		return;
+	}
+	std::fwrite(settings, 1, sizeof settings - 1, f);
+	std::fclose(f);
+	std::printf("TinyVCMI: VCMI resolution set to 800x600 in %s\n", path);
+}
 
 static void *client(void *)
 {
@@ -54,6 +94,7 @@ static void *client(void *)
 int main()
 {
 	std::printf("TinyVCMI VCMI 1.7.5, args \"%s\"\n", TV_VCMI_ARGS);
+	seed_resolution();
 	if (TV_PROFILE_HZ) {
 		int rc = tv_profile_start(TV_PROFILE_HZ, TV_PROFILE_MS);
 		std::printf("TinyVCMI profiler %s: %d Hz, a window every %d ms\n", rc ? "FAILED" : "on",

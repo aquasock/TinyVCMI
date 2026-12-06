@@ -359,3 +359,33 @@ Catch the offending present instead of sampling past it: `TVDIRTY` samples one p
 - User Test: FAIL
 
 ---
+## 13 COMMIT Unreleased 2026-12-06T15:02:28-07:00
+
+#### Coming From:
+
+Unreleased ff22a85
+
+#### Purpose:
+
+Move VCMI from 1280x720 to 800x600 inside the existing 1280x720 raster, so every whole-frame cost falls to 0.52 of its 1280x720 value before any more forensic work on the flicker.
+
+#### Outcome:
+
+The game now draws 800x600 and the operator accepted the picture on the board, but the session then froze on the adventure map, so this cycle is a working resolution change carrying an unresolved fault. The display size and the window size are now separate in `firmware/sdl/SDL_tinyvcmivideo.c`: the raster and both 1280x720 pages are untouched, SDL and therefore VCMI see an 800x600 window at (240,60) inside them, a `win_page(i)` helper returns the window's first pixel in a page, and the page copy, the cursor save and restore, the mark census, the rect clamping, the surface-identity checks and the rebase all work in window coordinates off it. The border is cleared to black once at start and never written again. The origin keeps the DDR3 blitter's 32-byte alignment, `60 x 5120` and `240 x 4` both being multiples of 32, and a copy is 100 words a row, so `blit_rect`'s word-count check needed no change. `firmware/apps/vcmi/main.cpp` gained `seed_resolution`, which writes `/ram/config/settings.json` with 800x600 before the client starts, because VCMI's schema default is 1280x720, this port keeps its config in `/ram` which is empty at every boot, and the driver refuses any other window size; an existing file is left alone, and the mechanism is the one MiSTer-VCMI uses in its `scripts/bundle.sh`. Measured in `build/runs/up-20261206T141313/vcmi-800x600.log`, built `VIDEO_CHECK=1 PROFILE_HZ=1 PROFILE_HOTSPOTS=0`: the seed line appeared, `TVDIRTY whole_px` and `blit` both counted exactly 480,000 pixels a copy, 11,224 copies with no failure and no fallback to the A25, `TVPG` reported the page as `at=800,600` with `bad_frames=0 bad_px=0`, the pointer centred at 400,300 and no `window must be` error was raised. The freeze that followed has the long-standing signature rather than a new one: the card read counter stopped at 580 requests and 18,055,328 bytes at frame 270, about ten seconds in, and never moved again through frame 11,225, while presents climbed to 11,225, input was still serviced 10,851 times, six threads sat parked on semaphores and condition variables with one of them held by an owner reported `/GONE`, and `sblit` never moved off 0 calls and 621 pixels, so nothing was blitted through the engine at all; no `TVBLITFAIL` and no `TVCP` line appeared. That is entry 5 and entry 7's stall, not a fault of the resolution change, but the log covers only to 543 s and the operator's own description is that the map came up before the freeze, which this capture cannot confirm or deny. `TV_INPUT_SCRIPT` was left at 0 because the table's moves are 1280x720 coordinates and the pointer now starts at 400,300; re-deriving them from the driver is entry 8's method and was not done here. The core-syntax audit was run: `.ai/core.md` is unchanged at 5559 bytes, the `.ai/` changes are this entry and a revision note on record VIDEO-003, both record blocks re-parse as YAML, and the active log holds 13 of 100 entries.
+
+#### Next Steps:
+
+Re-derive the script's coordinates at 800x600 and turn `TV_INPUT_SCRIPT` back on, since without it every future run needs a hand on the mouse and the unattended route is the only cheap way to reproduce the map freeze. Then take up entry 12's ring buffer — each of the last 32 presents' dirty box, rect count and a checksum of the drawn page's margin, dumped when the margin checksum changes — but size the margin to the new layout, because the old strip at x 159..283 and every other entry-12 coordinate no longer exist. The freeze is the thing to chase, not the flicker: this session stalled before the map drew, which is entry 5's stall and would make the flicker question moot. The tick-unit fix (TOOL-081) is still worth its own cycle and still blocks every scripted double click; a single click moves a hero on the adventure map and would unblock the route without it. Re-baseline the 90 ms animation step and the present-interval histogram, which are 1280x720 numbers. Still open: the flicker itself, MiSTer-VCMI's `0004` and `0005` patches read but not applied, the battle screen untested since entry 96, and audio deferred. The board was left running the 800x600 build and holds the console, so the next session starts with a power cycle.
+
+#### Files Modified:
+
+- firmware/sdl/SDL_tinyvcmivideo.c
+- firmware/apps/vcmi/main.cpp
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: FAIL
+
+---
