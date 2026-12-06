@@ -241,3 +241,33 @@ The freeze needs the thread report to be useful, and the report now costs almost
 - User Test: PASS
 
 ---
+## 9 COMMIT Unreleased 2026-12-06T01:34:20-07:00
+
+#### Coming From:
+
+Unreleased 5283b50
+
+#### Purpose:
+
+Hand off with the adventure map's per-present cost measured, so the next agent can decide whether the whole-page copy can stop being copied whole.
+
+#### Outcome:
+
+The session ended with the animation stutter gone and the next defect measured rather than guessed. The stutter's cause was the present interval following the workload: with `PRESENT_BLANKS` at 2 the present period is a 33.3 ms floor, so a frame that draws nothing loops faster than one that draws the map, and the fixed 90 ms animation step reads that difference as speed -- the operator described an idle map racing through its first frames until the hero moved, which is the signature. Nobody has fixed that; what changed is that the operator confirmed the animations smooth once the map is moving, and that the two remaining defects are now located. The first, which the operator asked to take first, is that every present copies the entire frame: measured from the driver's own counters over 1353 presents, `whole_px` 1246924800 against `rect_px` 6373826, so the frame's dirty rectangles cover 0.51 per cent of what the whole-page copy moves, a factor of 196. `rect_px` and `box_px` differ by under 0.2 per cent, so the dirty region is effectively one compact box and a single-rectangle copy would be as good as a multi-rectangle one. That is entry 96's deliberate trade still in force, and it is safe but expensive: the copy is what makes a hero step visible as a whole-screen refresh, because a present only appears once the full page has been copied. The second defect is the misplaced map content: chunks of map roughly 90 by 95 pixels appear in the border outside the viewport during movement and persist unchanged afterwards, measured at x 204 to 289, y 230 to 450, identical across 160 frames, and matching no content in the same frame. Their size is `CURSOR_MAX_PX` (96), and the present writes the saved cursor underlay back to only one page at the current cursor position while the page on screen keeps its arrow, which the next whole-page copy then propagates -- a plausible mechanism, stated as a suspect and not as a finding. Two of this session's own claims were withdrawn: a full-screen-redraw hypothesis was wrong, since only 20.3 per cent of pixels change at a hero step and `getbbox` had reported the union of several small changes as the whole frame; and the `/GONE` mutex-owner finding of entries 6 and 7 remains withdrawn. Two build traps cost runs and are recorded: `firmware/sdl/SDL_tinyvcmivideo.c` compiles into `libSDL2.a`, so a driver change needs `tools/build_sdl2.sh` and not just the app's make, and the app did not relink against the rebuilt archive until `vcmi.elf` was deleted. The measurement build is `build/runs/up-20261206T012658/` with `vcmi-dirty3.log`, and the driver and profiler changes that produced it are the ones committed here.
+
+#### Next Steps:
+
+Decide the copy question on correctness, not on the 196x figure: the counters show what the marking reports, not whether it is right, and entry 96 abandoned dirty rectangles precisely because they were wrong. Run one build with the whole-page copy still in place and `verify_rect` applied to the dirty rectangles only, comparing those rectangles between the two pages after the copy; agreement means the marks are accurate and a rectangle copy is safe, disagreement means entry 96 was right and the copy must stay whole. `verify_rect` and `tv_video_check` already exist in the driver for this. If the marks prove accurate, copy the bounding box rather than the whole page and re-measure the present interval; if they do not, the marking path is the thing to fix and the copy stays as it is. Separately, the misplaced cursor-sized chunks are worth confirming against the mechanism above before changing the cursor path, since that path has been modified repeatedly: log `cursor_rect` per present and the positions the underlay was written back to, for one run. The present interval following the workload is the remaining cause of uneven animation and is untouched; making the period a real clock needs `PRESENT_BLANKS` and `VSYNC_LIMIT_US` changed together, which is how this session's one regression was introduced. Still open from earlier entries: MiSTer-VCMI's `0004` and `0005` patches unread, the battle screen untested since entry 96, the intermittent game-start freeze under monitoring, and audio deferred. `.codewhale/` remains untracked and not in `.gitignore`.
+
+#### Files Modified:
+
+- firmware/rt/profile.c
+- firmware/sdl/SDL_tinyvcmivideo.c
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

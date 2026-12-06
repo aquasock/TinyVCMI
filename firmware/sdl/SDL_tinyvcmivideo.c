@@ -992,6 +992,19 @@ static int clamp_rects(SDL_Rect *r, int n, SDL_Rect *box)
    decided by how evenly presents fall -- not by the mean rate.  Equal buckets
    mean a steady cadence; a spread across two adjacent buckets is the beat that
    reads as stutter.  Printed on its own line by firmware/rt/profile.c. */
+/* Diagnostic: what a dirty-rectangle copy would have carried, against the
+   whole-page copy the present actually makes.  The present already has the
+   frame's rectangle list and its bounding box; this records how many pixels
+   those rectangles cover, so the cost of going back to dirty rectangles can be
+   judged instead of guessed.  `box_px` is the bounding box and `rect_px` the
+   rectangles themselves: a copy can only be made a rectangle at a time, so the
+   box is what a naive version would cost and `rect_px` the best case. */
+volatile unsigned long tv_video_dirty_presents;
+volatile unsigned long tv_video_dirty_rect_px;
+volatile unsigned long tv_video_dirty_box_px;
+volatile unsigned long tv_video_dirty_nrects;
+volatile unsigned long tv_video_whole_px;
+
 volatile unsigned long tv_video_period_bucket[9];
 volatile unsigned long tv_video_period_sum;
 volatile unsigned long tv_video_period_n;
@@ -1153,6 +1166,18 @@ static int present_impl(_THIS, SDL_Window *window, const SDL_Rect *rects,
        Nothing is drawn on a frame that marks no rectangle (a still menu), and
        the pages are already level from the last copy, so that present costs
        nothing. */
+    if (n > 0) {
+        unsigned long rect_px = 0;
+        int k;
+
+        for (k = 0; k < n; k++)
+            rect_px += (unsigned long)drawn[k].w * (unsigned long)drawn[k].h;
+        tv_video_dirty_presents++;
+        tv_video_dirty_rect_px += rect_px;
+        tv_video_dirty_box_px += (unsigned long)box.w * (unsigned long)box.h;
+        tv_video_dirty_nrects += (unsigned long)n;
+        tv_video_whole_px += (unsigned long)TV_VID_WIDTH * (unsigned long)TV_VID_HEIGHT;
+    }
     copy_area(page[1 - draw], page[draw], 0, 0,
               (int)TV_VID_WIDTH, (int)TV_VID_HEIGHT);
     if (tv_video_check) {

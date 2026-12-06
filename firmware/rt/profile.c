@@ -54,6 +54,11 @@ extern volatile unsigned long tinyvcmi_marks_ok __attribute__((weak));
 extern volatile unsigned long tinyvcmi_marks_bad __attribute__((weak));
 extern volatile unsigned long tinyvcmi_mark_watched __attribute__((weak));
 extern volatile unsigned long tinyvcmi_mark_last_pixels __attribute__((weak));
+extern volatile unsigned long tv_video_dirty_presents __attribute__((weak));
+extern volatile unsigned long tv_video_dirty_rect_px __attribute__((weak));
+extern volatile unsigned long tv_video_dirty_box_px __attribute__((weak));
+extern volatile unsigned long tv_video_dirty_nrects __attribute__((weak));
+extern volatile unsigned long tv_video_whole_px __attribute__((weak));
 extern volatile unsigned long tv_video_period_bucket[] __attribute__((weak));
 extern volatile unsigned long tv_input_script_fired __attribute__((weak));
 extern volatile unsigned long tv_input_pointer_x __attribute__((weak));
@@ -257,6 +262,22 @@ static void dump(void)
 	   8.9 ms.  It is not the byte count that matters though: the sampling in
 	   tv_profile_isr is gated on the same switch, because walking the table at
 	   a kilohertz evicts the D-cache the page copy depends on -- see there. */
+	/* what a dirty-rectangle copy would have carried against the whole page:
+	   presents, rectangles, their pixels, their bounding box, and the whole
+	   page's pixels.  Ratios of rect/both say what a rect copy would save. */
+	if (&tv_video_dirty_presents && tv_video_dirty_presents) {
+		tv_put_str("TVDIRTY n=");
+		tv_put_dec((uint32_t)tv_video_dirty_presents);
+		tv_put_str(" rects=");
+		tv_put_dec((uint32_t)tv_video_dirty_nrects);
+		tv_put_str(" rect_px=");
+		tv_put_dec((uint32_t)tv_video_dirty_rect_px);
+		tv_put_str(" box_px=");
+		tv_put_dec((uint32_t)tv_video_dirty_box_px);
+		tv_put_str(" whole_px=");
+		tv_put_dec((uint32_t)tv_video_whole_px);
+		end_line();
+	}
 #if PROFILE_HOTSPOTS
 	int on_line = 0;
 	for (uint32_t i = 0; i < TABLE_SIZE; i++) {
