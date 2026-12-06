@@ -32,6 +32,8 @@
 #include <errno.h>
 #include <pthread.h>
 #include <sched.h>
+#include <stdio.h>
+#include <semaphore.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,10 +71,23 @@ struct tv_thread {
 	size_t stack_size;
 	int done, detached;
 	struct tv_thread *zombie;	/* next finished, detached thread */
+	/* Diagnostic: what this thread is parked on, set by the wait loops below
+	   and cleared when the wait ends, so tv_thread_report can name it. */
+	const void *wait_on;
+	unsigned wait_kind;	/* 0 none, 1 semaphore, 2 condition, 3 mutex */
+	const void *wait_mutex;	/* wait_until: the mutex it released */
 	void *keys[KEYS_MAX];
+	struct tv_mutex *held;		/* mutexes this thread owns, so an exit
+					   can release them */
+	unsigned serial;		/* diagnostic: creation order */
 };
 
 static struct tv_thread first = { .next = &first, .prev = &first };
+/* Diagnostic: creation order, how many threads are on the ring, and a trace of
+   each create and exit -- a thread that leaves early takes its producer with
+   it and leaves everything else waiting. */
+static unsigned thread_serial;
+static unsigned thread_live;
 static struct tv_thread *cur = &first;
 static struct tv_thread *zombies;	/* finished and detached: to free */
 
@@ -131,6 +146,7 @@ int sched_yield(void)
 }
 
 static void run_key_destructors(struct tv_thread *t);
+static void release_held(struct tv_thread *t);
 
 /* Take t off the ring and run another thread; never returns.  The last
  * thread to finish ends the program, as POSIX has it. */
@@ -140,8 +156,20 @@ static void __attribute__((noreturn)) finish(struct tv_thread *t, void *ret)
 
 	run_key_destructors(t);
 	check_guard(t);
+	/* Release every mutex this thread still owns.  A thread that exits holding
+	   a lock used to leave mx->owner pointing at a thread that will never run
+	   again, and pthread_cond_wait's re-acquire spins on `while (mx->owner)`
+	   with no timeout -- so every waiter on that lock span forever while the
+	   display kept flipping.  Observed on this port as the adventure map
+	   stopping dead with all threads inside wait loops: three condition
+	   waiters, each reporting its released mutex owned by a thread no longer
+	   on the ring. */
+	release_held(t);
 	t->ret = ret;
 	t->done = 1;
+	if (thread_live)
+		thread_live--;
+	printf("TVTHR exit %u live=%u\n", t->serial, thread_live);
 	if (t->next == t)
 		exit(0);
 	struct tv_thread *to = t->next;
@@ -188,6 +216,10 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
 	}
 	t->fn = fn;
 	t->arg = arg;
+	t->serial = ++thread_serial;
+	thread_live++;
+	printf("TVTHR create %u fn=%08lx live=%u\n",
+	       t->serial, (unsigned long)(uintptr_t)fn, thread_live);
 	t->stack = own;
 	t->stack_size = size;
 	if (own) {
@@ -207,38 +239,6 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
 	cur->next = t;
 	*thread = (pthread_t)(uintptr_t)t;
 	return 0;
-}
-
-/* Diagnostic, called by the profiler's dump (firmware/rt/profile.c): one line
- * per thread on the ring, with the return address each was switched out at and
- * its saved stack pointer.  A run whose screen stops while the presenter keeps
- * flipping needs this: it names which thread is stuck and where, which the
- * sampling profiler cannot, since it only sees whichever thread happens to be
- * running.
- *
- * Safe to call from the timer interrupt: it only reads.  cur moving under it
- * changes which thread is called current, and nothing here depends on that. */
-void tv_thread_report(void)
-{
-	struct tv_thread *t = first.next;
-	int n = 0;
-
-	while (t != &first && n < 12) {
-		tv_put_str("THR ");
-		tv_put_dec((uint32_t)n);
-		tv_put_str(t == cur ? " *ra=" : "  ra=");
-		tv_put_hex(t->ctx[0]);
-		tv_put_str(" sp=");
-		tv_put_hex(t->ctx[1]);
-		tv_put_str(" done=");
-		tv_put_dec((uint32_t)(t->done ? 1 : 0));
-		tv_put_str("\r\n");
-		t = t->next;
-		n++;
-	}
-	tv_put_str("THR total=");
-	tv_put_dec((uint32_t)n);
-	tv_put_str("\r\n");
 }
 
 int pthread_join(pthread_t thread, void **ret)
@@ -431,6 +431,7 @@ long sysconf(int name)
 
 struct tv_mutex {
 	struct tv_thread *owner;
+	struct tv_mutex *held_next;	/* next mutex this owner holds */
 	unsigned count;
 	int type;
 	unsigned waiters;	/* threads polling for it; see pthread_mutex_unlock */
@@ -519,6 +520,8 @@ static int take(struct tv_mutex *x)
 		return EBUSY;
 	x->owner = cur;
 	x->count = 1;
+	x->held_next = cur->held;
+	cur->held = x;
 	return 0;
 }
 
@@ -537,8 +540,11 @@ static int lock_until(pthread_mutex_t *m, const struct timespec *until)
 			rc = ETIMEDOUT;
 			break;
 		}
+		cur->wait_on = x;
+		cur->wait_kind = 3;
 		tv_thread_yield();
 	} while ((rc = take(x)) == EBUSY);
+	cur->wait_kind = 0;
 	x->waiters--;
 	return rc;
 }
@@ -578,6 +584,13 @@ int pthread_mutex_unlock(pthread_mutex_t *m)
 	if (!x || x->owner != cur)
 		return EPERM;
 	if (--x->count == 0) {
+		struct tv_mutex **pp = &cur->held;
+
+		while (*pp && *pp != x)
+			pp = &(*pp)->held_next;
+		if (*pp)
+			*pp = x->held_next;
+		x->held_next = NULL;
 		x->owner = NULL;
 		/* Hand the mutex over: a thread that unlocks and locks again
 		 * without waiting in between -- VCMI's main loop round its
@@ -683,7 +696,10 @@ static int wait_until(pthread_cond_t *c, pthread_mutex_t *m,
 	x->tail = &w;
 	mx->owner = NULL;
 	mx->count = 0;
+	cur->wait_mutex = m;
 	while (!w.signalled) {
+		cur->wait_on = c;
+		cur->wait_kind = 2;
 		if (past(until)) {
 			/* Leave the queue: a later signal is for someone else. */
 			struct tv_waiter **p = &x->head, *prev = NULL;
@@ -701,12 +717,17 @@ static int wait_until(pthread_cond_t *c, pthread_mutex_t *m,
 		}
 		tv_thread_yield();
 	}
+	cur->wait_kind = 0;
 	if (mx->owner) {
 		mx->waiters++;
-		while (mx->owner)
+		while (mx->owner) {
+			cur->wait_on = x;
+			cur->wait_kind = 3;
 			tv_thread_yield();
+		}
 		mx->waiters--;
 	}
+	cur->wait_kind = 0;
 	mx->owner = cur;
 	mx->count = count;
 	return rc;
@@ -908,11 +929,15 @@ static int sem_until(sem_t *sem, const struct timespec *until, int try)
 {
 	while (sem->count <= 0) {
 		if (try || past(until)) {
+			cur->wait_kind = 0;
 			errno = try ? EAGAIN : ETIMEDOUT;
 			return -1;
 		}
+		cur->wait_on = sem;
+		cur->wait_kind = 1;
 		tv_thread_yield();
 	}
+	cur->wait_kind = 0;
 	sem->count--;
 	return 0;
 }
@@ -1037,4 +1062,94 @@ int pthread_cancel(pthread_t thread)
 {
 	(void)thread;
 	return ENOSYS;
+}
+
+/* Diagnostic, called by the profiler's dump (firmware/rt/profile.c): one line
+ * per thread on the ring, with the return address each was switched out at and
+ * its saved stack pointer.  A run whose screen stops while the presenter keeps
+ * flipping needs this: it names which thread is stuck and where, which the
+ * sampling profiler cannot, since it only sees whichever thread happens to be
+ * running.
+ *
+ * Safe to call from the timer interrupt: it only reads.  cur moving under it
+ * changes which thread is called current, and nothing here depends on that. */
+/* Release every mutex t still owns; see the call in finish(). */
+static void release_held(struct tv_thread *t)
+{
+	while (t->held) {
+		struct tv_mutex *x = t->held;
+
+		t->held = x->held_next;
+		x->held_next = NULL;
+		x->owner = NULL;
+		x->count = 0;
+	}
+}
+
+static int on_ring(const struct tv_thread *t)
+{
+	const struct tv_thread *p = first.next;
+
+	while (p != &first) {
+		if (p == t)
+			return 1;
+		p = p->next;
+	}
+	return 0;
+}
+
+void tv_thread_report(void)
+{
+	struct tv_thread *t = first.next;
+	int n = 0;
+
+	while (t != &first && n < 12) {
+		tv_put_str("THR ");
+		tv_put_dec((uint32_t)t->serial);
+		tv_put_str(t == cur ? " *ra=" : "  ra=");
+		tv_put_hex(t->ctx[0]);
+		tv_put_str(" sp=");
+		tv_put_hex(t->ctx[1]);
+		tv_put_str(" done=");
+		tv_put_dec((uint32_t)(t->done ? 1 : 0));
+		/* what it is parked on, and that object's state: a semaphore's
+		   count, a condition's queue, a mutex's owner.  A wait whose
+		   object nobody can change is the livelock. */
+		tv_put_str(" on=");
+		if (t->wait_kind == 1 && t->wait_on) {
+			const sem_t *sm = (const sem_t *)t->wait_on;
+			tv_put_str("sem:");
+			tv_put_hex((uint32_t)(uintptr_t)sm);
+			tv_put_char('=');
+			tv_put_dec((uint32_t)sm->count);
+		} else if (t->wait_kind == 2 && t->wait_on) {
+			const struct tv_cond *cx = (const struct tv_cond *)t->wait_on;
+			tv_put_str("cond:");
+			tv_put_hex((uint32_t)(uintptr_t)cx);
+			tv_put_str(" q=");
+			tv_put_dec((uint32_t)(cx->head ? 1 : 0));
+			{
+				const struct tv_mutex *mx = (const struct tv_mutex *)t->wait_mutex;
+				tv_put_str(" mxown=");
+				tv_put_hex((uint32_t)(uintptr_t)(mx ? mx->owner : NULL));
+				/* a lock held by a thread that has left the ring is never
+				   released: that is the livelock this report exists for */
+				tv_put_str(mx && mx->owner && on_ring(mx->owner) ? "/live" : "/GONE");
+			}
+		} else if (t->wait_kind == 3 && t->wait_on) {
+			const struct tv_mutex *mx = (const struct tv_mutex *)t->wait_on;
+			tv_put_str("mutex:");
+			tv_put_hex((uint32_t)(uintptr_t)mx);
+			tv_put_str(" own=");
+			tv_put_hex((uint32_t)(uintptr_t)mx->owner);
+		} else {
+			tv_put_str("-");
+		}
+		tv_put_str("\r\n");
+		t = t->next;
+		n++;
+	}
+	tv_put_str("THR total=");
+	tv_put_dec((uint32_t)n);
+	tv_put_str("\r\n");
 }

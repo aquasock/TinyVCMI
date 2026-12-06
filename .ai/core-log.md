@@ -149,3 +149,33 @@ Take the frozen snapshot further before writing anything: extend `tv_thread_repo
 - User Test: FAIL
 
 ---
+## 6 COMMIT Unreleased 2026-12-05T22:24:05-07:00
+
+#### Coming From:
+
+Unreleased e9c9f72
+
+#### Purpose:
+
+Make every animation on the adventure map step through its frames at a steady cadence, after the operator reported the windmill and every other map animation stuttering.
+
+#### Outcome:
+
+The adventure map's animations now run evenly and the operator confirmed the windmill cycling all six frames fluidly. The cause was measured, not guessed: the map presents at about 10.4 frames a second, in two bands of roughly 50 ms and 140 ms, while MapRendererContext divides `animationTime` by 180 to choose an animated object's frame, so there are 1.87 presents per 180 ms frame -- not an integer, which meant each frame was held for one present or two depending on phase, and every animated object on the map stepped unevenly together. `MapViewController::tick` now advances `animationTime` by a fixed 90 ms per call instead of the measured frame time, which makes 180 ms exactly two presents, so each frame is held for exactly two presents whatever the present interval is; the trade is that the animation's rate follows the present rate rather than the wall clock, about 94 per cent of real time at 10.4 presents a second, evenly rather than correctly and unevenly. Also carried in the same patch, and separately measured as not sufficient, `FramerateManager::framerateDelay` no longer clamps a frame interval at 100 ms but at 1000 ms: with 39 per cent of map frames over 100 ms the old limit ran the animation clock at 79 per cent of real time, and raising it alone left the stutter unchanged, which is how the clamp was excluded properly rather than by assertion. Both changes are in `firmware/vcmi/vcmi-1.7.5-ae350.patch`, verified to apply cleanly to pristine source. Alongside them the runtime now releases the mutexes a thread still owns when it exits: `finish()` calls `release_held`, and `take()` links each mutex into the owner's `t->held` list while `pthread_mutex_unlock` unlinks it. That was found from a frozen run in which three condition-variable waiters each reported `mxown=.../GONE`, a mutex owned by a thread no longer on the ring, which `pthread_cond_wait`'s re-acquire spins on forever. The fix is incomplete and the freeze is not claimed fixed: `wait_until` sets `mx->owner = cur` directly when it re-acquires, without linking into `t->held`, so that path is still unreleased, and the same `/GONE` owners are still printed in this run's log even though it did not freeze. Verification was `build/runs/up-20261205T221123/vcmi-mtxfix.log`, 113 windows over about nine minutes with the map drawing, `frames` advancing 50 a window and `sblit` small pixels reaching 62.5 million, no fault line and no freeze; because that build carries the mutex change and the animation change together, which of them kept the run alive is not established. Diagnostics kept and committed: `tv_thread_report` prints each thread's serial, parked return address, stack pointer and what it waits on, with a semaphore's count or a condition's queue and mutex owner plus `/live` or `/GONE`; `printf` traces each thread's creation and exit; the driver keeps a nine-bucket present-interval histogram printed as `TVPH`; and the profile line carries `input=` early because the console truncates at 319 characters.
+
+#### Next Steps:
+
+Complete the mutex fix by routing `wait_until`'s re-acquire through the same ownership list as `take`, so a cond_wait's mutex is released if its owner exits, then re-run until the `/GONE` owners stop appearing and a long map session is clean; that is the only remaining known hole in the freeze fix, and this entry must not be read as having closed it. Then separate the two changes: rebuild with the animation step but without the mutex change to see whether the map still survives, which attributes the run's health. Once the freeze is genuinely fixed, revisit the present rate itself, since 10.4 presents a second in two bands of 50 and 140 ms is still the limit on how smooth anything can look and the fixed step only makes the animation steady by accepting that rate; the driver's `TVPH` histogram and `in=` field already measure what is needed to chase the bimodality, which the sampling profile suggests is the whole-page copy at 23.5 ms per present alternating against frames that also carry the map's 2,679 tile blits. Still open from earlier entries: the adventure map drawing tiles outside its viewport displaced 128 pixels, MiSTer-VCMI's `0004` and `0005` patches unread, the battle screen untested since entry 96, and audio deferred. `.codewhale/` remains untracked and not in `.gitignore`.
+
+#### Files Modified:
+
+- firmware/rt/pthread.c
+- firmware/vcmi/vcmi-1.7.5-ae350.patch
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

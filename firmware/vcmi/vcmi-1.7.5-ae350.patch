@@ -150,6 +150,38 @@ index 7632dba..2d6e31c 100644
  
  	void hide();
  	void show();
+diff --git a/client/gui/FramerateManager.cpp b/client/gui/FramerateManager.cpp
+index 3b9e9d5..f65ee89 100644
+--- a/client/gui/FramerateManager.cpp
++++ b/client/gui/FramerateManager.cpp
+@@ -35,11 +35,24 @@ void FramerateManager::framerateDelay()
+ 	}
+ 
+ 	// compute actual timeElapsed taking into account actual sleep interval
+-	// limit it to 100 ms to avoid breaking animation in case of huge lag (e.g. triggered breakpoint)
++	// limit it to avoid breaking animation in case of huge lag (e.g. triggered breakpoint)
++	//
++	// TinyVCMI: the limit was 100 ms.  On a desktop at 60 fps no frame comes
++	// near it, but this port presents the adventure map in two alternating
++	// bands -- measured at 34 intervals of about 50 ms and 21 of about 140 ms
++	// per 5 s window, so 39 per cent of frames are over 100 ms.  Clamping those
++	// made the animation clock advance 79 per cent of real time, unevenly,
++	// because a frame's error depended on which band it landed in; every
++	// consumer of getElapsedMilliseconds() then ran slow and choppy --
++	// MapViewController accumulates it into animationTime, which
++	// MapRendererContext divides by 180 to pick a map object's frame, and
++	// CursorHandler::updateAnimatedCursor accumulates the same value for its
++	// own frames.  A 1000 ms limit still catches a real stall (a breakpoint, a
++	// card timeout) without touching a slow but legitimate frame.
+ 	TimePoint currentTicks = Clock::now();
+ 	Duration timeElapsed = currentTicks - lastTimePoint;
+-	if(timeElapsed > std::chrono::milliseconds(100))
+-		timeElapsed = std::chrono::milliseconds(100);
++	if(timeElapsed > std::chrono::milliseconds(1000))
++		timeElapsed = std::chrono::milliseconds(1000);
+ 
+ 	lastTimePoint = currentTicks;
+ 	lastFrameIndex = (lastFrameIndex + 1) % lastFrameTimes.size();
 diff --git a/client/mainmenu/CMainMenu.cpp b/client/mainmenu/CMainMenu.cpp
 index add5dd2..3861cdd 100644
 --- a/client/mainmenu/CMainMenu.cpp
@@ -194,6 +226,53 @@ index 921d171..a297073 100644
 +	}
  
  	return -1;
+ }
+diff --git a/client/mapView/MapViewController.cpp b/client/mapView/MapViewController.cpp
+index 4689920..139a177 100644
+--- a/client/mapView/MapViewController.cpp
++++ b/client/mapView/MapViewController.cpp
+@@ -161,6 +161,10 @@ std::shared_ptr<IMapRendererContext> MapViewController::getContext() const
+ 	return context;
+ }
+ 
++// TinyVCMI: the map animation's fixed step; see the comment at its use below.
++// 90 ms makes the 180 ms frame period exactly two presents.
++#define TINYVCMI_ANIM_STEP_MS 90
++
+ void MapViewController::tick(uint32_t timeDelta)
+ {
+ 	// confirmed to match H3 for
+@@ -218,7 +222,30 @@ void MapViewController::tick(uint32_t timeDelta)
+ 	}
+ 
+ 	if (adventureContext)
+-		adventureContext->animationTime += timeDelta;
++	{
++		// TinyVCMI: advance the map's animation on a fixed step, not on the
++		// measured frame time.
++		//
++		// MapRendererContext divides animationTime by 180 to pick an animated
++		// object's frame, so a frame should be held for 180 ms.  This port
++		// presents the adventure map at about 10.4 frames a second, measured as
++		// two bands of ~50 ms and ~140 ms, which is 1.87 presents per 180 ms
++		// frame -- not an integer, so each animation frame gets one present or
++		// two depending on phase, and every animated object on the map steps
++		// unevenly.  That is the chop the operator sees on the windmill and on
++		// every other animation, and it is not the clock's fault: the clock
++		// tracks real time, the display samples it at a rate that does not
++		// divide the frame period.
++		//
++		// A fixed 90 ms step makes 180 ms exactly two presents, so every frame
++		// is held for exactly two presents whatever the preset interval is, and
++		// the sequence of all six frames runs at a steady cadence.  The cost is
++		// that the animation's rate follows the present rate rather than the
++		// wall clock: at 10.4 presents a second it runs at 94 per cent of real
++		// time, and slower if presents slow down -- even, rather than correct
++		// and uneven.
++		adventureContext->animationTime += TINYVCMI_ANIM_STEP_MS;
++	}
+ 
+ 	updateState();
  }
 diff --git a/client/render/CBitmapHandler.cpp b/client/render/CBitmapHandler.cpp
 index 1318ca1..6dbac7e 100644
