@@ -418,3 +418,32 @@ The board is running the fixed build with a capture open, and the operator's dec
 - User Test: NOT RUN
 
 ---
+## 15 COMMIT Unreleased 2026-12-06T15:49:24-07:00
+
+#### Coming From:
+
+Unreleased 04c0fe6
+
+#### Purpose:
+
+Record what the operator's two captures of the adventure map at 800x600 show about the flicker, and withdraw the suspicion entry 13 raised against the resolution change.
+
+#### Outcome:
+
+The flicker is VCMI drawing a frame with content missing, most of the time, and drawing it correctly only briefly. The operator recorded `before.mp4` (484 frames, 8.08 s) on the static map and `after.mp4` (545 frames, 9.08 s) after moving the hero, both at 1280x720 looking at the 800x600 window, and reported that the windmill should be visible 100 per cent of the time and is not. Classifying all 545 frames of `after` against its two states gives 521 frames in the dominant state, which is missing the windmill and other content, and 24 frames in the brief flash, which is the proper screen; the operator independently described the same split, so the display is mostly wrong and briefly right. The two states differ across 800x461 at (240,164), entirely inside the window, with zero changed pixels outside it. It is not a displacement: comparing the wrong frame against the right one shifted by every plausible offset gives mean channel difference 3.47 at (0,0) against 31.2 at plus or minus 240 and 23.2 at plus or minus 60, so the wrong frame is a different composition and not the right one drawn at a wrong origin. This withdraws entry 13's suspicion of the window change on the operator's direct statement that 1280x720 shows the exact same issue on this build: the fault predates the resolution change and belongs to the engine's composition, not to the driver's geometry. The driver is again cleared by its own counts — no `TVCP` line in 12,448 presents, `blit=12448/1680072704/0` with no failure and no A25 fallback — so the copy carried exactly what the engine drew, and the engine drew a frame with tiles absent. The most economical explanation, stated as a hypothesis and not a finding, is a stale tile cache: `MapViewCache` keeps `tilesUpToDate` and skips a tile it believes current, so a tile whose pixels in the page are stale is never redrawn, and the whole-page copy then preserves that staleness in both pages until a full redraw refreshes everything, which is what the brief flash would be. The counters do not contradict it: `TVDIRTY rect_px` is 3.37 per cent of `whole_px` over 12,447 presents, so the frame's marks describe a tiny fraction of what the copy carries, and the sampled `TVMARK` census has consistently put one to two thousand changed pixels outside every mark. One change from the 1280x720 measurements is worth recording: marks are now accepted at 8.8 per cent (`marks=679826/59617/620209`) rather than the 7.4 per cent measured at 1280x720, and the present interval averages 61 ms with the histogram spread over the 50 to 250 ms buckets, so the earlier present-rate figures remain 1280x720 figures and have not been re-derived. The freeze did not recur in this session, which ran about 40 minutes with the operator at the map, so the fixed thread report has not yet been exercised against one. The core-syntax audit was run: `.ai/core.md` is unchanged at 5559 bytes, the only `.ai/` change is this entry, and the active log holds 15 of 100 entries.
+
+#### Next Steps:
+
+Test the stale-tile hypothesis directly rather than by inference: force a full redraw each present and see whether the flicker disappears, which `BasicMapView::show` already allows because it passes `needFullUpdate` and that member is initialised false and written only by `CPuzzleWindow`, so a build that renders with `true` there is a one-line experiment. If the picture becomes permanently correct the cache's invalidation is the fault and the work is in `MapViewCache::updateTile` and its callers; if the missing content persists through full redraws the fault is upstream in what the renderer composes, and MiSTer-VCMI's `0004` and `0005` patches, which both touch exactly this loop, become the reference to read against. Do not change resolution again to chase this. The freeze remains under monitoring with the fixed report in the image; the scripted route still needs re-deriving at 800x600, and the tick-unit fix (TOOL-081) still blocks its double click. Also still open: entry 12's ring buffer, the `sched_yield` in `blit_rect` and `engine_rect` that entry 1 asked to remove, the battle screen, and audio.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: FAIL
+
+---
