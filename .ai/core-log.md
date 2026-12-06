@@ -301,3 +301,32 @@ Find what draws the 396 to 1,508 unmarked pixels a frame in the 316x322 box at (
 - User Test: N/A
 
 ---
+## 11 COMMIT Unreleased 2026-12-06T10:54:19-07:00
+
+#### Coming From:
+
+Unreleased 63521ad
+
+#### Purpose:
+
+Correct the DDR3-006 reference record, which still described its hand-over repair as uncarried, and the log entry that repeated it.
+
+#### Outcome:
+
+The record was checked before being acted on again and was wrong: `fpga/ddr3_ctrl/ctrl_glue.v` has carried the drain since commit 98725ca of 2026-11-30, "DDR3 hand-over drains the test's reads: entry 31's fix ported and sim-proven (entry 62)", with `hand_req`, `b_took`, `b_ret`, `b_open` and the `ifdef MUT_HAND` branch beside them, so the record's own claim that "this repository's copy is still the old one" was true when it was written and was superseded the same day it was written. Rather than trusting the grep, the gate was re-run into `build/ddr3_ctrl/sim` on 2026-12-06: the hand-over case passes, "handing over in test state 3 with 3 of its reads in the controller", with the video beside it 0 wrong of 6400 words and the CPU port 0 wrong over 1280 WRITEs and 598 READs, while the `MUT_HAND` build stops on ddr3_arb's own assertion, "a word returned with no read open", so the bench still sees the fault and the fix still defeats it. DDR3-006 was then revised in place as the reference's rules require: the statement is past tense, the consequence records the fix, the drain condition on `cpu_own` and the port's commit, and the verification carries a revision note naming entry 10, and the fast lookup index line that still ended "this one does not" now records the drain and the gate. Core-log entry 10 listed the drain as still open, so this entry corrects it by name; entries 1 and 2 each carry a vaguer "known-issues lost DDR3 read" line whose referent is in the archived log and was not resolved here, and no claim is made about them. No engineering file changed and no image was built or deployed, which is why all three status values are N/A. The core-syntax audit was run: `.ai/core.md` is unchanged at 5559 bytes, the only `.ai/` changes are this entry and record DDR3-006, and this entry follows the template, its six sections, the prose and Status rules, and the active log holds 11 of 100 entries.
+
+#### Next Steps:
+
+Resume the unmarked pixels, which remains the only thing between the port and a rectangle copy: 396 to 1,508 pixels a frame change outside every mark in a 316x322 box at (355,207), and the cheap hypothesis is the driver's two-pass read of the dirty list, since the second read after `flip_wait` exists to catch draws made during the wait and a mark that arrives then names the page the raster is showing. That work touches the driver and `sdl2-tinyvcmi-doublebuffer.patch` and not `build/vcmi/src`. The board was left running the measurement build and holds the console, so a session that needs it starts with a power cycle. Unchanged and open: the present period still follows the workload, the intermittent game-start freeze is under monitoring, the battle screen is untested since entry 96, MiSTer-VCMI's `0004` and `0005` patches are unread, and audio stays deferred.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---
