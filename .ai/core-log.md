@@ -330,3 +330,32 @@ None.
 - User Test: N/A
 
 ---
+## 12 COMMIT Unreleased 2026-12-06T13:45:30-07:00
+
+#### Coming From:
+
+Unreleased ecc7b86
+
+#### Purpose:
+
+Record what a profiler-distortion-free capture shows about the adventure map's flicker, and why a scripted double click no longer moves the hero.
+
+#### Outcome:
+
+The flicker is one bad present recurring, and the driver is not its cause. A 1 Hz build (`PROFILE_HZ=1 PROFILE_HOTSPOTS=0 VIDEO_CHECK=1`, `tools/build_sdl2.sh` with `TV_INPUT_SCRIPT=1`, options stamp verified as `--nointro 1 60000 1 1 0`) was deployed after the operator's power cycle and its scripted route reached the map with `script=16` and `ptr=647,475`; the hero did not move. The operator's 26.45 s, 1,587-frame capture was analysed frame by frame and reduces to 28 distinct pictures in which the artifact appears as a burst of 6 capture frames — one present at this port's rate — between long clean states, at capture frames 1162, 1258, 1354 and 1534, ninety-six capture frames apart. Against a clean frame a burst differs over 188,607 pixels: 162,889 inside the viewport, where the whole map redraws differently, and 24,883 in a 125x451 strip at x 159 to 283, immediately left of the viewport border at x 284 and hugging it for 451 rows. Bright pixels in that left margin are the cleanest detector: about 570 in every clean state and about 4,200 in every burst, consistently. Three explanations were tested and all three failed, and are recorded so they are not revived: the strip is not a copy shifted from the viewport, since scanning every offset finds dx +128 the best but only at a mean channel difference of 34.3 against a 44 baseline and 1.6 per cent exact; it is not stale content, since searching all 1,586 frames at the strip's coordinates matches only the other bursts; and it is not the profiler, since the 96-frame period and 6-frame duration are identical in the 1 kHz capture of 2026-12-06 11:21 and this 1 Hz one. The copy remained byte-exact throughout — no `TVCP` line in 2,510 presents and `TVPG bad_frames=0` — so the driver carries what the engine drew. The operator reports the flicker at about 0.5 s, not the capture's 1.6 s; that contradiction is unresolved and matters, because a capture whose frames the card duplicates cannot supply a wall-clock period (entry 2), so the interval is best stated as sixteen presents and the 0.5 s implies a present rate near 32 a second. Separately, the double click is dead on this port and the cause was read rather than guessed: `SDL_GetTicks64` returns microseconds (`firmware/sdl/SDL_systimer_tinyvcmi.c`), `SDL_GetTicks` masks it, and `src/events/SDL_mouse.c` compares it against `double_click_time` of 500, so two presses 160 ms apart read as 160,000 and reset the click count, leaving every press at `button.clicks == 1` and `dispatchMouseDoubleClick` unreached; that is TOOL-081's consequence appearing in VCMI for the first time, and the record was revised to say so. Also measured, and corroborating the operator's own explanation of the 1.6 s figure: at 1 kHz the map showed a periodic full redraw of 87,500 px every thirty frames that the 1 Hz build does not show at all, where the same map changes 2,000 to 5,000 px for its animations. The driver change kept is the scripted route's map tail, a thirty-second settle after the animation click followed by a 160 ms double click at 647,475, which the operator asked for after ten seconds proved too short. The core-syntax audit was run: `.ai/core.md` is unchanged at 5559 bytes, the `.ai/` changes are this entry and record TOOL-081, both record blocks re-parse as YAML, and the active log holds 12 of 100 entries.
+
+#### Next Steps:
+
+Catch the offending present instead of sampling past it: `TVDIRTY` samples one present in thirty and the burst is one in about sixteen, so it aliases the fault away, and the fix is a ring buffer over the last 32 presents holding each one's dirty box, rect count and a checksum of the drawn page's x<284 margin, dumped when that checksum changes. That would name the present and say whether the burst is a full redraw, which is the difference between an engine path and a present path. Resolve the period contradiction first, since the operator's 0.5 s and the capture's 1.6 s cannot both be right and the ring buffer should be dumped against a rate that is known. The tick-unit fix is now worth its own cycle on its own merits, because it blocks every scripted double click and every double-click affordance in the game, and it wants a rebuild of SDL plus a re-test of frame pacing and the AI's turn budget. Two claims from entry 9 stay withdrawn: the artifact does not persist after the burst and its content is not shifted 128 px, in this capture or the earlier one. Still open from earlier entries: the present period following the workload, the intermittent game-start freeze under monitoring, the battle screen untested since entry 96, MiSTer-VCMI's `0004` and `0005` patches unread, and audio deferred. The board was left running the 1 Hz measurement build.
+
+#### Files Modified:
+
+- firmware/sdl/SDL_tinyvcmivideo.c
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: FAIL
+
+---

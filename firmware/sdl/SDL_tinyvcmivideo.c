@@ -165,7 +165,13 @@ struct script_step_t {
    window (640,360) and nothing moves it before the script runs, so the first
    step is a relative move of +231,-228 to reach 871,132.  Timing is wall
    clock, not polls, so the waits are what they say whatever the frame rate
-   does. */
+   does.  The map's last steps are the operator's 2026-12-06 request: the
+   pointer is left where the animation click put it, 647,475 -- the position
+   the previous run's PROF line recorded as `ptr=647,475` -- the map is given
+   thirty seconds to settle, and the hero is then sent there by a double click
+   in the same place, which is the state the misplaced map content appears in.
+   Ten seconds proved too short on 2026-12-06: the scenario was still drawing
+   when the click landed, so the operator raised it. */
 static const struct script_step_t input_script[] = {
 	{ 0, 0, 0, 20000 },	/* let the game reach its main menu */
 	{ 231, -228, 0, 100 },	/* move onto New Game at 871,132 */
@@ -178,6 +184,14 @@ static const struct script_step_t input_script[] = {
 	{ 0, 0, 0, 60000 },	/* and give the map a minute to come up */
 	{ -86, -140, 0, 100 },	/* onto the map's own button at 647,475 */
 	{ 0, 0, 1, 100 },	/* click: this is what starts the animations */
+	{ 0, 0, 0, 30000 },	/* let the map settle before touching it */
+	{ 0, 0, 1, 80 },		/* double click, first press */
+	{ 0, 0, 0, 80 },		/* release */
+	{ 0, 0, 1, 80 },		/* second press, 160 ms later: inside SDL's 500 ms
+				   window in milliseconds, but this port's
+				   SDL_GetTicks64 counts microseconds, so it still
+				   arrives as clicks==1 (TOOL-081, entry 12) */
+	{ 0, 0, 0, 80 },		/* release: meant to send the hero to 647,475 */
 	{ 0, 0, 0, 0 },		/* script over */
 };
 static int script_at;
