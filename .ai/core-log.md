@@ -271,3 +271,33 @@ Decide the copy question on correctness, not on the 196x figure: the counters sh
 - User Test: PASS
 
 ---
+## 10 COMMIT Unreleased 2026-12-06T10:47:16-07:00
+
+#### Coming From:
+
+Unreleased a2f9041
+
+#### Purpose:
+
+Decide from the board whether the whole-page copy at every present can go back to copying the frame's marked rectangles, by measuring whether those marks account for every pixel a frame changes.
+
+#### Outcome:
+
+The marks do not account for the frame, so the whole-page copy stays, and the decision entry 9 asked for is made on a measurement rather than on the 196x figure. `firmware/sdl/SDL_tinyvcmivideo.c` gained `mark_census`, printed as `TVMARK` behind the existing `tv_video_check`: before the whole-page copy it compares the two pages and splits the pixels that differ into those inside one of the frame's marked rectangles and those outside every one, with the outside pixels' box, so a disagreement is the marking's and not the copy's; `verify_rect` now checks each mark's rectangle on every present and the whole page on a sampled one, and a present is sampled when its index is a multiple of `MARK_EVERY` (30) or when it carries more than one mark, because the map's frames are bimodal. The build was `tools/build_sdl2.sh` with `TV_INPUT_SCRIPT=1` and the app at `VIDEO_CHECK=1 PROFILE_HZ=1000 PROFILE_HOTSPOTS=0`, 18,323,336 bytes of `.elf`, deployed after a power cycle through the operator's `reboot_in 2_wire.py` relay sequence by `tools/tang_vcmi_up.sh`, which trained error 0 with lanes locked 1111 over 422 trials and handed over, and the scripted route reached the map with no hand on the console. Over 689 samples across 2,834 frames no `TVCP` line was printed, so every copy landed. Of the 44 samples that saw any changed pixel, 36 were map frames whose single mark, the 40x40 cursor box at 647,475, held 37 to 42 of their changed pixels while 396 to 1,508 lay outside every mark, inside a box whose union over the run is 316x322 at (355,207); the other 592 map samples carried six marks and changed nothing at all, so they neither confirm nor refute the marking, and the one menu-to-map sample with two marks covered its 101,606 pixels completely. A rectangle copy would therefore carry the cursor and drop what a changing frame actually changed, which is the fault entry 96 abandoned it for. Two corrections are recorded against entry 9 rather than left standing: its claim that `rect_px` and `box_px` differ by under 0.2 per cent holds only on the menu, where one rectangle is marked per present, and on the map the final window of the very run it cites reads `rect_px` 24,981,918 against `box_px` 409,578,296 while this run reads 24,818,132 against 432,289,552 over 2,795 presents, about 17x, so a bounding-box copy would carry 14 to 17 per cent of a page and not 0.9; and the first build's sampling by a fixed stride alone caught 282 samples of which every one was a one-mark frame, since the map alternates a six-mark frame that changes nothing with a one-mark frame that does, so the stride aliased onto one mode and the stratification above is what fixed it. The card's `/root/tinyvcmi/vcmi.elf` was overwritten by the measurement build, replacing the `vcmi117-full` build entry 3 renamed, and the difference is the diagnostics only, which are inert unless the program sets `tv_video_check`; `.codewhale/` was added to `.gitignore`. The core-syntax audit was run: `.ai/core.md` is unchanged at 5559 bytes and this entry follows the template, the six sections, the prose and Status rules, and the active log holds 10 of 100 entries.
+
+#### Next Steps:
+
+Find what draws the 396 to 1,508 unmarked pixels a frame in the 316x322 box at (355,207), because that is now the only thing standing between the port and a rectangle copy: it is in the same neighbourhood as entry 9's misplaced 96-pixel chunks and is likely the same fault, so log per present which surface and which call the marks name and where the unmarked pixels sit before touching the cursor path, since that path has been modified repeatedly. The whole-page copy stays as it is, and the present period still follows the workload, which is the remaining cause of uneven animation and needs `PRESENT_BLANKS` and `VSYNC_LIMIT_US` changed together. The board is running the measurement program and it still holds the console, so the next session must power-cycle before `tools/tang_vcmi_up.sh`. Still open from earlier entries: the intermittent game-start freeze under monitoring, the battle screen untested since entry 96, MiSTer-VCMI's `0004` and `0005` patches unread, DDR3-006's hand-over drain not carried into `fpga/ddr3_ctrl/ctrl_glue.v`, and audio deferred.
+
+#### Files Modified:
+
+- firmware/sdl/SDL_tinyvcmivideo.c
+- .gitignore
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: N/A
+
+---

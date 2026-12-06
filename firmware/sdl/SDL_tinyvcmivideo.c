@@ -919,6 +919,10 @@ int SDL_TinyVCMIEngineKey(void *dst, int dst_pitch, const void *src, int src_pit
    they reported nothing while costing two 3.7 MB reads a present. */
 int tv_video_check;
 
+/* One present in this many gets its marks checked against the pages
+   (mark_census, TVMARK), which reads both pages whole. */
+#define MARK_EVERY 30u
+
 /* How many pixels differ between the pages inside `in`, leaving out those
    inside `out` (NULL for none), and their bounding box. */
 static unsigned long page_diff(const SDL_Rect *in, const SDL_Rect *out, SDL_Rect *box)
@@ -956,6 +960,58 @@ static unsigned long page_diff(const SDL_Rect *in, const SDL_Rect *out, SDL_Rect
     return n;
 }
 
+
+/* Diagnostic (tv_video_check, printed as TVMARK): are the frame's marks the
+   whole of what the frame changed?  A rectangle copy is only safe if every
+   pixel that differs between the two pages lies inside a marked rectangle;
+   that is exactly what entry 96 gave up on, and the counters in TVDIRTY
+   cannot answer it, since they report what the marks claim and not what the
+   pages hold.  Counted before the copy, so a disagreement is the marking's
+   and not the copy's: `all` is every differing pixel, `in` those inside a
+   mark, `out` those outside every mark, and `outbox` their box.  out=0 means
+   a rectangle copy carries the frame; out>0 says by how much the marks miss. */
+static void mark_census(const SDL_Rect *r, int n, unsigned long *all,
+                        unsigned long *in, unsigned long *out, SDL_Rect *outbox)
+{
+    unsigned long a = 0, o = 0;
+    int x0 = (int)TV_VID_WIDTH, y0 = (int)TV_VID_HEIGHT, x1 = -1, y1 = -1;
+    int x, y, k;
+
+    for (y = 0; y < (int)TV_VID_HEIGHT; y++) {
+        const uint32_t *pa = (const uint32_t *)(page[0] + (size_t)y * TV_VID_STRIDE);
+        const uint32_t *pb = (const uint32_t *)(page[1] + (size_t)y * TV_VID_STRIDE);
+
+        for (x = 0; x < (int)TV_VID_WIDTH; x++) {
+            if (pa[x] == pb[x]) {
+                continue;
+            }
+            a++;
+            for (k = 0; k < n; k++) {
+                if (x >= r[k].x && x < r[k].x + r[k].w &&
+                    y >= r[k].y && y < r[k].y + r[k].h) {
+                    break;
+                }
+            }
+            if (k < n) {
+                continue;
+            }
+            o++;
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
+        }
+    }
+    /* The reads left clean lines of both pages in the D-cache. */
+    tv_dcache_wbinval();
+    *all = a;
+    *in = a - o;
+    *out = o;
+    outbox->x = x1 < 0 ? 0 : x0;
+    outbox->y = x1 < 0 ? 0 : y0;
+    outbox->w = x1 < 0 ? 0 : x1 - x0 + 1;
+    outbox->h = x1 < 0 ? 0 : y1 - y0 + 1;
+}
 
 /* Clamp rectangles to the page, dropping empty ones, and give their bounding
    box.  SDL's rectangles are already within the window, but a float rect can
@@ -1060,6 +1116,8 @@ static int present_impl(_THIS, SDL_Window *window, const SDL_Rect *rects,
 {
     SDL_Rect drawn[2 * DIRTY_MAX], box, late_box;
     int n, late, i;
+    int mark_sampled = 0;
+
     tv_video_frames++;
     (void)_this;
     (void)rects;   /* SDL's are the whole window; the patch keeps its own */
@@ -1178,11 +1236,39 @@ static int present_impl(_THIS, SDL_Window *window, const SDL_Rect *rects,
         tv_video_dirty_nrects += (unsigned long)n;
         tv_video_whole_px += (unsigned long)TV_VID_WIDTH * (unsigned long)TV_VID_HEIGHT;
     }
+    /* Are the marks the whole of what changed?  A whole-page read of both
+       pages costs more than the copy does, so it is not done on every present:
+       one present in MARK_EVERY is sampled, and so is every present that
+       carries more than one mark, since those are the frames whose marking is
+       in question and a fixed stride would miss them. */
+    if (tv_video_check) {
+        static unsigned long mark_presents;
+
+        if ((++mark_presents % MARK_EVERY) == 0 || n > 1) {
+            unsigned long all, in, out;
+            SDL_Rect outbox;
+
+            mark_census(drawn, n, &all, &in, &out, &outbox);
+            mark_sampled = 1;
+            printf("TVMARK f=%lu n=%d all=%lu in=%lu out=%lu outside=%d,%d,%dx%d box=%d,%d,%dx%d\n",
+                   tv_video_frames, n, all, in, out, outbox.x, outbox.y,
+                   outbox.w, outbox.h, box.x, box.y, box.w, box.h);
+        }
+    }
     copy_area(page[1 - draw], page[draw], 0, 0,
               (int)TV_VID_WIDTH, (int)TV_VID_HEIGHT);
     if (tv_video_check) {
-        const SDL_Rect whole = { 0, 0, (int)TV_VID_WIDTH, (int)TV_VID_HEIGHT };
-        verify_rect(page[1 - draw], page[draw], &whole);
+        int k;
+
+        /* The marks are what a rectangle copy would carry: check those every
+           present, and the whole page on a sampled one. */
+        for (k = 0; k < n; k++) {
+            verify_rect(page[1 - draw], page[draw], &drawn[k]);
+        }
+        if (mark_sampled) {
+            const SDL_Rect whole = { 0, 0, (int)TV_VID_WIDTH, (int)TV_VID_HEIGHT };
+            verify_rect(page[1 - draw], page[draw], &whole);
+        }
     }
     tv_dcache_wbinval();
     /* Diagnostic: after the copies, do the two pages agree everywhere the frame
