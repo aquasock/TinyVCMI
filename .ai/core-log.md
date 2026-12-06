@@ -389,3 +389,32 @@ Re-derive the script's coordinates at 800x600 and turn `TV_INPUT_SCRIPT` back on
 - User Test: FAIL
 
 ---
+## 14 COMMIT Unreleased 2026-12-06T15:34:07-07:00
+
+#### Coming From:
+
+Unreleased 06efca4
+
+#### Purpose:
+
+Fix the thread report so a parked thread names the code that waits, after a consultant review showed that every `/GONE` reading since entry 5 came from the diagnostic itself.
+
+#### Outcome:
+
+The report was printing the wrong thing, and three separate confusions were behind it. `mutex_of` and `cond_of` store the internal struct's address in the pthread handle (`*m = (pthread_mutex_t)(uintptr_t)x`), but `wait_until` recorded the handle in `wait_on` and `wait_mutex` while the report cast those fields to `struct tv_cond` and `struct tv_mutex`. `owner` is the first field of `struct tv_mutex`, so `mx->owner` was printing the handle's own word -- the struct's heap address -- which is never a thread, so `on_ring` was always false and the line always said `/GONE`; `cx->head` read the handle's non-zero word, so `q=1` only ever meant the handle was non-zero. A third confusion ran the other way: `wait_until`'s re-acquire loop parked on the condition struct while labelling the wait kind 3, so that thread reported a `mutex:` line naming a `struct tv_cond`. Everything is now stored and read as the internal struct, and `sem_until`, `lock_until` and the three cond entry points record `__builtin_return_address(0)` plus the cycle count when the wait begins, so the report prints `from=` and `waited=` beside the parked state; `wait_until` gained a caller parameter and `pthread_mutex_clocklock` was updated with it. The `/GONE` label also became three states, because a mutex with no owner is free rather than abandoned, and printing `/GONE` for it made every healthy `cond_wait` look like the deadlock the report exists to find; it now reads `/free`, `/live` or `/GONE`. Verified on the board in `build/runs/up-20261206T151014/vcmi-thrfix.log` and `build/runs/up-20261206T152904/vcmi-live.log`, built `VIDEO_CHECK=1 PROFILE_HZ=1 PROFILE_HOTSPOTS=0`, the second with the `/free` label: the parked states resolve to real code with `riscv-none-elf-addr2line` against the run's own ELF -- `NetworkContext::run` (waited 713,224 ms, growing 60,028 ms a window and never resetting), `std::condition_variable::__wait_until_impl` (waited 337 to 563 ms, resetting each window), and `tbb::detail::r1::binary_semaphore` on three threads (growing to about 10 s) -- where before every thread reported only this file's own yield point. That immediately retired the longest wait as a suspect: `NetworkHandler::run` holds a `boost::asio::executor_work_guard` around `context->run()`, so the network thread is meant to block forever when a single-player session has no sockets, and the three TBB workers are meant to park when they have no work; none of the parked threads in a menu session is evidence of a fault. Two claims in entry 13 are corrected here: its Outcome said the card reads stopped "about ten seconds in", but `Initialization of VCMI (together): 99949 ms` and the profiler's own `w=1 ms=123038` place frame 270 at about two minutes, after the load finished, so the reads stopped because the menu reads nothing; and its Next Steps said "this session stalled before the map drew", which contradicted its own Outcome's "cannot confirm or deny" and is withdrawn. What both captures do establish is that neither can speak to the map freeze at all: the pointer stayed at 400,300 in every window of both runs while input was polled 10,851 and 17,655 times, and `sblit` never moved off 0 calls and 621 pixels, so no mouse motion reached the AE350 and nothing was blitted through the engine. The core-syntax audit was run: `.ai/core.md` is unchanged at 5559 bytes, the only `.ai/` change is this entry, and the active log holds 14 of 100 entries.
+
+#### Next Steps:
+
+The board is running the fixed build with a capture open, and the operator's decision is to keep playing and wait for the freeze to return rather than run a batch of unattended boots; when it does, `waited=` and `from=` name the wait and its caller directly, and the question to ask of that log is which thread's wait is not one of the three known-idle sites above. If the freeze shows only a known-idle wait, the missing evidence is a game-level heartbeat -- events the client and server have applied -- because an idle program and a stuck one are otherwise identical in these counters. The scripted route still needs re-deriving at 800x600 before an unattended reproduction exists, and the tick-unit fix (TOOL-081) still blocks its double click. Still open: the flicker, entry 12's ring buffer, MiSTer-VCMI's `0004` and `0005` read but not applied, the `sched_yield` in `blit_rect` and `engine_rect` that core-log entry 1 asked to remove before any fault is blamed on timing, the battle screen, and audio.
+
+#### Files Modified:
+
+- firmware/rt/pthread.c
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

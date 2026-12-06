@@ -72,10 +72,17 @@ struct tv_thread {
 	int done, detached;
 	struct tv_thread *zombie;	/* next finished, detached thread */
 	/* Diagnostic: what this thread is parked on, set by the wait loops below
-	   and cleared when the wait ends, so tv_thread_report can name it. */
+	   and cleared when the wait ends, so tv_thread_report can name it.  The
+	   pointer is always the INTERNAL struct the handle names -- struct
+	   tv_cond, struct tv_mutex or sem_t -- never the pthread handle itself,
+	   which only holds the struct's address.  Storing the handle here made
+	   the report print the handle's own word as a condition's queue and a
+	   mutex's owner: always q=1 and always /GONE (core-log entry 14). */
 	const void *wait_on;
 	unsigned wait_kind;	/* 0 none, 1 semaphore, 2 condition, 3 mutex */
-	const void *wait_mutex;	/* wait_until: the mutex it released */
+	const void *wait_mutex;	/* wait_until: the mutex it released, as struct */
+	const void *wait_caller;	/* who called the wait: __builtin_return_address */
+	uint64_t wait_since;	/* tv_cycles64 when this wait began */
 	void *keys[KEYS_MAX];
 	struct tv_mutex *held;		/* mutexes this thread owns, so an exit
 					   can release them */
@@ -89,6 +96,30 @@ static struct tv_thread first = { .next = &first, .prev = &first };
 static unsigned thread_serial;
 static unsigned thread_live;
 static struct tv_thread *cur = &first;
+
+/* Record what this thread is parked on, for tv_thread_report.  `on` is always
+ * the internal struct -- a struct tv_cond, a struct tv_mutex or a sem_t -- and
+ * never the pthread handle, which holds only that struct's address.  The start
+ * time is kept only when the wait begins, so a thread that re-enters the loop
+ * for the next yield still reports when it first parked. */
+static void park_on(const void *on, unsigned kind, const void *mutex,
+		    const void *caller)
+{
+	if (cur->wait_kind == 0) {
+		cur->wait_caller = caller;
+		cur->wait_since = tv_cycles64();
+	}
+	cur->wait_on = on;
+	cur->wait_kind = kind;
+	cur->wait_mutex = mutex;
+}
+
+static void park_off(void)
+{
+	cur->wait_kind = 0;
+	cur->wait_on = NULL;
+	cur->wait_mutex = NULL;
+}
 static struct tv_thread *zombies;	/* finished and detached: to free */
 
 /* Stops the program if t has run past the bottom of its stack. */
@@ -526,7 +557,8 @@ static int take(struct tv_mutex *x)
 	return 0;
 }
 
-static int lock_until(pthread_mutex_t *m, const struct timespec *until)
+static int lock_until(pthread_mutex_t *m, const struct timespec *until,
+		      const void *caller)
 {
 	struct tv_mutex *x = mutex_of(m);
 	int rc;
@@ -541,30 +573,29 @@ static int lock_until(pthread_mutex_t *m, const struct timespec *until)
 			rc = ETIMEDOUT;
 			break;
 		}
-		cur->wait_on = x;
-		cur->wait_kind = 3;
+		park_on(x, 3, NULL, caller);
 		tv_thread_yield();
 	} while ((rc = take(x)) == EBUSY);
-	cur->wait_kind = 0;
+	park_off();
 	x->waiters--;
 	return rc;
 }
 
 int pthread_mutex_lock(pthread_mutex_t *m)
 {
-	return lock_until(m, NULL);
+	return lock_until(m, NULL, __builtin_return_address(0));
 }
 
 int pthread_mutex_timedlock(pthread_mutex_t *m, const struct timespec *until)
 {
-	return lock_until(m, until);
+	return lock_until(m, until, __builtin_return_address(0));
 }
 
 int pthread_mutex_clocklock(pthread_mutex_t *m, clockid_t clock,
 			    const struct timespec *until)
 {
 	(void)clock;
-	return lock_until(m, until);
+	return lock_until(m, until, __builtin_return_address(0));
 }
 
 int pthread_mutex_trylock(pthread_mutex_t *m)
@@ -671,7 +702,7 @@ int pthread_cond_destroy(pthread_cond_t *c)
 /* Wait on c, its mutex released, until signalled or until has passed.  The
  * waiter's record is on its own stack, which stays put while it waits. */
 static int wait_until(pthread_cond_t *c, pthread_mutex_t *m,
-		      const struct timespec *until)
+		      const struct timespec *until, const void *caller)
 {
 	struct tv_cond *x = cond_of(c);
 	struct tv_mutex *mx = mutex_of(m);
@@ -689,10 +720,8 @@ static int wait_until(pthread_cond_t *c, pthread_mutex_t *m,
 		x->head = &w;
 	x->tail = &w;
 	mutex_disown(mx);
-	cur->wait_mutex = m;
 	while (!w.signalled) {
-		cur->wait_on = c;
-		cur->wait_kind = 2;
+		park_on(x, 2, mx, caller);
 		if (past(until)) {
 			/* Leave the queue: a later signal is for someone else. */
 			struct tv_waiter **p = &x->head, *prev = NULL;
@@ -710,17 +739,16 @@ static int wait_until(pthread_cond_t *c, pthread_mutex_t *m,
 		}
 		tv_thread_yield();
 	}
-	cur->wait_kind = 0;
+	park_off();
 	if (mx->owner) {
 		mx->waiters++;
 		while (mx->owner) {
-			cur->wait_on = x;
-			cur->wait_kind = 3;
+			park_on(mx, 3, NULL, caller);
 			tv_thread_yield();
 		}
 		mx->waiters--;
 	}
-	cur->wait_kind = 0;
+	park_off();
 	mutex_own(mx);
 	mx->count = count;
 	return rc;
@@ -728,20 +756,20 @@ static int wait_until(pthread_cond_t *c, pthread_mutex_t *m,
 
 int pthread_cond_wait(pthread_cond_t *c, pthread_mutex_t *m)
 {
-	return wait_until(c, m, NULL);
+	return wait_until(c, m, NULL, __builtin_return_address(0));
 }
 
 int pthread_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m,
 			   const struct timespec *until)
 {
-	return wait_until(c, m, until);
+	return wait_until(c, m, until, __builtin_return_address(0));
 }
 
 int pthread_cond_clockwait(pthread_cond_t *c, pthread_mutex_t *m,
 			   clockid_t clock, const struct timespec *until)
 {
 	(void)clock;
-	return wait_until(c, m, until);
+	return wait_until(c, m, until, __builtin_return_address(0));
 }
 
 int pthread_cond_signal(pthread_cond_t *c)
@@ -918,29 +946,29 @@ int sem_destroy(sem_t *sem)
 	return 0;
 }
 
-static int sem_until(sem_t *sem, const struct timespec *until, int try)
+static int sem_until(sem_t *sem, const struct timespec *until, int try,
+		     const void *caller)
 {
 	while (sem->count <= 0) {
 		if (try || past(until)) {
-			cur->wait_kind = 0;
+			park_off();
 			errno = try ? EAGAIN : ETIMEDOUT;
 			return -1;
 		}
-		cur->wait_on = sem;
-		cur->wait_kind = 1;
+		park_on(sem, 1, NULL, caller);
 		tv_thread_yield();
 	}
-	cur->wait_kind = 0;
+	park_off();
 	sem->count--;
 	return 0;
 }
 
-int sem_wait(sem_t *sem) { return sem_until(sem, NULL, 0); }
-int sem_trywait(sem_t *sem) { return sem_until(sem, NULL, 1); }
+int sem_wait(sem_t *sem) { return sem_until(sem, NULL, 0, __builtin_return_address(0)); }
+int sem_trywait(sem_t *sem) { return sem_until(sem, NULL, 1, __builtin_return_address(0)); }
 
 int sem_timedwait(sem_t *sem, const struct timespec *until)
 {
-	return sem_until(sem, until, 0);
+	return sem_until(sem, until, 0, __builtin_return_address(0));
 }
 
 int sem_post(sem_t *sem)
@@ -1182,9 +1210,15 @@ void tv_thread_report(void)
 				const struct tv_mutex *mx = (const struct tv_mutex *)t->wait_mutex;
 				tv_put_str(" mxown=");
 				tv_put_hex((uint32_t)(uintptr_t)(mx ? mx->owner : NULL));
-				/* a lock held by a thread that has left the ring is never
-				   released: that is the livelock this report exists for */
-				tv_put_str(mx && mx->owner && on_ring(mx->owner) ? "/live" : "/GONE");
+				/* Three states, and they mean different things: no owner is
+				   a free mutex this waiter can take, an owner on the ring is
+				   a live holder, and an owner off the ring is a lock nobody
+				   will release.  Printing /GONE for the free case made every
+				   cond_wait look like the third (core-log entry 14). */
+				if (!mx || !mx->owner)
+					tv_put_str("/free");
+				else
+					tv_put_str(on_ring(mx->owner) ? "/live" : "/GONE");
 			}
 		} else if (t->wait_kind == 3 && t->wait_on) {
 			const struct tv_mutex *mx = (const struct tv_mutex *)t->wait_on;
@@ -1194,6 +1228,20 @@ void tv_thread_report(void)
 			tv_put_hex((uint32_t)(uintptr_t)mx->owner);
 		} else {
 			tv_put_str("-");
+		}
+		/* who asked for the wait and how long it has lasted: the parked
+		   return address above is always this file's own yield point, so
+		   the caller is the only thing that names the code that is stuck,
+		   and `waited` is what separates a wait that is merely slow from
+		   one that will never end.  Resolve `from` with
+		   `riscv-none-elf-addr2line -f -e vcmi.elf <from>`. */
+		if (t->wait_kind) {
+			tv_put_str(" from=");
+			tv_put_hex((uint32_t)(uintptr_t)t->wait_caller);
+			tv_put_str(" waited=");
+			tv_put_dec((uint32_t)((tv_cycles64() - t->wait_since) /
+					      (TV_CORE_HZ / 1000u)));
+			tv_put_str("ms");
 		}
 		tv_put_str("\r\n");
 		t = t->next;
