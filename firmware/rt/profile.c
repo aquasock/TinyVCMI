@@ -29,6 +29,12 @@
 #define TABLE_SIZE (1u << TABLE_BITS)
 #define PROBES     32
 #define PAIRS_PER_LINE  10
+
+/* 1 dumps the sampled hotspot table every window; 0 skips it, which is 97 per
+   cent of a window's bytes.  The app's makefile sets it. */
+#ifndef PROFILE_HOTSPOTS
+#define PROFILE_HOTSPOTS 1
+#endif
 #define LINE_GAP_CYCLES (TV_CORE_HZ / 2000u)	/* 0.5 ms */
 
 struct entry {
@@ -49,6 +55,9 @@ extern volatile unsigned long tinyvcmi_marks_bad __attribute__((weak));
 extern volatile unsigned long tinyvcmi_mark_watched __attribute__((weak));
 extern volatile unsigned long tinyvcmi_mark_last_pixels __attribute__((weak));
 extern volatile unsigned long tv_video_period_bucket[] __attribute__((weak));
+extern volatile unsigned long tv_input_script_fired __attribute__((weak));
+extern volatile unsigned long tv_input_pointer_x __attribute__((weak));
+extern volatile unsigned long tv_input_pointer_y __attribute__((weak));
 extern volatile unsigned long tv_video_period_sum __attribute__((weak));
 extern volatile unsigned long tv_video_period_n __attribute__((weak));
 extern volatile unsigned long tv_video_period_max __attribute__((weak));
@@ -89,6 +98,7 @@ static void set_cmp(uint64_t at)
 	MCMP_HI = (uint32_t)(at >> 32);
 }
 
+#if PROFILE_HOTSPOTS
 static void count(uint32_t pc, uint32_t ra)
 {
 	uint32_t h = ((pc >> 1) * 0x9e3779b1u ^ ra * 0x85ebca6bu) >> (32 - TABLE_BITS);
@@ -104,6 +114,7 @@ static void count(uint32_t pc, uint32_t ra)
 	}
 	dropped++;
 }
+#endif
 
 /* Ends a dump line and leaves TinyTang time to forward it. */
 static void end_line(void)
@@ -149,6 +160,12 @@ static void dump(void)
 	   line because the console truncates a line at 319 characters, and at
 	   the end this field was the first thing lost -- exactly the counter
 	   that says whether input is still being serviced while a run is stuck. */
+	tv_put_str(" ptr=");
+	tv_put_dec(&tv_input_pointer_x ? (uint32_t)tv_input_pointer_x : 0);
+	tv_put_char(',');
+	tv_put_dec(&tv_input_pointer_y ? (uint32_t)tv_input_pointer_y : 0);
+	tv_put_str(" script=");
+	tv_put_dec(&tv_input_script_fired ? (uint32_t)tv_input_script_fired : 0);
 	tv_put_str(" input=");
 	tv_put_dec(cs.op_count[TV_CARD_OP_INPUT]);
 	tv_put_char('/');
@@ -232,6 +249,15 @@ static void dump(void)
 		tv_put_dec((uint32_t)(tv_video_present_max ? tv_video_present_max : 0));
 		end_line();
 	}
+	/* The hotspot table is 34,438 of a window's 35,333 bytes, and at the
+	   UART's 10 microseconds a character that is 344 ms of transmit time every
+	   window -- a stall the game shows as a visible hitch once per window, on
+	   top of whatever the run is being measured for.  Skipping it leaves the
+	   summary, the per-thread report and the present histogram at 895 bytes,
+	   8.9 ms.  It is not the byte count that matters though: the sampling in
+	   tv_profile_isr is gated on the same switch, because walking the table at
+	   a kilohertz evicts the D-cache the page copy depends on -- see there. */
+#if PROFILE_HOTSPOTS
 	int on_line = 0;
 	for (uint32_t i = 0; i < TABLE_SIZE; i++) {
 		struct entry *e = &table[i];
@@ -251,6 +277,10 @@ static void dump(void)
 	}
 	if (on_line)
 		end_line();
+#else
+	for (uint32_t i = 0; i < TABLE_SIZE; i++)
+		table[i].count = 0;
+#endif
 	/* files whose card counts changed in this window */
 	tv_card_report_files(end_line);
 	/* where every thread is parked, one line each: the profiler samples only
@@ -272,7 +302,18 @@ void tv_profile_isr(void)
 {
 	uint32_t pc;
 	__asm__ volatile("csrr %0, mepc" : "=r"(pc));
+	/* Only sample when the table is wanted.  Keeping the sampling on with the
+	   printing off was not enough: count() hashes into a 1.5 MB table in the
+	   DDR3 and probes up to 32 entries of it, so a kilohertz of samples walks
+	   a table far larger than the D-cache and evicts the working set the
+	   driver's page copy runs on.  That cost showed up as the adventure map's
+	   presents varying from 50 to 159 ms and the animation hitching, and it
+	   disappeared entirely with the profiler off. */
+#if PROFILE_HOTSPOTS
 	count(pc, tv_prof_ra);
+#else
+	(void)pc;
+#endif
 	ticks++;
 	if (ticks >= ticks_per_dump && !tv_rt_quiet) {
 		dump();

@@ -208,3 +208,36 @@ If the freeze returns, build with `PROFILE_HZ=1000` for that run only, so `tv_th
 - User Test: PASS
 
 ---
+## 8 COMMIT Unreleased 2026-12-06T00:41:10-07:00
+
+#### Coming From:
+
+Unreleased 254de15
+
+#### Purpose:
+
+Give the port a way to drive its own user interface so an interactive run can be scripted, and record what that made visible about the profiler, the mutex bookkeeping and a present-period regression.
+
+#### Outcome:
+
+The AE350 now drives VCMI's interface itself: `TV_INPUT_SCRIPT` in `firmware/sdl/SDL_tinyvcmivideo.c` replaces the input report with a table of timed steps, so a run reaches the adventure map with no hand on the mouse and no byte crossing the console. The route verified end to end is a 20 s wait for the main menu, a relative move of +231,-228 to New Game at 871,132, a click, five seconds, a second click, a 60 s wait for the scenario editor, a move of -138,+483 to 733,615, a third click, a 60 s wait for the map and a move of -86,-140 to 647,475 with the click that starts the animations; the operator confirmed it "worked perfect" and reached the map unattended, and the pointer was read back from the driver to obtain each coordinate rather than guessed. That alone retired the largest cost of this project's testing, which was a human pressing buttons across a reboot each time. It also produced the session's clearest finding by removing the human: the sampling profiler was the stall, and gating only its printing had not fixed it. `count()` hashes into a 1.5 MB table in the DDR3 and probes up to 32 entries of it, a kilohertz of interrupts walking a table far larger than the D-cache, and that evicted the working set the driver's page copy depends on; presents on the map varied between 50 and 159 ms and the animation hitched, and the variance disappeared with the profiler off. `PROFILE_HOTSPOTS=0` now compiles `count()` and the table out entirely, leaving the summary, the per-thread report and the present histogram for about nine milliseconds a window. A regression of this cycle is recorded rather than buried: `PRESENT_BLANKS` was raised from two to six to make the present period the clock's rather than the work's, which is 100 ms of waiting against `VSYNC_LIMIT_US` of 50 ms in the same file, so every present timed out at once, the period followed the workload, and an idle map looped faster than a busy one while the fixed 90 ms animation step made it visibly race; the operator described it as "repeating the first few frames quickly" until the hero moved. It is reverted to two, with the coupling written into the comment. Two runtime defects were fixed and one diagnostic claim withdrawn. `pthread_cond_wait`'s release set `mx->owner = NULL` without unlinking the mutex from the owner's `held` list, so the re-acquire linked it a second time and a later exit could clear the ownership of a mutex since taken by another thread; both paths now go through `mutex_disown`. `on_ring()` never examined the main thread's record, so a mutex held by the main thread was reported `/GONE`; it now tests the head. And the `/GONE` finding of entries 6 and 7 is withdrawn as a freeze cause: `/GONE` owners appear in working runs as well as frozen ones, and the owner addresses match neither live threads nor any exited thread's record, so the owner field holds something that was never a thread pointer and the departed-owner story cannot be the mechanism. The freeze remains unexplained and reproducing; it is the operator's decision to keep monitoring it.
+
+#### Next Steps:
+
+The freeze needs the thread report to be useful, and the report now costs almost nothing, so keep `PROFILE_HZ=1000 PROFILE_HOTSPOTS=0` as the standing diagnostic build and go back to plain `PROFILE_HZ=0` only to judge smoothness. Determine what writes the owner field of a mutex that no thread ever owned, starting with `mutex_of` and `cond_of`, whose lazy `calloc` lets a `pthread_mutex_t` be initialised by whichever thread touches it first, and with `pthread_mutex_destroy`, which frees the struct while a waiter in `wait_until` may still hold a pointer to it. On the animation, the present interval is the thing to hold steady and the workload is the thing that moves it: the whole-page copy at every present is fixed cost, the map's tile blits are not, so a run where nothing is drawn and one where the hero walks have different present rates and the fixed 90 ms step reads the difference as speed. Measuring the copy's cost per present and the drawn-pixels per present together is the next measurement that would settle which of them to attack. Still open from earlier entries: the adventure map drawing tiles outside its viewport displaced 128 pixels, MiSTer-VCMI's `0004` and `0005` patches unread, the battle screen untested since entry 96, and audio deferred. `.codewhale/` remains untracked and not in `.gitignore`.
+
+#### Files Modified:
+
+- firmware/apps/vcmi/Makefile
+- firmware/rt/profile.c
+- firmware/rt/pthread.c
+- firmware/sdl/SDL_tinyvcmivideo.c
+- tools/build_sdl2.sh
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

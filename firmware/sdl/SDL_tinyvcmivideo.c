@@ -94,6 +94,10 @@ static int TINYVCMI_Available(void)
 
 static struct tv_card_input held;  /* the last report */
 static int pointer_x = TV_VID_WIDTH / 2, pointer_y = TV_VID_HEIGHT / 2;
+/* the same two, readable from firmware/rt/profile.c, so a scripted run can be
+   aimed at where the pointer actually is instead of a guess */
+volatile unsigned long tv_input_pointer_x = TV_VID_WIDTH / 2;
+volatile unsigned long tv_input_pointer_y = TV_VID_HEIGHT / 2;
 static int focused;
 static uint8_t repeat_code;
 static uint64_t next_poll, next_repeat;
@@ -131,6 +135,91 @@ static int has(const uint8_t keys[6], uint8_t code)
     return 0;
 }
 
+/* ------------------------------------------------------- scripted input
+ *
+ * A list of movements applied in order, one step per poll, so that an
+ * interactive test can be driven without a hand on the mouse and without a
+ * byte crossing the console.  Built with TV_INPUT_SCRIPT; every entry is
+ * dx, dy and how many polls to hold it.  The default is a 20 pixel move to the
+ * right, which is the test the operator asked for, then the device is left
+ * alone.
+ *
+ * tv_input_script_fired counts steps taken, so a run can be checked from the
+ * log rather than assumed; the profiler's summary carries it.
+ */
+#ifndef TV_INPUT_SCRIPT
+#define TV_INPUT_SCRIPT 0
+#endif
+
+volatile unsigned long tv_input_script_fired;
+
+#if TV_INPUT_SCRIPT
+struct script_step_t {
+	int16_t dx, dy;		/* applied once, when the step begins */
+	uint8_t buttons;	/* held for the whole step; bit 0 left */
+	uint32_t ms;		/* how long to hold it; 0 ends the script */
+};
+/* The route to a scenario, as the operator gives it: wait for the menu, move
+   the pointer onto New Game, click, wait five seconds for the menu to advance,
+   click again in the same place.  The pointer starts at the centre of the
+   window (640,360) and nothing moves it before the script runs, so the first
+   step is a relative move of +231,-228 to reach 871,132.  Timing is wall
+   clock, not polls, so the waits are what they say whatever the frame rate
+   does. */
+static const struct script_step_t input_script[] = {
+	{ 0, 0, 0, 20000 },	/* let the game reach its main menu */
+	{ 231, -228, 0, 100 },	/* move onto New Game at 871,132 */
+	{ 0, 0, 1, 100 },	/* left button down */
+	{ 0, 0, 0, 5000 },	/* up, then wait five seconds */
+	{ 0, 0, 1, 100 },	/* second click, same place */
+	{ 0, 0, 0, 60000 },	/* the scenario editor takes about a minute */
+	{ -138, 483, 0, 100 },	/* move onto its button at 733,615 */
+	{ 0, 0, 1, 100 },	/* third click, which starts the scenario */
+	{ 0, 0, 0, 60000 },	/* and give the map a minute to come up */
+	{ -86, -140, 0, 100 },	/* onto the map's own button at 647,475 */
+	{ 0, 0, 1, 100 },	/* click: this is what starts the animations */
+	{ 0, 0, 0, 0 },		/* script over */
+};
+static int script_at;
+static int script_started;
+static int script_applied;
+static uint64_t script_until;
+static int script_active = 1;
+
+static void script_step(struct tv_card_input *in)
+{
+	const struct script_step_t *st = &input_script[script_at];
+	const uint64_t now = tv_cycles64();
+
+	if (st->ms == 0) {
+		script_active = 0;
+		return;
+	}
+	if (!script_started) {
+		script_started = 1;
+		script_until = now + MS_CYCLES(st->ms);
+	}
+	memset(in, 0, sizeof *in);
+	in->buttons = st->buttons;
+	if (!script_applied) {
+		/* a movement is a delta, so it is sent once and not repeated for
+		   every poll of the hold */
+		in->dx = st->dx;
+		in->dy = st->dy;
+		script_applied = 1;
+		tv_input_script_fired++;
+	}
+	if (now >= script_until) {
+		script_at++;
+		script_started = 0;
+		script_applied = 0;
+	}
+}
+#else
+static int script_active;
+static void script_step(struct tv_card_input *in) { (void)in; }
+#endif
+
 static void TINYVCMI_PumpEvents(_THIS)
 {
     SDL_Window *window = _this->windows;
@@ -155,11 +244,23 @@ static void TINYVCMI_PumpEvents(_THIS)
     if (tv_card_input(&in) != 0)
         return;
 
+    /* Scripted input (TV_INPUT_SCRIPT builds only; see the table below).  The
+       program runs on the Tang and polls this driver, so a movement script
+       here drives the game with no host traffic and no USB round trip --
+       which is what makes an unattended test of an interactive game possible
+       at all.  The real report is replaced, not merged, so a scripted run is
+       not disturbed by whatever the paired mouse happens to be doing; a
+       script that has finished leaves the device alone again. */
+    if (script_active)
+        script_step(&in);
+
     if (in.dx || in.dy) {
         pointer_x += in.dx;
         pointer_y += in.dy;
         pointer_x = pointer_x < 0 ? 0 : pointer_x >= window->w ? window->w - 1 : pointer_x;
         pointer_y = pointer_y < 0 ? 0 : pointer_y >= window->h ? window->h - 1 : pointer_y;
+        tv_input_pointer_x = (unsigned long)pointer_x;
+        tv_input_pointer_y = (unsigned long)pointer_y;
         SDL_SendMouseMotion(window, 0, 0, pointer_x, pointer_y);
     }
     static const Uint8 buttons[3] = { SDL_BUTTON_LEFT, SDL_BUTTON_RIGHT, SDL_BUTTON_MIDDLE };
@@ -300,7 +401,13 @@ extern int sched_yield(void) __attribute__((weak));
  * sixty was twice the work for pictures the source never produces, and the
  * frame budget that decides whether the full-page copy fits is 33.3 ms rather
  * than 16.7.  A present whose frame overruns still finds its blank gone and
- * returns at once, so this is a floor on the period, not a guarantee. */
+ * returns at once, so this is a floor on the period, not a guarantee.
+ *
+ * Do not raise this past VSYNC_LIMIT_US without raising that too: six blanks is
+ * 100 ms of waiting against a 50 ms give-up, so every present timed out
+ * immediately and the period followed the workload instead of the raster.  An
+ * idle map then looped faster than a busy one, and because the animation steps
+ * a fixed amount per loop, it ran visibly fast while nothing was drawn. */
 #define PRESENT_BLANKS 2u
 
 static uint32_t last_vblank;

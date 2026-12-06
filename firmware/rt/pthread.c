@@ -148,6 +148,8 @@ int sched_yield(void)
 static void run_key_destructors(struct tv_thread *t);
 static void release_held(struct tv_thread *t);
 static void mutex_own(struct tv_mutex *x);
+static void mutex_disown(struct tv_mutex *x);
+static unsigned count_held(const struct tv_thread *t);
 
 /* Take t off the ring and run another thread; never returns.  The last
  * thread to finish ends the program, as POSIX has it. */
@@ -170,7 +172,8 @@ static void __attribute__((noreturn)) finish(struct tv_thread *t, void *ret)
 	t->done = 1;
 	if (thread_live)
 		thread_live--;
-	printf("TVTHR exit %u live=%u\n", t->serial, thread_live);
+	printf("TVTHR exit %u@%08lx live=%u held=%u\n", t->serial,
+	       (unsigned long)(uintptr_t)t, thread_live, count_held(t));
 	if (t->next == t)
 		exit(0);
 	struct tv_thread *to = t->next;
@@ -219,8 +222,8 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
 	t->arg = arg;
 	t->serial = ++thread_serial;
 	thread_live++;
-	printf("TVTHR create %u fn=%08lx live=%u\n",
-	       t->serial, (unsigned long)(uintptr_t)fn, thread_live);
+	printf("TVTHR create %u@%08lx fn=%08lx live=%u\n", t->serial,
+	       (unsigned long)(uintptr_t)t, (unsigned long)(uintptr_t)fn, thread_live);
 	t->stack = own;
 	t->stack_size = size;
 	if (own) {
@@ -582,14 +585,7 @@ int pthread_mutex_unlock(pthread_mutex_t *m)
 	if (!x || x->owner != cur)
 		return EPERM;
 	if (--x->count == 0) {
-		struct tv_mutex **pp = &cur->held;
-
-		while (*pp && *pp != x)
-			pp = &(*pp)->held_next;
-		if (*pp)
-			*pp = x->held_next;
-		x->held_next = NULL;
-		x->owner = NULL;
+		mutex_disown(x);
 		/* Hand the mutex over: a thread that unlocks and locks again
 		 * without waiting in between -- VCMI's main loop round its
 		 * interface mutex -- would otherwise keep it from a waiter for
@@ -692,8 +688,7 @@ static int wait_until(pthread_cond_t *c, pthread_mutex_t *m,
 	else
 		x->head = &w;
 	x->tail = &w;
-	mx->owner = NULL;
-	mx->count = 0;
+	mutex_disown(mx);
 	cur->wait_mutex = m;
 	while (!w.signalled) {
 		cur->wait_on = c;
@@ -1084,9 +1079,42 @@ static void mutex_own(struct tv_mutex *x)
 	cur->held = x;
 }
 
+/* Give up x on behalf of cur: unlink it from the owner's list and clear the
+   ownership.  Both pthread_mutex_unlock and pthread_cond_wait's release come
+   here, because the release used to clear only mx->owner -- leaving the mutex
+   on the releasing thread's held list.  The re-acquire then linked it a second
+   time, so one mutex could sit in the list more than once, and a later exit
+   would clear the ownership of a mutex by then owned by a different thread. */
+static void mutex_disown(struct tv_mutex *x)
+{
+	struct tv_mutex **pp = &cur->held;
+
+	while (*pp && *pp != x)
+		pp = &(*pp)->held_next;
+	if (*pp)
+		*pp = x->held_next;
+	x->held_next = NULL;
+	x->owner = NULL;
+	x->count = 0;
+}
+
+static unsigned count_held(const struct tv_thread *t)
+{
+	const struct tv_mutex *x = t->held;
+	unsigned n = 0;
+
+	while (x) {
+		n++;
+		x = x->held_next;
+	}
+	return n;
+}
+
 /* Release every mutex t still owns; see the call in finish(). */
 static void release_held(struct tv_thread *t)
 {
+	unsigned n = 0;
+
 	while (t->held) {
 		struct tv_mutex *x = t->held;
 
@@ -1094,13 +1122,22 @@ static void release_held(struct tv_thread *t)
 		x->held_next = NULL;
 		x->owner = NULL;
 		x->count = 0;
+		n++;
 	}
+	if (n)
+		printf("TVTHR exit %u released %u mutex(es)\n", t->serial, n);
 }
 
 static int on_ring(const struct tv_thread *t)
 {
 	const struct tv_thread *p = first.next;
 
+	/* the main thread's record is the ring's head and is never visited by the
+	   walk below, so it has to be tested on its own: without this a mutex held
+	   by the main thread was reported /GONE, which is what made an earlier
+	   reading of this report look like a departed owner. */
+	if (t == &first)
+		return 1;
 	while (p != &first) {
 		if (p == t)
 			return 1;
@@ -1117,6 +1154,8 @@ void tv_thread_report(void)
 	while (t != &first && n < 12) {
 		tv_put_str("THR ");
 		tv_put_dec((uint32_t)t->serial);
+		tv_put_char('@');
+		tv_put_hex((uint32_t)(uintptr_t)t);
 		tv_put_str(t == cur ? " *ra=" : "  ra=");
 		tv_put_hex(t->ctx[0]);
 		tv_put_str(" sp=");

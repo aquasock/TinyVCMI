@@ -106,7 +106,8 @@ else
     cflags_trace=
 fi
 inc="-I$sdl/include -I$sdl/src -I$port -include $port/SDL_config_tinyvcmi.h"
-defs="-DSDL_BUILD_MAJOR_VERSION=2 -DSDL_BUILD_MINOR_VERSION=32 \
+input_script=${TV_INPUT_SCRIPT:-0}
+defs="-DTV_INPUT_SCRIPT=$input_script -DSDL_BUILD_MAJOR_VERSION=2 -DSDL_BUILD_MINOR_VERSION=32 \
       -DSDL_BUILD_MICRO_VERSION=10 -DHAVE_MALLOC=1"
 rm -rf obj && mkdir -p obj logs
 
