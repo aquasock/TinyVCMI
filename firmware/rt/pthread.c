@@ -147,6 +147,7 @@ int sched_yield(void)
 
 static void run_key_destructors(struct tv_thread *t);
 static void release_held(struct tv_thread *t);
+static void mutex_own(struct tv_mutex *x);
 
 /* Take t off the ring and run another thread; never returns.  The last
  * thread to finish ends the program, as POSIX has it. */
@@ -518,10 +519,7 @@ static int take(struct tv_mutex *x)
 	}
 	if (x->owner)
 		return EBUSY;
-	x->owner = cur;
-	x->count = 1;
-	x->held_next = cur->held;
-	cur->held = x;
+	mutex_own(x);
 	return 0;
 }
 
@@ -728,7 +726,7 @@ static int wait_until(pthread_cond_t *c, pthread_mutex_t *m,
 		mx->waiters--;
 	}
 	cur->wait_kind = 0;
-	mx->owner = cur;
+	mutex_own(mx);
 	mx->count = count;
 	return rc;
 }
@@ -1073,6 +1071,19 @@ int pthread_cancel(pthread_t thread)
  *
  * Safe to call from the timer interrupt: it only reads.  cur moving under it
  * changes which thread is called current, and nothing here depends on that. */
+/* Become the owner of x and record it, so that an exit can release it.  Both
+   take() and wait_until()'s re-acquire come through here: the re-acquire used
+   to set mx->owner directly, so a mutex handed back by pthread_cond_wait was
+   never on its owner's list and was never released when that owner exited --
+   leaving every waiter spinning on a lock that would never be freed. */
+static void mutex_own(struct tv_mutex *x)
+{
+	x->owner = cur;
+	x->count = 1;
+	x->held_next = cur->held;
+	cur->held = x;
+}
+
 /* Release every mutex t still owns; see the call in finish(). */
 static void release_held(struct tv_thread *t)
 {

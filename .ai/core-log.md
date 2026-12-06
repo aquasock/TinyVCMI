@@ -179,3 +179,32 @@ Complete the mutex fix by routing `wait_until`'s re-acquire through the same own
 - User Test: PASS
 
 ---
+## 7 COMMIT Unreleased 2026-12-05T22:48:03-07:00
+
+#### Coming From:
+
+Unreleased b917a07
+
+#### Purpose:
+
+Close the mutex hole entry 6 left open and establish whether the periodic stall the operator reported after the animation fix was the game or the profiler.
+
+#### Outcome:
+
+The animation is confirmed fluid and the run did not freeze, and both the remaining stall and the freeze's last known hole were traced to something specific. The periodic stall was the sampling profiler: it dumps about 35,387 bytes a window through a UART paced at 10 microseconds a character, which is 354 milliseconds of transmit time every five seconds, and the present-interval histogram showed exactly one present over 250 ms in every window from the moment the adventure map came up. Rebuilding the identical code with `PROFILE_HZ=0` removed it, and with the profiler off the operator reported the animations fluid with no hitch, so every measurement this project has taken with the profiler running has carried that stall inside it, including the two-band 50 and 140 millisecond present rate recorded in entry 6. The freeze's remaining hole was `wait_until`: it set `mx->owner = cur` when re-acquiring the mutex that `pthread_cond_wait` had released, without linking the mutex into the owner's `t->held` list, so `finish()` could not release it and a waiter spun forever on a lock no thread would free. Both acquisition paths now go through one `mutex_own`, which sets the owner, the count and the list link together. Verified in `build/runs/up-20261205T223737/vcmi-noprof2.log`: profiler off, 4,495 bytes of log and no `PROF` line at all, the ownership fix in the image, animations fluid by the operator's report and no freeze during the session. The freeze is not declared fixed: it has appeared intermittently at game start throughout, thread 9 exiting with seven left on the ring was seen in the profiler-off run that did freeze, and the operator's decision is to keep monitoring rather than chase it further, so the next occurrence needs the thread report rebuilt in to be useful. What is established about it is the shape from entry 6: three condition waiters each reporting their released mutex owned by a thread no longer on the ring, and that report only exists when the profiler is compiled in.
+
+#### Next Steps:
+
+If the freeze returns, build with `PROFILE_HZ=1000` for that run only, so `tv_thread_report` and the `TVTHR` create/exit trace are present, and check whether `/GONE` owners still appear now that both acquisition paths are recorded; if they do, the remaining path is a mutex held across a thread's exit without ever being acquired through `mutex_own`, which the `t->held` list cannot see. The periodic profiler stall should be treated as a standing property of the diagnostic: at 10 microseconds a character a dump costs 354 ms, so a measurement run and a smoothness judgement cannot be the same run. If profiling is wanted alongside smooth animation, the pacing constant `TV_UART_PACE_NS` in the app's build and the window length are the two knobs, and a smaller hotspot table would cut the byte count most. The animation's fixed 90 ms step should be re-derived now that the present rate is known without the profiler's stall folded into it, since entry 6 tuned it to a rate measured through that stall. Still open from earlier entries: the adventure map drawing tiles outside its viewport displaced 128 pixels, MiSTer-VCMI's `0004` and `0005` patches unread, the battle screen untested since entry 96, and audio deferred. `.codewhale/` remains untracked and not in `.gitignore`.
+
+#### Files Modified:
+
+- firmware/rt/pthread.c
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
