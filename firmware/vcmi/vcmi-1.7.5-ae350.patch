@@ -91,6 +91,33 @@ index 586efce..9089fd7 100644
  }
  
  bool AdventureMapShortcuts::optionCanToggleLevel()
+diff --git a/client/battle/BattleHero.cpp b/client/battle/BattleHero.cpp
+index d5fa578..ec795e7 100644
+--- a/client/battle/BattleHero.cpp
++++ b/client/battle/BattleHero.cpp
+@@ -45,8 +45,20 @@ void BattleHero::tick(uint32_t msPassed)
+ 	flagCurrentFrame += currentSpeed * timePassed;
+ 	currentFrame += currentSpeed * timePassed;
+ 
+-	if(flagCurrentFrame >= flagAnimation->size(0))
+-		flagCurrentFrame -= flagAnimation->size(0);
++	// TinyVCMI: wrap with a loop, not upstream's single subtraction.  This port
++	// clamps a frame at 1000 ms instead of 100 (core-log entry 6, for the map's
++	// animation), and at currentSpeed 10 fps one such tick advances ten frames --
++	// more than this flag's whole eight-frame cycle.  A single subtraction then
++	// leaves flagCurrentFrame >= size, CAnimation::getImage is asked for a frame
++	// that does not exist and answers null, and BattleHero::render dereferences
++	// it: a load access fault on the battle screen, measured 2026-12-07.
++	// Upstream's 100 ms clamp advanced one frame a tick, so its `if` sufficed.
++	const size_t flagFrames = flagAnimation->size(0);
++	if(flagFrames != 0)
++	{
++		while(flagCurrentFrame >= static_cast<float>(flagFrames))
++			flagCurrentFrame -= static_cast<float>(flagFrames);
++	}
+ 
+ 	if(currentFrame >= animation->size(groupIndex))
+ 	{
 diff --git a/client/gui/CursorHandler.cpp b/client/gui/CursorHandler.cpp
 index 9c793f9..686fe52 100644
 --- a/client/gui/CursorHandler.cpp
@@ -227,6 +254,66 @@ index 921d171..a297073 100644
  
  	return -1;
  }
+diff --git a/client/mapView/MapViewCache.cpp b/client/mapView/MapViewCache.cpp
+index e8bf91e..63f0e5d 100644
+--- a/client/mapView/MapViewCache.cpp
++++ b/client/mapView/MapViewCache.cpp
+@@ -146,23 +146,49 @@ void MapViewCache::render(const std::shared_ptr<IMapRendererContext> & context,
+ 
+ 	Rect dimensions = model->getTilesTotalRect();
+ 
++	// The cache wraps every wrapAt columns/rows (a tile's cache slot is reused as the view scrolls), so a run of
++	// tiles that all need drawing is contiguous in both cache space and target space only until that wrap point.
++	// Blitting such a run in one call instead of one call per tile matters here: while panning, lazyUpdate is off
++	// and every visible tile (several hundred) needs drawing every frame, and each SDL blit call has enough fixed
++	// overhead on this hardware that merging adjacent ones into fewer, wider blits is a large, visually identical
++	// win. This changes call count only: the merged blit copies exactly the pixels the per-tile blits would have.
++	int wrapX = static_cast<int>(terrainChecksum.shape()[0]);
++
+ 	for(int y = dimensions.top(); y < dimensions.bottom(); ++y)
+ 	{
+-		for(int x = dimensions.left(); x < dimensions.right(); ++x)
++		int cacheY = (terrainChecksum.shape()[1] + y) % terrainChecksum.shape()[1];
++
++		for(int x = dimensions.left(); x < dimensions.right(); )
+ 		{
+-			int cacheX = (terrainChecksum.shape()[0] + x) % terrainChecksum.shape()[0];
+-			int cacheY = (terrainChecksum.shape()[1] + y) % terrainChecksum.shape()[1];
+-			int3 tile(x, y, model->getLevel());
++			int cacheX = (wrapX + x) % wrapX;
+ 
+ 			if(lazyUpdate && tilesUpToDate[cacheX][cacheY])
++			{
++				++x;
+ 				continue;
++			}
+ 
+-			Canvas source = getTile(tile);
++			int runLength = 1;
++			while(x + runLength < dimensions.right() && cacheX + runLength < wrapX &&
++				(!lazyUpdate || !tilesUpToDate[cacheX + runLength][cacheY]))
++			{
++				++runLength;
++			}
++
++			int3 tile(x, y, model->getLevel());
++			Rect firstTileArea = model->getCacheTileArea(tile);
++			Rect runArea(firstTileArea.topLeft(), Point(firstTileArea.w * runLength, firstTileArea.h));
++			Canvas source(*terrain, runArea);
+ 			Rect targetRect = model->getTargetTileArea(tile);
+ 			target.draw(source, targetRect.topLeft());
+ 
+ 			if (!fullRedraw)
+-				tilesUpToDate[cacheX][cacheY] = true;
++			{
++				for(int i = 0; i < runLength; ++i)
++					tilesUpToDate[cacheX + i][cacheY] = true;
++			}
++
++			x += runLength;
+ 		}
+ 	}
+ 
 diff --git a/client/mapView/MapViewController.cpp b/client/mapView/MapViewController.cpp
 index 4689920..139a177 100644
 --- a/client/mapView/MapViewController.cpp
@@ -577,7 +664,7 @@ index 8eb3b03..3724013 100644
  
  	if (parameters.palette)
 diff --git a/client/renderSDL/ScreenHandler.cpp b/client/renderSDL/ScreenHandler.cpp
-index 09819e1..56f18a3 100644
+index 09819e1..018ec7e 100644
 --- a/client/renderSDL/ScreenHandler.cpp
 +++ b/client/renderSDL/ScreenHandler.cpp
 @@ -230,7 +230,13 @@ ScreenHandler::ScreenHandler()
@@ -639,7 +726,7 @@ index 09819e1..56f18a3 100644
  		return;
  	}
  
-@@ -678,10 +713,39 @@ void ScreenHandler::updateScreenTexture()
+@@ -678,10 +713,43 @@ void ScreenHandler::updateScreenTexture()
  
  void ScreenHandler::presentScreenTexture()
  {
@@ -660,18 +747,19 @@ index 09819e1..56f18a3 100644
 +		if(outputWidth != screen->w || outputHeight != screen->h)
 +			SDL_RenderClear(mainRenderer);
 +
++		SDL_RenderCopy(mainRenderer, screenTexture, nullptr, nullptr);
++		SDL_RenderFlush(mainRenderer);
 +#ifdef VCMI_TINYVCMI
-+		// TinyVCMI: the cursor must be in the screen BEFORE the copy.  Since
-+		// core-log entry 16 the screen is private memory the renderer copies
-+		// into the page it presents, so an arrow drawn after the copy never
-+		// reaches the display (it worked before only because the screen WAS
-+		// the displayed page).  VCMI's software cursor saves and restores its
-+		// own underlay in the screen, as on a PC, so the driver keeps none.
++		// TinyVCMI: the cursor is drawn AFTER the screen copy and before the
++		// present.  Entry 16 put it before the copy, on the theory that a
++		// private screen would not carry an arrow drawn later.  Measured on the
++		// board, it is the opposite: the screen copy is a queued renderer
++		// command, so an arrow queued first ends up underneath the full-screen
++		// copy and never shows.  The cursor draw targets the renderer rather
++		// than the screen surface, so it survives the screen being private.
 +		ENGINE->cursor().saveUnderlay(screen);
 +		ENGINE->cursor().render();
 +#endif
-+		SDL_RenderCopy(mainRenderer, screenTexture, nullptr, nullptr);
-+		SDL_RenderFlush(mainRenderer);
 +		SDL_RenderPresent(mainRenderer);
 +#ifdef VCMI_TINYVCMI
 +		ENGINE->cursor().restoreUnderlay(screen);

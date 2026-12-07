@@ -766,3 +766,34 @@ Name the code that holds the CPU, because the fix depends on which it is: measur
 - User Test: PASS
 
 ---
+
+## 26 COMMIT Unreleased 2026-12-07T09:37:41-07:00
+
+#### Coming From:
+
+Unreleased a20ab34
+
+#### Purpose:
+
+Apply MiSTer-VCMI's two map-view patches to attack the hero-movement slowdown entry 25 left open, and fix what that rebuild exposed.
+
+#### Outcome:
+
+The patches did not speed movement up, but the cycle fixed the cursor, a battle crash and a movement regression, and made the port patch reproducible for the first time. Two build defects were found before any patch ran. `tools/build_vcmi.sh` still configured against `build/sdl` while entry 24 had moved the app to `build/sdl-fpu`, so CMake failed on a missing `SDL2_image` include directory; the script now names `build/sdl-fpu`, the same archive the app links. And `firmware/vcmi/vcmi-1.7.5-ae350.patch` was malformed: its `presentScreenTexture` hunk read `@@ -678,10 +713,39 @@` while the body carried 42 added lines, so both `git apply` and GNU `patch` refused it and `build_vcmi.sh` could never have re-applied it from a clean tree, which means entry 24's own build depended on a tree state the patch could not reproduce. The count was corrected to 42 and the result verified: from pristine, `git apply` the patch, and the tree's diff equals the patch byte for byte. MiSTer-VCMI's `0004-mapview-batch-tile-blits.patch` and `0005-mapview-fast-pan.patch` were then applied, saved into the port patch and built. The rebuild lost the mouse cursor at the main menu. The bisect was empirical: `vcmi-music.elf`, the entry-24 binary the operator last saw working, showed its cursor, the patched build did not, and a patched build with `PROFILE_HZ=0` also did not, which ruled out the profiler; a symbol-size comparison showed `MapViewCache::render` the only changed function in the client while `client/mainmenu/` never references `MapViewCache`, so the patches could not be the cause by code; and disassembling `ScreenHandler::presentScreenTexture` in both binaries showed they queue the draws in opposite order. The patch file had drifted from the tree that built the working binary: entry 16 had moved `ENGINE->cursor().render()` ahead of `SDL_RenderCopy(mainRenderer, screenTexture, ...)`, reasoning that a private screen would not carry an arrow drawn later, but the screen copy is a queued renderer command, so an arrow queued first is painted over by the full-screen copy. The order that works was restored: copy, flush, save the underlay, draw the cursor, present, restore the underlay. The battle screen then froze, and the log carried the fault: `BAD TRAP C=00000005` (load access fault) at `BattleHero::render`, `BattleHero.cpp:66`, immediately after `LoadFrame error: SPRITES/CMFLAGL, Group: 0, Frame: 8`. `BattleHero::tick` wraps the flag frame with a single `if(flagCurrentFrame >= flagAnimation->size(0))`, and this port's entry 6 raised the frame-time clamp from 100 ms to 1000 ms, so at `currentSpeed` 10 fps one tick advances ten frames, more than the flag's eight-frame cycle; one subtraction cannot wrap it, `CAnimation::getImage` is asked for a frame that does not exist and returns null, and `render` dereferences it. Upstream already wraps with `while` in `CreatureAnimation` and `CursorHandler`, the latter commented "just in case of extremely low fps", so `BattleHero` is the outlier; its wrap is now a `while` loop. Finally the patches made movement slower, and the log showed why: `0005` copies the whole viewport twice per fast-pan frame, once to shift the previous frame in (`MapViewCache.cpp:166`) and once to re-snapshot it (`:243`), and movement windows went from exactly one engine blit per present in entry 25's baseline to two, 134 presents against 267 calls. `0005` was reverted and `0004` kept. `0004` does reduce the A25's small-blit pixels in movement windows from about 6.66 M to about 1.1 M but leaves the frame rate and the starvation unchanged, so it neither fixes the slowdown nor costs anything measurable. The final build is 17,517,246 bytes of text, 335,936 of data and 469,064 of bss, deployed as `/root/tinyvcmi/vcmi-batchonly.elf`, 22,978,252 bytes, SHA-256 `5c7b57f2...`, in `build/runs/up-20261207T093017/batchonly.log` on an image that trained at error 0 with lanes locked 1111 over 422 trials, reaching the menu in 96.6 s with no trap; the operator reports the cursor visible, no freeze in a battle with a hero, and the movement speed the same as before. One correction belongs here: entry 25's committed counts were read from its log while the run was still going, and the completed log has 140 windows with music, 25 starved and 17.3 s of 1405 s, 1.2 per cent, which strengthens that entry's conclusion instead of changing it. The core-syntax audit was run: `.ai/core.md` is unchanged at 7cbc45e0, the `.ai/` change is this entry, and the active log holds 26 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+Measure where a hero step's CPU time goes, since this cycle established that it is not the blitting: `0004` cut the A25's blit pixels sixfold with no change in frame rate, and `0005` only added work. Run the profiler with `PROFILE_HOTSPOTS=1` at `PROFILE_HZ=250` while a hero crosses several tiles, as the consultant review proposed, and expect the answer among `PathfinderCache::getPathsInfo`'s `buildPaths` after each `invalidatePaths`, the server's move handling, the fog-of-war and minimap updates, and `MapAudioPlayer::updateAmbientSounds`; that run is what decides whether the fix is deferring path rebuilds until the hero stops or yielding inside the per-step work, and neither should be attempted before it names the code. Do not re-apply `0005` on this hardware: two full-viewport copies per frame cost more than the tile blits they save, and the measurement that says so is above. Keep `0004` unless a later run shows it costing something, since its only measured effect so far is fewer A25 pixels. The stutter entry 25 measured is unchanged: the FIFO still drains during hero movement and battles, and the same hotspot run should be read against `TVAUF` to see whether the draining windows are the same ones. Also still open: the map tiles drawn outside the viewport, the `sched_yield` in `blit_rect` and `engine_rect`, the intermittent start-up freeze, and the driver's dead cursor-overlay code (`cursor_clean`, `page_arrow` and `copy_back` are written but never read), which is what made the draw order load-bearing in the first place.
+
+#### Files Modified:
+
+- firmware/vcmi/vcmi-1.7.5-ae350.patch
+- tools/build_vcmi.sh
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

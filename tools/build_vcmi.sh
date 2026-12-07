@@ -21,6 +21,12 @@
 # libraries and the TinyVCMI switch; the libraries are
 # tools/build_vcmi_deps.sh's and the SDL ones tools/build_sdl2.sh's and
 # tools/build_sdl2_addons.sh's.  Nothing is written outside build/vcmi.
+#
+# The SDL tree is build/sdl-fpu: SDL and its add-ons built with the F
+# extension and, for the mixer, MUSIC_MP3=1 (core-log entries 19 and 24).
+# That is the same archive firmware/apps/vcmi links, so the headers the
+# client compiles against are the ones it runs with; build/sdl is the
+# soft-float, WAV-only tree and no longer supplies this build.
 set -uo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 out=$root/build/vcmi
@@ -30,7 +36,7 @@ patch=$root/firmware/vcmi/vcmi-1.7.5-ae350.patch
 tag=1.7.5
 commit=6901839ae9760dfcd1d5ff2c4aa4ef6968fee752
 prefix=$root/build/deps/prefix
-sdl=$root/build/sdl
+sdl=$root/build/sdl-fpu
 jobs=${JOBS:-16}
 
 if [[ ${1:-} == save-patch ]]; then
