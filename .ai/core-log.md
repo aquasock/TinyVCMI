@@ -827,3 +827,33 @@ Close the loop on the one case the change deliberately preserves and nothing has
 - User Test: PASS
 
 ---
+
+## 28 COMMIT Unreleased 2026-12-07T10:40:30-07:00
+
+#### Coming From:
+
+Unreleased 01e7637
+
+#### Purpose:
+
+Find out what hero movement on the adventure map actually costs, after entries 26 and 27 showed the tile blits and the minimap parent redraw were not it.
+
+#### Outcome:
+
+Movement is throughput-bound on the A25 and its cost is diffuse, with no single dominant function; the one pacing experiment this cycle ran was rejected and reverted, and nothing was optimised. Two results. First, the pacing. `MapViewController::tick` advances the walk with `progress += timeDelta / heroMoveTime`, so a tile takes `heroMoveTime` of wall clock whatever the frame rate is; the schema default is 150 ms (`config/schemas/settings.json:425`). Seeding 60 ms through `firmware/apps/vcmi/main.cpp` made the walk faster and the operator reported it "feels like we are skipping frames", which is the arithmetic: at the measured 83 ms a moving frame takes, 60 ms per tile is about 1.4 tiles per presented frame, so a tile completes without being drawn. 150 ms was restored and the finding is recorded in the seed's comment, because it makes the trade explicit: `heroMoveTime` buys speed with smoothness, and both improve only when a frame costs less. Second, the profile. `PROFILE_HZ=250 PROFILE_HOTSPOTS=1` in `build/runs/up-20261207T103113/hotspots.log` (41 windows, 67746 samples, none dropped), read with `tools/profile_report.py` and by aggregating the `TVP` pairs against the ELF's symbols: the walking windows 23 to 25 are 7500 samples over 30 s, which is a saturated core, so 1 per cent of samples is about 0.3 s of CPU a window. Present itself is 18 ms of the 94 ms a moving frame takes and only about 8 per cent of samples are in scheduler waits, so the frame is limited by work and not by latency, and savings convert roughly proportionally into frame rate. Grouped by subsystem, a walking window is about 15 per cent per-pixel alpha blending, 12 per cent audio, 11 per cent `memcpy` and `memset`, 8 per cent cooperative-scheduler polling, 7 per cent map object rendering, 6 per cent keyed 8bpp-to-32bpp blits and 2 per cent card I/O, with the rest spread thin enough that the top thirty functions reach only about 65 per cent between them. The largest single item is `CSDL_Ext::blit8bppAlphaTo24bpp` at 9.6 per cent on its own, a per-pixel palette lookup and blend reached from `SDLImageShared::draw` for images in `EImageBlitMode::WITH_SHADOW`, which is the map objects' shadows; AE350-006 measures an alpha blend at 152.4 cycles per pixel here, so it is DDR3-bound and the only lever is drawing fewer of those pixels. The audio item is the music running continuously: `SDL_ResampleAudio` is 6.0 per cent alone, with `mp3d_synth_granule`, `SDL_MixAudioFormat` and `mp3dec_decode_frame` behind it, which is entry 19's 125 ms per second of music measured on a screen that is doing something else. The page copy shows up as `memcpy` under `SDL_BlitCopy`, 62 per cent of all `memcpy`, which is entry 96's whole-page present at 1.9 MB a frame. Two negative results matter as much as the positive ones: the tile cache is not the problem, since `MapViewCache::updateTile` is 1.2 per cent and its checksum walk is what shows up as object rendering, and the previously suspected per-step game logic is small, with `request` at 1.9 per cent and no pathfinder or `updateAmbientSounds` frame in the walking windows at all. What was not done: no optimisation was written, at the operator's direction to record the findings first, so the movement cost on the board is unchanged from entry 27. The build deployed for this was `build/firmware/apps/vcmi-hotspots/vcmi.elf` with `heroMoveTime` 150, run in the log above on an image trained at error 0, reaching the menu and playing without a trap. The core-syntax audit was run: `.ai/core.md` is unchanged at 7cbc45e0, the `.ai/` change is this entry, and the active log holds 28 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+If movement is to be made faster, take the three items this profile names, in this order and with the operator's approval each time, since none was implemented. Skip the map objects' shadows behind a build switch: it is about 15 per cent of a walking window, it is the largest single item, it is reversible, and it changes only appearance. Then cache `ScalableImageInstance::dimensions()`, which is about 4 per cent for three virtual calls per image made some ninety thousand times a frame, and is safe because the value only changes when the image is scaled. Then consider the music's conversion, about 6 per cent: entry 23 deferred moving the 44,100 to 48,828 Hz conversion from SDL's windowed-sinc resampler into the driver "once it could be measured against a continuous stream", and this is that measurement, so the choice is now a real one between a cheaper linear resampler and a once-at-load conversion with its memory cost. Together they are about 25 per cent, which takes a moving frame from 94 to about 70 ms, some 14 frames a second, and that is what would make a lower `heroMoveTime` affordable without the skipping the operator saw at 60: at 14 frames a second, 120 ms a tile is two drawn frames. Do not look for a tile-cache or checksum fix, since both were measured small, and do not expect an architectural change to remove the remaining cost, which is spread across a long tail. Also still open from earlier entries: the map tiles drawn outside the viewport, the `sched_yield` in `blit_rect` and `engine_rect`, the intermittent start-up freeze, the driver's dead cursor-overlay code, and the audio FIFO still draining during walks and battles.
+
+#### Files Modified:
+
+- firmware/apps/vcmi/main.cpp
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

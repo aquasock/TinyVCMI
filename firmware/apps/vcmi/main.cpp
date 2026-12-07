@@ -54,6 +54,19 @@ static void seed_resolution()
 		"\t\"general\" : {\n"
 		"\t\t\"music\" : 88,\n"
 		"\t\t\"sound\" : 88\n"
+		"\t},\n"
+		/* The hero's walk is paced by this, not by the frame rate:
+		   MapViewController::tick advances progress by timeDelta / heroMoveTime,
+		   so a tile takes heroMoveTime of wall clock however fast frames are.
+		   The schema default is 150 and this port keeps it (core-log entry 28).
+		   60 was measured on the board and is about 1.4 tiles per presented
+		   frame at the roughly 83 ms a moving frame takes, so a tile completes
+		   without being drawn and the walk reads as skipped animation.  The
+		   value is a speed-versus-smoothness trade, not a free win; both
+		   improve only when a moving frame costs less. */
+		"\t\"adventure\" : {\n"
+		"\t\t\"heroMoveTime\" : 150,\n"
+		"\t\t\"enemyMoveTime\" : 150\n"
 		"\t}\n"
 		"}\n";
 	const char *path = "/ram/config/settings.json";
