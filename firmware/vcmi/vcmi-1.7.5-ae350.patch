@@ -660,17 +660,20 @@ index 09819e1..56f18a3 100644
 +		if(outputWidth != screen->w || outputHeight != screen->h)
 +			SDL_RenderClear(mainRenderer);
 +
-+		SDL_RenderCopy(mainRenderer, screenTexture, nullptr, nullptr);
-+		SDL_RenderFlush(mainRenderer);
 +#ifdef VCMI_TINYVCMI
-+		// TinyVCMI: the screen surface is the DDR3 page the present puts on
-+		// screen, and the present yields while it waits for the flip.  Outside
-+		// the lock, the network thread redrew the battle into that page, now
-+		// shown, in that time -- the background first, the creatures after --
-+		// and a frame without them flashed up (core-log entry 91).
++		// TinyVCMI: the cursor must be in the screen BEFORE the copy.  Since
++		// core-log entry 16 the screen is private memory the renderer copies
++		// into the page it presents, so an arrow drawn after the copy never
++		// reaches the display (it worked before only because the screen WAS
++		// the displayed page).  VCMI's software cursor saves and restores its
++		// own underlay in the screen, as on a PC, so the driver keeps none.
 +		ENGINE->cursor().saveUnderlay(screen);
 +		ENGINE->cursor().render();
++#endif
++		SDL_RenderCopy(mainRenderer, screenTexture, nullptr, nullptr);
++		SDL_RenderFlush(mainRenderer);
 +		SDL_RenderPresent(mainRenderer);
++#ifdef VCMI_TINYVCMI
 +		ENGINE->cursor().restoreUnderlay(screen);
 +#endif
 +	}

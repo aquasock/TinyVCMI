@@ -447,3 +447,36 @@ None.
 - User Test: FAIL
 
 ---
+## 16 COMMIT Unreleased 2026-12-06T17:30:02-07:00
+
+#### Coming From:
+
+Unreleased 6808f25
+
+#### Purpose:
+
+Stop the driver swapping the page VCMI draws into, so the engine's assumption that its screen still holds what it drew is true, and the adventure map stops reverting to a stale view.
+
+#### Outcome:
+
+The flicker, the stutter, the flashing tiles and the misdrawn areas are gone, and the operator reports the adventure map and the battle screen both correct on the board. The cause was the zero-copy alias, not the copy: `sdl2-tinyvcmi-zerocopy.patch` made SDL's streaming texture over the window surface's own pixels, so VCMI's screen WAS the frame page, and the driver swaps that page at every present. VCMI's map renderer keeps a `tilesUpToDate` cache and redraws only tiles it believes stale, so once the page under it changed the background it assumed was still there came from the other page, and the view snapped back to the pre-walk picture; only the tiles it did repaint were correct, which are the ones that flashed. That also explains why walking looked right, since every hero step recentres the view and forces a full redraw. The repair gives the texture memory of its own: `sdl2-tinyvcmi-zerocopy.patch` was deleted and replaced by `sdl2-tinyvcmi-privatescreen.patch`, which drops the alias and leaves `SDL_CreateRGBSurface` to allocate, and `SDL_SIMDAlloc` keeps that 32-byte aligned for the blitter because `sdl2-tinyvcmi-engineblit.patch` sets `SDL_SIMDAlignment`. With the alias gone the zero-copy skip in `SDL_RENDERCMD_COPY` no longer matches, so `SDL_RenderCopy` is a real `SDL_BlitSurface` from the private screen into the window surface, which the engine takes. The driver's present became a flip: `firmware/sdl/SDL_tinyvcmivideo.c` no longer copies the window at all, it publishes the page the renderer filled through `TV_VID_BASE`, waits for the blank, and points the window surface at the other page; the first-frame copy and the `SDL_TinyVCMIRebase` call are gone, and VCMI's own screen no longer needs rebasing because it no longer aliases either page. `firmware/vcmi/vcmi-1.7.5-ae350.patch` moves the software cursor's `saveUnderlay` and `render` ahead of `SDL_RenderCopy`, with `restoreUnderlay` after the present, because an arrow drawn after the copy would never reach the display once the screen is private memory rather than the displayed page. Two build failures of this cycle are recorded because both cost board runs. The first was mine: the rewritten present set `TV_VID_BASE` to `win_page(draw)`, but the raster scans a whole TV_VID_WIDTH x TV_VID_HEIGHT page from BASE, so the scan began at the window origin and ran off the end of the page into the memory after it; the operator saw the game pushed into the top-left with noise along the bottom, and the fix is the page base rather than the window's first pixel. The second is the trap entry 9 recorded and this session still fell into twice: `firmware/sdl/SDL_tinyvcmivideo.c` compiles into `libSDL2.a`, not into the app, so `make -C firmware/apps/vcmi` relinked against an archive thirty minutes stale and shipped a binary without the fix while the ELF's own timestamp looked current. `tools/build_sdl2.sh` must run, and the archive's timestamp compared against the driver's, before any driver change is trusted. Verified in `build/runs/up-20261206T171758/vcmi-private3.log`, built `VIDEO_CHECK=0 PROFILE_HZ=0 PROFILE_HOTSPOTS=0` so the acceptance run carries no profiler distortion: no `TVBLITFAIL`, no `TVCP` and no `window must be` line, and the operator confirmed the main menu, the adventure map with its animations, the windmill, the cursor and the battle screen all correct. Not measured: the present rate and the copy's cost, since this build has no profiler; the operator reports the hero walking a little slowly with the motion still fluid, which is the engine's own step pacing rather than a display fault and is the next thing to measure. The core-syntax audit was run: `.ai/core.md` is unchanged at 5559 bytes, the only `.ai/` change is this entry, and the active log holds 16 of 100 entries.
+
+#### Next Steps:
+
+Measure the present rate and the copy on the new path with one diagnostic run (`PROFILE_HZ=1 PROFILE_HOTSPOTS=0`), since every prior figure described a driver that copied the window and this one does not; the operator's "hero walks a little slowly" is the thing to quantify, and the fixed 90 ms `animationTime` step in `MapViewController::tick` was derived from a present rate that belongs to the old path and should be re-derived. Then delete the machinery this change made dead, in its own commit: the marks in `sdl2-tinyvcmi-dirtyblit.patch`, the alias registry and `SDL_TinyVCMIRebase` in `sdl2-tinyvcmi-doublebuffer.patch`, the driver's cursor bookkeeping (`cursor_clean`, `page_arrow`, `copy_back`), and the `TVMARK`, `TVDIRTY` and `TVPG` lines, keeping one simple post-copy check of the window. The idle cost is unaddressed: every present now copies the window even when nothing changed, so a skip-when-untouched flag set by the existing blit and fill hooks is worth having for the menu. MiSTer-VCMI's `0004` and `0005` are still unapplied and are now the natural next map work, since the reason not to touch this loop has gone. The `sched_yield` in `blit_rect` and `engine_rect` that entry 1 asked to remove is still in the build, and with the present no longer copying there is less reason to keep it. The freeze did not recur in this session and remains under monitoring with the fixed report in the image; the scripted route still needs re-deriving at 800x600, the tick-unit fix (TOOL-081) still blocks its double click, and audio is still deferred.
+
+#### Files Modified:
+
+- firmware/sdl/SDL_tinyvcmivideo.c
+- firmware/sdl/sdl2-tinyvcmi-privatescreen.patch
+- firmware/sdl/sdl2-tinyvcmi-zerocopy.patch
+- firmware/vcmi/vcmi-1.7.5-ae350.patch
+- tools/build_sdl2.sh
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

@@ -1,0 +1,20 @@
+--- a/src/render/software/SDL_render_sw.c
++++ b/src/render/software/SDL_render_sw.c
+@@ -107,6 +107,17 @@
+         return SDL_SetError("Unknown texture format");
+     }
+ 
++    /* TinyVCMI: the streaming texture gets memory of its own, in the DDR3
++       heap, and is deliberately NOT aliased over the window surface's pixels.
++       Aliasing made VCMI's screen the frame buffer page itself, and the driver
++       swaps that page at every present; VCMI's map renderer assumes its screen
++       still holds what it drew last time, so a swapped page broke that
++       assumption and the adventure map snapped back to a stale view (core-log
++       entry 16).  The texture is now private and never changes identity, and
++       SDL_RenderCopy of it into the window surface is a real copy, which the
++       engineblit patch hands to the DDR3 blitter.  SDL_SIMDAlloc keeps it
++       32-byte aligned for that blitter (SDL_SIMDAlignment is set in
++       sdl2-tinyvcmi-engineblit.patch). */
+     texture->driverdata =
+         SDL_CreateRGBSurface(0, texture->w, texture->h, bpp, Rmask, Gmask,
+                              Bmask, Amask);

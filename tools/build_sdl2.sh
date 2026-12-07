@@ -16,8 +16,8 @@
 # Fetches the release tarball if it is not already there, applies the
 # patches in firmware/sdl (RISC-V atomics as LR/SC, dynamic API off for bare
 # metal, the tinyvcmi driver's bootstrap entry, the software renderer's
-# zero-copy streaming texture and double buffer, and the surface copies and
-# keyed blits handed to the DDR3 blitter),
+# private (non-aliased) streaming texture and double buffer, and the surface
+# copies and keyed blits handed to the DDR3 blitter),
 # compiles SDL's own source list with the TinyVCMI SDL_config, and archives
 # libSDL2.a.  Nothing is written outside OUT_DIR; the tarball is not committed
 # (build/ is ignored) and the fetch is pinned to one release.
@@ -83,8 +83,8 @@ sdl=SDL2-$ver
             'bare-metal RISC-V, statically linked' src/dynapi/SDL_dynapi.h
  apply_once "$root/firmware/sdl/sdl2-tinyvcmi-bootstrap.patch" \
             'TINYVCMI_bootstrap' src/video/SDL_video.c
- apply_once "$root/firmware/sdl/sdl2-tinyvcmi-zerocopy.patch" \
-            'TinyVCMI: a streaming texture' src/render/software/SDL_render_sw.c
+ apply_once "$root/firmware/sdl/sdl2-tinyvcmi-privatescreen.patch" \
+            'deliberately NOT aliased over the window surface' src/render/software/SDL_render_sw.c
  apply_once "$root/firmware/sdl/sdl2-tinyvcmi-doublebuffer.patch" \
             'TinyVCMI: the frame'"'"'s dirty rectangles' src/render/software/SDL_render_sw.c
  apply_once "$root/firmware/sdl/sdl2-tinyvcmi-dirtyblit.patch" \

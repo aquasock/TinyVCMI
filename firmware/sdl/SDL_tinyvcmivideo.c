@@ -1210,10 +1210,9 @@ static int present_impl(_THIS, SDL_Window *window, const SDL_Rect *rects,
     engine_sync();
 
     if (!shown) {
-        /* Both pages start level, so the first interval on page 1 shows the
-           first frame rather than what was in that page before: one blit. */
-        copy_area(win_page(1), win_page(0), 0, 0, WIN_W, WIN_H);
-        tv_dcache_wbinval();
+        /* The renderer copied the first frame into page 0's window already, so
+           starting the raster here shows a finished picture; the other page is
+           black and is overwritten before it is ever shown. */
         TV_VID_BASE = (uint32_t)(uintptr_t)page[0];
         TV_VID_CTRL = 1;
         shown = 1;
@@ -1227,21 +1226,12 @@ static int present_impl(_THIS, SDL_Window *window, const SDL_Rect *rects,
         return 0;                        /* nothing was drawn: nothing to show */
     }
 
-    /* Show the page just drawn: it holds the whole frame, so the raster never
-       sees an update part drawn.  It stays on screen while the next frame is
-       drawn into the other page, because the program is pointed at that one
-       below. */
-    TV_VID_BASE = (uint32_t)(uintptr_t)page[draw];
-    flip_wait();
-
-    /* The wait yields, and VCMI presents outside its interface lock, so its
-       other threads may have drawn meanwhile -- the network thread redraws the
-       minimap and the resource bar -- into this page, now on screen.  Those
-       draws are carried over with the frame's, and must be written back
-       before the engine reads them. */
+    /* Redraws made by other threads while this frame waited belong to this
+       frame now: VCMI holds its interface mutex across the copy, so they have
+       already landed in the private screen the renderer copied from.  They are
+       still collected so the TVMARK census reports the whole frame. */
     late = clamp_rects(drawn + n, SDL_TinyVCMIDirtyRects(drawn + n, DIRTY_MAX), &late_box);
     if (late) {
-        engine_sync();
         n += late;
     }
 
@@ -1299,75 +1289,47 @@ static int present_impl(_THIS, SDL_Window *window, const SDL_Rect *rects,
                    outbox.w, outbox.h, box.x, box.y, box.w, box.h);
         }
     }
-    copy_area(win_page(1 - draw), win_page(draw), 0, 0, WIN_W, WIN_H);
+    /* The frame is already in this page.
+
+       SDL_RenderCopy from VCMI's screen texture into this window surface is a
+       real copy now that the texture has memory of its own
+       (sdl2-tinyvcmi-privatescreen.patch), and sdl2-tinyvcmi-engineblit.patch
+       hands that copy to the DDR3 blitter.  So the present has nothing to
+       copy: it publishes the page the renderer filled and points the program
+       at the other one (core-log entry 16).
+
+       What this replaces was a whole-window copy every present, and before
+       that dirty-rectangle copies whose marks described only a fraction of
+       what changed.  Both existed to bring one page level with the other
+       because VCMI drew into whichever page it had been handed; with a private
+       screen there is nothing to bring level, and the map's stale-view fault
+       goes with it. */
     if (tv_video_check) {
-        int k;
+        unsigned long all, in, out;
+        SDL_Rect outbox;
 
-        /* The marks are what a rectangle copy would carry: check those every
-           present, and the whole page on a sampled one. */
-        for (k = 0; k < n; k++) {
-            verify_rect(win_page(1 - draw), win_page(draw), &drawn[k]);
-        }
-        if (mark_sampled) {
-            const SDL_Rect whole = { 0, 0, WIN_W, WIN_H };
-            verify_rect(win_page(1 - draw), win_page(draw), &whole);
-        }
-    }
-    tv_dcache_wbinval();
-    /* Diagnostic: after the copies, do the two pages agree everywhere the frame
-       drew?  A disagreement is the copy not landing; agreement on a screen that
-       still looks wrong means the program never drew the change at all.  Only
-       small boxes are compared, which is the menu and its buttons: a full-screen
-       box is the map redrawing and costs a whole-page read.  Printed rarely and
-       through printf, since SDL_Log does not reach this board's UART and every
-       line written stalls the present behind it. */
-    if (tv_video_check && box.w > 0 && box.h > 0 &&
-        (long)box.w * (long)box.h <= 300000L) {
-        static unsigned long pg_frames, pg_bad_frames, pg_bad_px;
-        SDL_Rect d = { 0, 0, 0, 0 };
-        const unsigned long nd = page_diff(&box, NULL, &d);
-        pg_frames++;
-        if (nd) {
-            pg_bad_frames++;
-            pg_bad_px += nd;
-        }
-        if ((pg_frames % 300) == 0) {
-            printf("TVPG f=%lu nrects=%d box=%d,%d,%dx%d bad_frames=%lu bad_px=%lu last=%lu at=%d,%d\n",
-                   pg_frames, n, box.x, box.y, box.w, box.h,
-                   pg_bad_frames, pg_bad_px, nd, d.x, d.y);
-        }
+        mark_census(drawn, n, &all, &in, &out, &outbox);
+        printf("TVMARK f=%lu n=%d all=%lu in=%lu out=%lu outside=%d,%d,%dx%d box=%d,%d,%dx%d\n",
+               tv_video_frames, n, all, in, out, outbox.x, outbox.y,
+               outbox.w, outbox.h, box.x, box.y, box.w, box.h);
     }
 
-    /* The page just shown keeps its one arrow, at the position VCMI drew it:
-       the raster is reading that memory now, so it must stay.  Record it, and
-       clean the other page -- the one the program draws into next frame --
-       both at the arrow the copies just carried across and at any arrow left
-       there from two frames ago.  page[draw] is clean at that older position,
-       because it was cleaned before it was drawn into, so it is the source. */
-    if (cursor_valid) {
-        page_arrow[draw] = cursor_rect;
-        page_arrow_valid[draw] = 1;
-
-        if (page_arrow_valid[1 - draw]) {
-            copy_back(win_page(1 - draw), win_page(draw), &page_arrow[1 - draw]);
-            page_arrow_valid[1 - draw] = 0;
-        }
-        for (i = 0; i < cursor_rect.h; i++) {
-            const size_t off = (size_t)(cursor_rect.y + i) * TV_VID_STRIDE +
-                               (size_t)cursor_rect.x * 4u;
-            SDL_memcpy(win_page(1 - draw) + off,
-                       cursor_clean + (size_t)i * (size_t)cursor_rect.w * 4u,
-                       (size_t)cursor_rect.w * 4u);
-        }
-    }
-    tv_dcache_wbinval();
-
-    SDL_TinyVCMIRebase(win_page(draw), win_page(1 - draw), TV_VID_STRIDE);
-    /* SDL's window surface is made by the video core, not by
-       SDL_CreateRGBSurfaceFrom, so the rebase above does not reach it. */
+    /* Publish this page and point the program at the other one.  SDL's window
+       surface is made by the video core, so it is moved here rather than by
+       SDL_TinyVCMIRebase; VCMI's own screen no longer aliases either page, so
+       nothing else needs rebasing. */
+    /* The raster scans a whole TV_VID_WIDTH x TV_VID_HEIGHT page from BASE, so
+       BASE is the page's first pixel, not the window's: the window lives at
+       (WIN_X, WIN_Y) inside it.  Handing it win_page() started the scan at the
+       window origin and ran off the end of the page into whatever followed
+       (core-log entry 16). */
+    TV_VID_BASE = (uint32_t)(uintptr_t)page[draw];
+    flip_wait();
     window->surface->pixels = (void *)win_page(1 - draw);
     window->surface->pitch = TV_VID_STRIDE;
     draw = 1 - draw;
+    (void)i;
+    (void)late_box;
     return 0;
 }
 
