@@ -635,3 +635,34 @@ Prove the audio path with a program that writes the FIFO, because the fabric now
 - User Test: PASS
 
 ---
+## 22 COMMIT Unreleased 2026-12-06T22:05:22-07:00
+
+#### Coming From:
+
+Unreleased 3a1b13a
+
+#### Purpose:
+
+Prove the audio path entry 21 added to the fabric, by writing the I2S FIFO from a program and hearing the tone on HDMI.
+
+#### Outcome:
+
+Audio works end to end on the board: the operator heard the tone, and the unit's own counters agree. `firmware/apps/audio_test` is TinyNES's test as TinyExult carries it, retargeted to this project's register names; `firmware/include/tinyvcmi.h` gained the register block it needs. Measured in `build/runs/up-20261206T220313/audio-tone.log`, second run, over 10 seconds: `AUDIO RATE=48827.965 WANT=48828.125`, three parts per million from the bus clock over 1536 and inside the test's one-frame quantisation; `FRAMES=488311 UNDER=0 DROPS=0 MIN=4159`, so the A25 kept the 8192-pair FIFO between 4,159 pairs and nearly full for the whole tone with nothing dropped and nothing starved. The tone is 1 kHz on the left and 2 kHz on the right at about -12 dBFS, and the operator heard it on the HDMI output. That settles the one risk entry 21 carried forward: seed 9 has a single hold violation on `pix_clk`, which TOOL-083 records as the shape that can cost HDMI audio while leaving the picture clean, and on this image it costs nothing — both the picture and the audio are correct. The risk is retired for this seed and not for the design: a different placement has its own hold profile, so the gate stays. One documentation defect was found and corrected rather than copied: `i2s_out.sv`'s own header comment gives its base as `0xe8050000`, but the decode has always been `exts_addr[17] && exts_addr[16]`, which is `0xe8030000`, and that is what TinyExult's board runs use and what this tree's `ae350_sys.sv` decodes; the comment is stale in both repositories and the header block records the discrepancy instead of repeating it. The block also documents that the perf registers at `0xe8020000` are narrowed to `exts_addr[17]` alone because of this unit. What this proves is the fabric and the register bus: the transmitter's data islands, the FIFO's level and underrun counting, and the unit's frame clock. It does not prove SDL, SDL_mixer or VCMI's sound, which come next and needed this first, because a silent unit and a silent driver are indistinguishable from outside. The core-syntax audit was run: `.ai/core.md` is unchanged at 5559 bytes, the `.ai/` changes are this entry, and the active log holds 22 of 100 entries.
+
+#### Next Steps:
+
+Port the SDL audio driver, which is the next stage of the reviewed plan and the first thing that can use this path: `SDL_tinyvcmciaudio.c` and `sdl2-tinyvcmi-audio-bootstrap.patch` from TinyExult, the driver added to `tools/build_sdl2.sh`, `SDL_AUDIO_DISABLED` dropped from `SDL_config_tinyvcmi.h`, and the VCMI app linking the thread layer, as TinyExult's AUDIO-003 requires. Have the driver advertise 44,100 Hz and convert to the unit's 48,828.125 Hz itself with fixed-point linear interpolation rather than letting SDL resample, since entry 19 measured SDL's windowed-sinc resampler at 95.6 ms of the 125.5 ms a second of music costs, and `i2s_out` then stays byte-identical to the unit that just played on this board. Keep `TV_AUDIO_DEPTH` in the firmware equal to the bitstream's 8192 (TinyExult AUDIO-004), and turn VCMI's music off for that stage so only sound effects are being judged. Expect the FIFO to run dry on loads and screen changes rather than assuming it will not: nothing preempts the A25 (AE350-005) and a card read does not yield, so a main-thread stall longer than 168 ms drains it, which is a scheduling limit and not a driver fault. Also still open: the dead marking machinery the private-screen change left behind, the present copying the window even when nothing changed, MiSTer-VCMI's `0004` and `0005`, the `sched_yield` remaining in `blit_rect` and `engine_rect`, the scripted route's re-derivation at 800x600, and music.
+
+#### Files Modified:
+
+- firmware/include/tinyvcmi.h
+- firmware/apps/audio_test/main.c
+- firmware/apps/audio_test/Makefile
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

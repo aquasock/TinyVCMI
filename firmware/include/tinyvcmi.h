@@ -87,6 +87,36 @@
 #define TV_BLIT_PIX    TV_VID_REG(0x34) /* FILL: the colour */
 #define TV_BLIT_COUNT  TV_VID_REG(0x38) /* 256-bit words the last blit wrote */
 #define TV_BLIT_STRIDE TV_VID_REG(0x3c) /* {source, destination} bytes a row */
+
+/* ---------------------------------------------------------------- audio
+ * The I2S sample FIFO (fpga/ae350_ddr3/i2s_out.sv) at 0xe8030000, whose
+ * frame stream the HDMI transmitter carries in its data islands.  One
+ * sample pair is taken per frame at TV_AUDIO_RATE_HZ -- the bus clock over
+ * 1536, so 48,828.125 Hz at 75 MHz, not a nominal 48 kHz -- from a FIFO of
+ * TV_AUDIO_DEPTH pairs.  An empty FIFO underruns and is counted.  The unit's
+ * decode takes exts_addr[17] and [16] together; the perf registers sit at
+ * 0xe8020000 and are narrowed to [17] alone for exactly this reason
+ * (core-log entry 21).
+ *
+ * The base in i2s_out.sv's own header comment says 0xe8050000.  That comment
+ * is stale in both repositories: the decode has always been [17] && [16],
+ * which is 0xe8030000, and this is the address TinyExult's board runs use. */
+#define TV_AUDIO_REG(offset) (*(volatile uint32_t *)(0xe8030000u + (offset)))
+#define TV_AUDIO_ID      TV_AUDIO_REG(0x00) /* read: TV_AUDIO_ID_VALUE */
+#define TV_AUDIO_CTRL    TV_AUDIO_REG(0x04) /* bit 0 plays; write bit 1 flushes */
+#define TV_AUDIO_STATUS  TV_AUDIO_REG(0x08) /* level bits 13:0, underruns 31:16 */
+#define TV_AUDIO_DATA    TV_AUDIO_REG(0x0c) /* write: one pair, {left, right} */
+#define TV_AUDIO_FRAMES  TV_AUDIO_REG(0x10) /* read: frames sent since reset */
+#define TV_AUDIO_DROPS   TV_AUDIO_REG(0x14) /* read: writes to a full FIFO */
+#define TV_AUDIO_ID_VALUE 0x544e4131u /* "TNA1" */
+#define TV_AUDIO_ENABLE   0x1u
+#define TV_AUDIO_FLUSH    0x2u
+#define TV_AUDIO_LEVEL(s) ((s) & 0x3fffu) /* 14 bits: the depth is 8192 pairs */
+#define TV_AUDIO_UNDERRUNS(s) ((s) >> 16)
+#define TV_AUDIO_DEPTH    8192u /* 168 ms at TV_AUDIO_RATE_HZ */
+#define TV_AUDIO_RATE_HZ  48828u /* 75000000 / 1536 */
+#define TV_AUDIO_RATE_NUM 75000000u
+#define TV_AUDIO_RATE_DEN 1536u
 /* BUSY rises in the write that starts the blit and falls once its last write
  * is in the DDR3; DONE then holds until the next start. */
 #define TV_BLIT_STATUS_BUSY 0x01u
