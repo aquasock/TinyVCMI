@@ -25,9 +25,8 @@ module tb_blit8;
     reg  [15:0]  width = 16'd0, height = 16'd0;
     reg  [2:0]   op = 3'd0;
     reg  [31:0]  fill_pix = 32'd0, key_pix = 32'd0;
-    reg          pal_we = 1'b0;
-    reg  [7:0]   pal_addr = 8'd0;
-    reg  [23:0]  pal_data = 24'd0;
+    reg  [24:0]  pal_px = 25'd12000;      // the table's first 256-bit word
+    reg          pal_reload = 1'b0;
     wire         ack_tog, busy, done;
     wire [31:0]  words, clocks;
     wire         d_valid, d_we;
@@ -44,7 +43,7 @@ module tb_blit8;
         .dst_stride(dst_stride), .src_stride(src_stride),
         .width(width), .height(height),
         .op(op), .fill_pix(fill_pix), .key_pix(key_pix),
-        .pal_we(pal_we), .pal_addr(pal_addr), .pal_data(pal_data),
+        .pal_px(pal_px), .pal_reload(pal_reload),
         .busy(busy), .done(done), .words(words), .clocks(clocks),
         .d_valid(d_valid), .d_ready(d_ready), .d_we(d_we), .d_addr(d_addr),
         .d_wdata(d_wdata), .d_wmask(d_wmask),
@@ -55,7 +54,8 @@ module tb_blit8;
     reg [255:0] dst_old [0:1023];
     reg [31:0]  now_ [0:1023];
     integer t_off, t_j;
-    reg [23:0]  pal [0:255];
+    reg [31:0]  pal [0:255];
+    localparam integer PAL_W = 12000;     // where the table lives in the DDR3
     integer lat = 3;
     integer rd_left = 0;
     reg [24:0] rd_addr = 25'd0;
@@ -158,10 +158,10 @@ module tb_blit8;
                         r = rel / 100000;
                         c = rel % 100000;
                         b = bget(sp + r*ss + c);
-                        if (o == 3'd4 && pal[b] == key_pix[23:0])
-                            ; // keyed: keeps the old bytes
+                        if (o == 3'd4 && pal[b][31:24] == 8'd0)
+                            ; // transparent entry: keeps the old bytes
                         else
-                            want[32*lane +: 32] = {8'hff, pal[b]};
+                            want[32*lane +: 32] = pal[b];
                     end
                 end
                 if (mem[now_[k]] !== want) begin
@@ -211,14 +211,23 @@ module tb_blit8;
             for (t_j = 0; t_j < 32; t_j = t_j + 1)
                 mem[i][8*t_j +: 8] = 8'((i * 31 + t_j * 17) & 255);
         end
+        // The table: opaque entries, a transparent one, and a pair that
+        // shares its colour and differs only in alpha -- a run that keyed on
+        // the colour would drop both of that pair and fail here.
         for (i = 0; i < 256; i = i + 1) begin
-            pal[i] = {8'(i * 7), 8'(i ^ 8'h5a), 8'(i * 13)};
-            @(negedge clk);
-            pal_we <= 1'b1; pal_addr <= i[7:0]; pal_data <= pal[i];
+            pal[i] = {8'hff, 8'(i * 7), 8'(i ^ 8'h5a), 8'(i * 13)};
+            if (i == 3)
+                pal[i] = {8'h00, 8'h11, 8'h22, 8'h33};       // transparent
+            // 7 is the key: the driver marks it transparent.  9 is an ordinary
+            // opaque entry that happens to share its colour, which Heroes 3
+            // palettes do constantly.  Keying on the colour would drop both.
+            if (i == 7)
+                pal[i] = {8'h00, 8'h12, 8'h34, 8'h56};
+            if (i == 9)
+                pal[i] = {8'hff, 8'h12, 8'h34, 8'h56};
+            mem[PAL_W + (i >> 3)][32*(i & 7) +: 32] = pal[i];
         end
-        @(negedge clk);
-        pal_we <= 1'b0;
-        key_pix <= 32'hff_005a_00;             // pal[0]
+        key_pix <= pal[7];
         repeat (4) @(negedge clk);
         rst = 1'b0;
         repeat (4) @(negedge clk);
@@ -238,6 +247,12 @@ module tb_blit8;
         run8(3'd3, 8192, 64, 72, 37, 32, 4, "overlap, dst+0");
         run8(3'd3, 8195, 79, 72, 37, 32, 4, "overlap, dst+3 src 79");
         run8(3'd4, 8195, 79, 72, 37, 32, 4, "overlap keyed");
+        // The key and the entry that shares its colour, side by side.  Alpha
+        // keying drops the first and writes the second; keying on the colour
+        // drops both, so this case fails on a colour compare.
+        for (i = 0; i < 16; i = i + 1)
+            bput(200 + i, (i == 7) ? 8'd9 : 8'((i == 3) ? 7 : 9));
+        run8(3'd4, 8192, 200, 8, 8, 16, 1, "key and its twin");
         run8(3'd3, 8195, 79, 72, 37, 32, 1, "1 row of it");
         run8(3'd3, 8195, 79, 72, 37, 32, 2, "2 rows of it");
         run8(3'd3, 8195, 79, 72, 37, 32, 3, "3 rows of it");

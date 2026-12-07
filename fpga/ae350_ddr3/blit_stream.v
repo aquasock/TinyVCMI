@@ -81,13 +81,15 @@ module blit_stream #(
     output reg  [31:0]   words = 32'd0,   // 256-bit writes the port took
     output reg  [31:0]   clocks = 32'd0,
 
-    // The palette for an 8-bit source (ops 3 and 4).  Written on this clock,
-    // one entry a write: pal_addr the index, pal_data 0xRRGGBB.  A write and
-    // the blit that uses it come from the same program in order, and this
-    // clock is the one the engine runs on, so no crossing is needed.
-    input  wire          pal_we = 1'b0,
-    input  wire [7:0]    pal_addr = 8'd0,
-    input  wire [23:0]   pal_data = 24'd0,
+    // The palette an 8-bit source (ops 3 and 4) needs, named by its first
+    // 256-bit word in the DDR3: 256 entries of 32-bit ARGB, 1 KiB, entry i at
+    // byte lane i%8 of word i/8.  The engine reads the table itself before
+    // the first row, so no bus-domain value crosses into this clock and a
+    // palette change costs no register writes.  pal_reload forces the read
+    // when the same address holds a different table, which SDL signals with
+    // its palette version.
+    input  wire [AW-1:0] pal_px = {AW{1'b0}},
+    input  wire          pal_reload = 1'b0,
 
     // ddr3_arb's b_ port
     output reg           d_valid = 1'b0,
@@ -130,30 +132,65 @@ module blit_stream #(
         end
     endfunction
 
-    // The palette an 8-bit source's indices select, 256 entries of
-    // 0xRRGGBB.  Read combinationally by the expansion below; Yosys maps it
-    // to distributed RAM, about 6 kbit.
-    reg [23:0] pal_mem [0:255];
-    always @(posedge clk)
-        if (pal_we)
-            pal_mem[pal_addr] <= pal_data;
+    // ---- the palette -----------------------------------------------------
+    // One 256-bit write covers eight destination pixels, so eight entries are
+    // wanted in the same clock, and a block RAM offers one read port: the
+    // table is kept eight times over and lane i reads copy i.  Every copy
+    // holds all 256 entries, so any lane can name any entry.  A load writes
+    // all eight together, one entry a clock, 256 clocks for the table; that
+    // is why they stay identical.
+    reg        pw_en = 1'b0;
+    reg [7:0]  pw_ad = 8'd0;
+    reg [31:0] pw_dt = 32'd0;
+    wire [63:0] pal_rad;                  // one index a lane
+    wire [255:0] pal_rgb;                 // their colours
 
-    // Eight source bytes into eight ARGB pixels, alpha opaque.  For a keyed
-    // run the caller passes the key as the RGB of the palette entry the
-    // source index maps to, and the existing keymask below then leaves those
-    // lanes alone, so nothing extra is needed for keying.
-    function [255:0] expand8(input [63:0] bytes);
+    genvar pi;
+    generate
+        for (pi = 0; pi < 8; pi = pi + 1) begin : pal
+            reg [31:0] mem [0:255];
+            always @(posedge clk)
+                if (pw_en)
+                    mem[pw_ad] <= pw_dt;
+            assign pal_rgb[32*pi +: 32] = mem[pal_rad[8*pi +: 8]];
+        end
+    endgenerate
+
+    // Eight lanes' masks for a keyed 8-bit run: an entry with alpha 0 leaves
+    // its lane alone.  SDL's 1-to-4 key blit compares the source *index* with
+    // the key, and Heroes 3 palettes repeat colours, so keying on the looked-up
+    // colour would also drop entries that merely share it; the driver sets the
+    // key entry's alpha to 0 instead, which is both correct and eight bits
+    // wide rather than twenty-four.
+    function [31:0] alphamask(input [255:0] w);
         integer i;
         begin
             for (i = 0; i < 8; i = i + 1)
-                expand8[32*i +: 32] = {8'hff, pal_mem[bytes[8*i +: 8]]};
+                alphamask[4*i +: 4] = (w[32*i + 24 +: 8] == 8'd0) ? 4'hf : 4'h0;
         end
     endfunction
+
+    // ---- loading the palette from the DDR3 -------------------------------
+    // Before its first row an 8-bit blit reads the table's 32 words through
+    // the same port and writes them in, unless the last table it loaded is
+    // the same address and no reload was asked for.  pl_left counts the words
+    // still to read, pl_idx the entries still to write.
+    reg          pl_run = 1'b0, pl_have = 1'b0;
+    reg          pl_wait = 1'b0, pl_wr = 1'b0;
+    reg [5:0]    pl_left = 6'd0;
+    reg [AW-1:0] pl_px = {AW{1'b0}}, pl_cur = {AW{1'b0}}, pl_base = {AW{1'b0}};
+    reg [255:0]  pl_word = 256'd0;
+    reg [7:0]    pl_idx = 8'd0;
+    wire [8:0]   pl_entry = {1'b0, pl_idx[2:0], 5'b0};
 
     // ---- the request toggle, into pclk -----------------------------------
     (* async_reg = "true" *) reg [1:0] req_s = 2'b00;
     always @(posedge clk) req_s <= {req_s[0], req_tog};
     wire go = !busy && (req_s[1] != ack_tog);
+
+    // Whether this blit must read the palette first.
+    wire pal_need = ((op == 3'd3) || (op == 3'd4)) &&
+                    (pal_reload || !pl_have || (pal_px != pl_cur));
 
     // ---- the descriptor, latched at the start ----------------------------
     reg          fill_q = 1'b0, key_q = 1'b0;
@@ -267,8 +304,15 @@ module blit_stream #(
     wire [511:0] b8_win  = {hd, b8_cur};
     wire [511:0] b8_sh   = b8_win >> {b8_off, 3'b000};
     wire [63:0]  b8_sel  = b8_sh[63:0];
+    assign pal_rad = b8_sel;              // the eight indices a word expands
     wire [255:0] w_data  = fill_q  ? {8{fpix}} :
-                           bpp8_q  ? expand8(b8_sel) : hd;
+                           bpp8_q  ? pal_rgb : hd;
+    // A lane is left alone when it is outside the row, or, for a keyed 8-bit
+    // run, when its palette entry is transparent.
+    wire [31:0]  w_mask  = (w_first   ? m_first : 32'd0)
+                         | (w_at_last ? m_last  : 32'd0)
+                         | (key_q ? (bpp8_q ? alphamask(pal_rgb)
+                                            : keymask(w_data, kpix)) : 32'd0);
     // Ready to write: a 32-bit op needs the head, an 8-bit one needs its
     // current source word and, when the group crosses into the next word, the
     // head as well -- except on the row's last write.  There the group may
@@ -285,14 +329,19 @@ module blit_stream #(
 
     wire w_ok = w_run && !wtake && !wtake_q &&
                 (fill_q || (bpp8_q ? b8_ready : hd_v));
-    wire r_ok = !fill_q && r_run && !rtake && !rtake_q && room;
+    // The load asks for one word at a time and waits for it, so its reads
+    // need no FIFO room; a row's reads do.
+    wire pl_rd = pl_run && !pl_wait && !pl_wr && !rtake && !rtake_q;
+    wire r_ok = !fill_q && (pl_run ? pl_rd : (r_run && !rtake && !rtake_q && room));
 
     wire hd_load = (!hd_v || pop_q) && !q_empty;
 
     // A returned word always has a slot (`room`), and this array is written
     // in its own block so it can be inferred as a RAM.
+    // A word the palette load asked for goes to the palette, not the FIFO.
+    wire q_put = d_rvalid && !pl_run;
     always @(posedge clk)
-        if (d_rvalid)
+        if (q_put)
             q_mem[q_wp[QA-1:0]] <= d_rdata;
 
     always @(posedge clk) begin
@@ -301,7 +350,7 @@ module blit_stream #(
         wtake_q <= wtake;
         rtake_q <= rtake;
 
-        if (d_rvalid)
+        if (q_put)
             q_wp <= q_wp + 1'b1;
         if (hd_load) begin
             hd   <= q_mem[q_rp[QA-1:0]];
@@ -310,7 +359,9 @@ module blit_stream #(
         end else if (pop_q)
             hd_v <= 1'b0;
 
-        pipe_q <= pipe_q + {{(QA+1){1'b0}}, rtake_q} - {{(QA+1){1'b0}}, pop_q};
+        // A load read takes no FIFO slot, so it is not counted here.
+        pipe_q <= pipe_q + {{(QA+1){1'b0}}, (rtake_q && !pl_run)}
+                         - {{(QA+1){1'b0}}, pop_q};
 
         if (go) begin
             ack_tog <= (width == 16'd0 || height == 16'd0) ? ~ack_tog : ack_tog;
@@ -337,7 +388,17 @@ module blit_stream #(
             kpix    <= key_pix;
             r_rows  <= height;
             r_lastrow <= (height == 16'd1);
-            r_setup <= (op != 3'd1);
+            // An 8-bit blit reads its palette first; the rows wait for it.
+            // The load is skipped when the table at this address is the one
+            // already in the copies, unless the descriptor asks for a reload.
+            pl_base  <= pal_px;
+            pl_px    <= pal_px;
+            pl_left  <= 6'd32;
+            pl_wait  <= 1'b0;
+            pl_wr    <= 1'b0;
+            pl_idx   <= 8'd0;
+            pl_run   <= pal_need;
+            r_setup <= (op != 3'd1) && !pal_need;
             r_sp    <= src_px;
             r_dp    <= dst_px;
             r_run   <= 1'b0;
@@ -356,14 +417,14 @@ module blit_stream #(
             if (free_now) begin
                 d_valid <= w_ok || r_ok;
                 d_we    <= w_ok;
-                d_addr  <= w_ok ? w_addr : r_addr;
+                d_addr  <= w_ok ? w_addr : (pl_run ? pl_px : r_addr);
                 d_wdata <= w_data;
                 // a mask bit of 1 keeps the byte the DDR3 holds
 `ifdef MUT_NOEDGE
-                d_wmask <= (key_q ? keymask(w_data, kpix) : 32'd0);
+                d_wmask <= (key_q ? (bpp8_q ? alphamask(pal_rgb)
+                                            : keymask(w_data, kpix)) : 32'd0);
 `else
-                d_wmask <= (w_first ? m_first : 32'd0) | (w_at_last ? m_last : 32'd0)
-                         | (key_q ? keymask(w_data, kpix) : 32'd0);
+                d_wmask <= w_mask;
 `endif
             end
 
@@ -374,7 +435,7 @@ module blit_stream #(
                 r_addr    <= r_addr0;
                 r_left    <= r_left0;
                 r_at_last <= (r_left0 == 14'd0);
-            end else if (rtake_q) begin
+            end else if (rtake_q && !pl_run) begin
                 if (!r_at_last) begin
                     r_addr    <= r_addr + 1'b1;
                     r_left    <= r_left - 1'b1;
@@ -465,6 +526,40 @@ module blit_stream #(
         end else
             d_valid <= 1'b0;
 
+        // ---- the palette load ---------------------------------------
+        // One word at a time: ask for it, take it when it returns, write its
+        // eight entries, then ask for the next.  It runs before the first
+        // row, so nothing else is using the port or the table.
+        if (pl_run && !go) begin
+            if (pl_wait) begin
+                if (d_rvalid) begin
+                    pl_wait <= 1'b0;
+                    pl_word <= d_rdata;
+                    pl_wr   <= 1'b1;
+                    // pl_idx keeps counting across words: the table address
+                    // is the entry's own index, not its lane within a word.
+                end
+            end else if (pl_wr) begin
+                pw_en <= 1'b1;
+                pw_ad <= pl_idx;
+                pw_dt <= pl_word[pl_entry +: 32];
+                pl_idx <= pl_idx + 8'd1;
+                pl_wr  <= (pl_idx[2:0] != 3'd7);
+                if (pl_idx[2:0] == 3'd7 && pl_left == 6'd0) begin
+                    pl_run  <= 1'b0;
+                    pl_have <= 1'b1;
+                    pl_cur  <= pl_base;
+                    r_setup <= (op != 3'd1);
+                end
+            end else if (rtake) begin
+                pl_px   <= pl_px + 1'b1;
+                pl_left <= pl_left - 1'b1;
+                pl_wait <= 1'b1;
+            end
+        end else begin
+            pw_en <= 1'b0;
+        end
+
         if (rst) begin
             busy <= 1'b0; done <= 1'b0; d_valid <= 1'b0; d_we <= 1'b0;
             ack_tog <= req_s[1];
@@ -474,6 +569,7 @@ module blit_stream #(
             hd_v <= 1'b0;
             q_wp <= {(QA+1){1'b0}}; q_rp <= {(QA+1){1'b0}};
             words <= 32'd0; clocks <= 32'd0;
+            pl_run <= 1'b0; pl_wait <= 1'b0; pl_wr <= 1'b0; pw_en <= 1'b0;
         end
     end
 

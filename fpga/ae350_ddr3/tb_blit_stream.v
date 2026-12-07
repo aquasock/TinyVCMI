@@ -47,10 +47,10 @@ module tb_blit_stream;
     reg  [31:0]  fill_pix = 32'hff204060;
     reg  [31:0]  key_pix  = 32'h00123456;
     // the 8-bit source's palette, and its write port
-    reg          pal_we = 1'b0;
-    reg  [7:0]   pal_addr = 8'd0;
-    reg  [23:0]  pal_data = 24'd0;
-    reg  [23:0]  pal [0:255];
+    localparam integer PAL_W = 200000;    // where the table lives in the array
+    reg  [24:0]  pal_px = PAL_W;
+    reg          pal_reload = 1'b0;
+    reg  [31:0]  pal [0:255];
     wire         ack_tog, busy, done;
     wire [31:0]  words, clocks;
 
@@ -69,7 +69,7 @@ module tb_blit_stream;
         .dst_stride(dst_stride), .src_stride(src_stride),
         .width(width), .height(height),
         .op(op), .fill_pix(fill_pix), .key_pix(key_pix),
-        .pal_we(pal_we), .pal_addr(pal_addr), .pal_data(pal_data),
+        .pal_px(pal_px), .pal_reload(pal_reload),
         .busy(busy), .done(done), .words(words), .clocks(clocks),
         .d_valid(d_valid), .d_ready(d_ready), .d_we(d_we), .d_addr(d_addr),
         .d_wdata(d_wdata), .d_wmask(d_wmask),
@@ -108,7 +108,10 @@ module tb_blit_stream;
                         if (!d_wmask[b]) wtmp[8*b +: 8] = d_wdata[8*b +: 8];
                     arr[d_addr] <= wtmp;
                 end else begin
-                    if (d_addr < rlo || d_addr >= rhi) begin
+                    // The palette load reads its 32 words where the table
+                    // sits; every other read must be inside the run's window.
+                    if ((d_addr < rlo || d_addr >= rhi) &&
+                        !(d_addr >= PAL_W && d_addr < PAL_W + 32)) begin
                         $display("FAIL  a read of word %0d, outside %0d..%0d", d_addr, rlo, rhi - 1);
                         $finish;
                     end
@@ -255,16 +258,20 @@ module tb_blit_stream;
         end
     endfunction
 
+    // The table goes into the DDR3 once and the descriptor names it; the
+    // engine reads it itself.  7 is the key, transparent; 9 is opaque and
+    // shares its colour, so a colour-keyed run would drop it too.
     task load_pal;
         integer i;
         begin
             for (i = 0; i < 256; i = i + 1) begin
-                pal[i] = {8'(i * 7), 8'(i ^ 8'h5a), 8'(i * 13)};
-                @(negedge clk);
-                pal_we <= 1'b1; pal_addr <= i[7:0]; pal_data <= pal[i];
+                pal[i] = {8'hff, 8'(i * 7), 8'(i ^ 8'h5a), 8'(i * 13)};
+                if (i == 7)
+                    pal[i] = {8'h00, 8'h12, 8'h34, 8'h56};
+                if (i == 9)
+                    pal[i] = {8'hff, 8'h12, 8'h34, 8'h56};
+                arr[PAL_W + (i >> 3)][32*(i & 7) +: 32] = pal[i];
             end
-            @(negedge clk);
-            pal_we <= 1'b0;
         end
     endtask
 
@@ -298,10 +305,10 @@ module tb_blit_stream;
                     want_words = want_words + (((dp + r * ds) % 8 + w - 1) / 8) + 1;
                 for (c = 0; c < w; c = c + 1) begin
                     sb = getb(spx + r * ss + c);
-                    if (o == 3'd4 && pal[sb] == key_pix[23:0])
+                    if (o == 3'd4 && pal[sb][31:24] == 8'd0)
                         nkey = nkey + 1;
                     else
-                        putp(dp + r * ds + c, {8'hff, pal[sb]});
+                        putp(dp + r * ds + c, pal[sb]);
                 end
             end
             if (w == 0) want_words = 0;
@@ -414,7 +421,7 @@ module tb_blit_stream;
         // the source byte's own offset are varied independently, which is the
         // case that needs the two-word window.
         load_pal;
-        key_pix <= {8'h00, pal[0]};
+        key_pix <= pal[7];
         for (i = 0; i < 8; i = i + 1) begin
             setup(16384, 3'd0);
             plant_key(2048, 8'd0);
