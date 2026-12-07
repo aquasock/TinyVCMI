@@ -46,6 +46,11 @@ module tb_blit_stream;
     reg  [2:0]   op = 3'd0;
     reg  [31:0]  fill_pix = 32'hff204060;
     reg  [31:0]  key_pix  = 32'h00123456;
+    // the 8-bit source's palette, and its write port
+    reg          pal_we = 1'b0;
+    reg  [7:0]   pal_addr = 8'd0;
+    reg  [23:0]  pal_data = 24'd0;
+    reg  [23:0]  pal [0:255];
     wire         ack_tog, busy, done;
     wire [31:0]  words, clocks;
 
@@ -64,6 +69,7 @@ module tb_blit_stream;
         .dst_stride(dst_stride), .src_stride(src_stride),
         .width(width), .height(height),
         .op(op), .fill_pix(fill_pix), .key_pix(key_pix),
+        .pal_we(pal_we), .pal_addr(pal_addr), .pal_data(pal_data),
         .busy(busy), .done(done), .words(words), .clocks(clocks),
         .d_valid(d_valid), .d_ready(d_ready), .d_we(d_we), .d_addr(d_addr),
         .d_wdata(d_wdata), .d_wmask(d_wmask),
@@ -143,6 +149,7 @@ module tb_blit_stream;
 
     // ---- one blit ---------------------------------------------------------
     integer k, m, r, c, bad, first, nkey, tkey, tests, fails, want_words, guard;
+    integer i;
     integer lim;
     reg [31:0] sp, pv;
     real    ppc;
@@ -213,6 +220,13 @@ module tb_blit_stream;
                 end
             if (guard >= 4000000) bad = bad + 1;
             if (words != want_words) bad = bad + 1;
+            // Every word the read side took must have been popped: a row that
+            // leaves one behind still draws correctly and corrupts the next.
+            if (dut.q_cnt !== 0 || dut.pipe_q !== 0) begin
+                bad = bad + 1;
+                $display("  %0s: FIFO not drained, q_cnt %0d pipe_q %0d",
+                         name, dut.q_cnt, dut.pipe_q);
+            end
             ppc = 8.0 * words / (clocks + 1);
             tests = tests + 1;
             if (bad) begin
@@ -227,6 +241,106 @@ module tb_blit_stream;
                 if (fails >= 6) begin
                     $display("FAIL  blit_stream: stopped at %0d wrong rectangles", fails);
                     $finish;
+                end
+            end
+        end
+    endtask
+
+    // a byte of the reference, for an 8-bit source
+    function [7:0] getb(input integer p);
+        reg [255:0] t;
+        begin
+            t = exp_m[p >> 5];
+            getb = t[8*(p & 31) +: 8];
+        end
+    endfunction
+
+    task load_pal;
+        integer i;
+        begin
+            for (i = 0; i < 256; i = i + 1) begin
+                pal[i] = {8'(i * 7), 8'(i ^ 8'h5a), 8'(i * 13)};
+                @(negedge clk);
+                pal_we <= 1'b1; pal_addr <= i[7:0]; pal_data <= pal[i];
+            end
+            @(negedge clk);
+            pal_we <= 1'b0;
+        end
+    endtask
+
+    // Set every third source byte to a chosen index, so a keyed run really
+    // meets pixels to leave alone.
+    task plant_key(input integer words_used, input [7:0] idx);
+        integer p;
+        reg [255:0] t;
+        begin
+            for (p = 0; p < words_used * 32; p = p + 3) begin
+                t = exp_m[p >> 5];
+                t[8*(p & 31) +: 8] = idx;
+                exp_m[p >> 5] = t;
+                arr[p >> 5] = t;
+            end
+        end
+    endtask
+
+    // An 8-bit source's reference: the destination pixel a source byte expands
+    // to, or, for a keyed run, that it is left alone because the palette colour
+    // it maps to is the key.  The source and destination windows never overlap,
+    // so the source read here is the source the engine reads.
+    reg [7:0] sb;
+    task blit8(input [2:0] o, input [27:0] dp, input [27:0] spx,
+               input [13:0] ds, input [13:0] ss, input [15:0] w, input [15:0] h,
+               input [8*12-1:0] name);
+        begin
+            nkey = 0; want_words = 0;
+            for (r = 0; r < h; r = r + 1) begin
+                if (w != 0)
+                    want_words = want_words + (((dp + r * ds) % 8 + w - 1) / 8) + 1;
+                for (c = 0; c < w; c = c + 1) begin
+                    sb = getb(spx + r * ss + c);
+                    if (o == 3'd4 && pal[sb] == key_pix[23:0])
+                        nkey = nkey + 1;
+                    else
+                        putp(dp + r * ds + c, {8'hff, pal[sb]});
+                end
+            end
+            if (w == 0) want_words = 0;
+            tkey = tkey + nkey;
+
+            @(posedge bclk);
+            op <= o; dst_px <= dp; src_px <= spx;
+            dst_stride <= ds; src_stride <= ss; width <= w; height <= h;
+            @(posedge bclk);
+            req_tog <= ~req_tog;
+            @(posedge bclk);
+            guard = 0;
+            while (ack_tog != req_tog && guard < 4000000) begin
+                @(posedge bclk); guard = guard + 1;
+            end
+            repeat (2) @(posedge clk);
+
+            bad = 0; first = -1;
+            for (k = wlo; k < whi; k = k + 1)
+                if (arr[k] !== exp_m[k]) begin
+                    if (first < 0) first = k;
+                    bad = bad + 1;
+                end
+            if (guard >= 4000000) bad = bad + 1;
+            if (words != want_words) bad = bad + 1;
+            if (dut.q_cnt !== 0 || dut.pipe_q !== 0) begin
+                bad = bad + 1;
+                $display("  %0s: FIFO not drained, q_cnt %0d pipe_q %0d",
+                         name, dut.q_cnt, dut.pipe_q);
+            end
+            tests = tests + 1;
+            if (bad) begin
+                fails = fails + 1;
+                if (fails <= 6) begin
+                    $display("  %0s: dst %0d src %0d stride %0d/%0d %0dx%0d: %0d bad words (first %0d), %0d writes want %0d%0s",
+                             name, dp, spx, ds, ss, w, h, bad, first, words, want_words,
+                             guard >= 4000000 ? ", NEVER FINISHED" : "");
+                    if (first >= 0)
+                        $display("      word %0d: got  %064x\n               want %064x", first, arr[first], exp_m[first]);
                 end
             end
         end
@@ -293,6 +407,31 @@ module tb_blit_stream;
         blit(3'd1, 28'd131072 * 8, 28'd0, 14'd1280, 14'd1280, 16'd1280, 16'd720, "page fill");
         $display("  page fill 1280x720, port free 1 in 2: %0d words in %0d clocks, %.2f px/clk",
                  words, clocks, ppc);
+
+        // ---- the 8-bit source ops ------------------------------------
+        // An 8-bit source's bytes live in words 0..8191, the destination in
+        // 8192 up.  The offset of the destination pixel within its word and
+        // the source byte's own offset are varied independently, which is the
+        // case that needs the two-word window.
+        load_pal;
+        key_pix <= {8'h00, pal[0]};
+        for (i = 0; i < 8; i = i + 1) begin
+            setup(16384, 3'd0);
+            plant_key(2048, 8'd0);
+            wlo = 8192; whi = 16384; rlo = 0; rhi = 8192;
+            blit8(3'd3, 28'd65536 + i, 28'd64 + i * 5, 14'd72, 14'd37,
+                  16'd32, 16'd4, "b8 opaque");
+            blit8(3'd4, 28'd65536 + i, 28'd64 + i * 5, 14'd72, 14'd37,
+                  16'd32, 16'd4, "b8 keyed");
+        end
+        // wider and taller, and a single row
+        setup(16384, 3'd0);
+        plant_key(2048, 8'd0);
+        wlo = 8192; whi = 16384; rlo = 0; rhi = 8192;
+        blit8(3'd3, 28'd65539, 28'd131, 14'd320, 14'd301, 16'd300, 16'd6, "b8 wide");
+        blit8(3'd4, 28'd65543, 28'd131, 14'd320, 14'd301, 16'd300, 16'd6, "b8 wide keyed");
+        blit8(3'd3, 28'd65536, 28'd64, 14'd8, 14'd8, 16'd1, 16'd1, "b8 one pixel");
+        blit8(3'd3, 28'd65537, 28'd65, 14'd8, 14'd8, 16'd7, 16'd1, "b8 one row, odd");
 
         if (tkey == 0) begin
             $display("  the keyed runs met NO key pixels -- vacuous");
