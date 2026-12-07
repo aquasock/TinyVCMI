@@ -480,3 +480,32 @@ Measure the present rate and the copy on the new path with one diagnostic run (`
 - User Test: PASS
 
 ---
+## 17 COMMIT Unreleased 2026-12-06T17:49:37-07:00
+
+#### Coming From:
+
+Unreleased 68ece32
+
+#### Purpose:
+
+Record the first long acceptance session on the private-screen build, and retire the log's correlation between thread 9's exit and the game-start freeze.
+
+#### Outcome:
+
+The private-screen build ran thirty minutes to its own timeout with the operator playing, and the log shows the whole route succeeding: `Map loaded!`, `Gamestate initialized!`, the five players' environments prepared, `Opening BattleAI`, and a `Music/Win Battle` line, so the operator reached the map, entered a battle and won it. `build/runs/up-20261206T171758/vcmi-private3.log` is 173 lines and carries no `TVBLITFAIL`, no `TVCP` and no `window must be` line, and the run ended only because `tang_ae350run` reached its 1800 s limit while the program was still present. The finding that matters for diagnosis is a counter-example to entry 7. That entry recorded that "thread 9 exiting with seven left on the ring was seen in the profiler-off run that did freeze" and treated the shape as a correlate worth watching; this run has exactly that shape, `TVTHR exit 9@4a7ecfe8 live=7 held=0` at `Gamestate initialized!`, four lines before the player environments are prepared, and the game did not freeze: the map, the hero, the battle and its ending all completed after it, with four card reads still logged behind the exit and no thread created afterwards. So an AI or battle thread exiting at game start with seven threads left is ordinary teardown and must not be read as the freeze's signature; what distinguishes a freeze remains what entry 14 established, a wait whose `waited=` keeps climbing, and this session's threads never had one because there was no freeze to show. A second, smaller observation is that thread 4 also exited during the load at `live=3`, which is the loader's own thread finishing, so thread churn during start-up is normal twice over. The operator's report of this session is that the flicker, the stutter, the flashing tiles and the misdrawn areas are all gone, the windmill is correct, the battle screen is perfect, and the only remaining complaint is that the hero walks slowly with the motion still fluid; that is a pacing question rather than a display fault and belongs to the measurement entry 16 asked for. No file changed this cycle, so the outcome is evidence and a correction rather than code. The core-syntax audit was run: `.ai/core.md` is unchanged at 5559 bytes, the only `.ai/` change is this entry, and the active log holds 17 of 100 entries.
+
+#### Next Steps:
+
+Take the measurement entry 16 asked for on the new path, since the display is settled and the remaining complaint is speed: one `PROFILE_HZ=1 PROFILE_HOTSPOTS=0` run played into a battle gives the present rate, the copy's cost and the hotspot distribution, and the fixed 90 ms `animationTime` step should then be re-derived because it was tuned to a present rate that belonged to the copying driver. That same run answers the audio question the operator asked, how much of the A25 is free during a battle, at least as a share of time by function. Do not reintroduce a thread-exit signature as freeze evidence; if the freeze returns, read the fixed report's `from=` and `waited=` fields, and treat a wait that keeps climbing as the only signal. The audio plan is being reviewed separately and no audio work is authorised by this entry. Also still open: the dead marking machinery the private-screen change left behind, the idle-cost copy that runs even when nothing changed, MiSTer-VCMI's `0004` and `0005`, the `sched_yield` in the blitter waits, and audio.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: PASS
+
+---
