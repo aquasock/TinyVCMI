@@ -925,3 +925,33 @@ The natural next fabric step is the one the consultant ranked first and this cyc
 - User Test: PASS
 
 ---
+
+## 31 COMMIT Unreleased 2026-12-07T13:55:40-07:00
+
+#### Coming From:
+
+Unreleased 7edd7f2
+
+#### Purpose:
+
+Find the cause of the audio dropouts the operator heard every five to ten seconds after entry 30, which entry 30 recorded as pre-existing underruns rather than explaining.
+
+#### Outcome:
+
+The dropouts were caused by the profiled build used to measure them, not by the audio unit, and they do not occur in the shipping configuration. Entry 30's deployed test binary was built `PROFILE_HZ=250 PROFILE_HOTSPOTS=1`, and its own log contains the evidence: across `build/runs/up-20261207T133336/vcmi-rate.log` the FIFO starves about 240 ms in each 10 s window once the map is drawing, which at 13 presents a second is one gap every five to ten seconds, and window 24's `TVPH` shows `inmax=262`, a single present taking 262 ms against the FIFO's 186 ms reserve at 44,100 Hz. Entry 20 had already measured that build's own diagnostic cost, 344 ms of UART transmit every window with the hotspot table on, and entry 19 recorded that the kilohertz table walk evicts the D-cache the present copy depends on, so the dump both occupies the main thread and perturbs the work being timed. The confirmation is the shipping build: `vcmi-rate-noprof.elf`, built `PROFILE_HZ=0`, the same source and the same bitstream, deployed in `build/runs/up-20261207T134532/noprof.log`, reaching the menu in 95.8 s with no trap and no profiler output at all, and the operator reports hearing no underruns. Nothing in the fabric or the driver changed between the two runs, so the fix is the build configuration and not code: the dropouts were an artefact of the measurement. What this corrects is the weight of entry 30's caveat, which presented the underruns as a property of the system that happened to be inaudible; they were partly the instrument, and entry 25's starvation figures from `vcmi-profile` builds carry the same contamination to a lesser degree. What it does not establish is that the FIFO never runs dry in the shipping build: with the profiler off the counters are not printed, so there is no measurement either way, and the honest statement is that the operator hears no dropouts during normal play and that no profiled build can be trusted to say whether the unit starves. The mechanism remains worth knowing for the future: the audio thread refills only when the FIFO has room for a whole 1024-frame buffer, so it runs at roughly half of the 8,192-pair depth, which is 186 ms at 44,100 Hz, and any main-thread stall longer than that drains it. Two remedies are available and neither was applied: the driver could refill on a quarter buffer, which keeps the FIFO nearer full and roughly doubles the effective reserve with no fabric change, and the FIFO could be deepened, where `DEPTH_BITS` 14 gives 16,384 pairs and 372 ms for 64 KiB against BSRAM use of only 75 of 340 blocks. The core-syntax audit was run: `.ai/core.md` is unchanged at 7cbc45e0, the `.ai/` change is this entry, and the active log holds 31 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+Treat any audio-stutter measurement taken from a profiled build as suspect, and if the FIFO's behaviour under load has to be known, measure it from a build that prints counters without the hotspot table, since the table's UART dump and its cache eviction are what produced the dropouts here. If dropouts are ever heard during normal play, the first attempt should be the driver change rather than fabric: refilling when the FIFO has room for a quarter of a buffer instead of a whole one keeps it nearer full, costs a few more polls, and needs no re-place or seed sweep. Deepening `DEPTH_BITS` to 14 is the second step and is cheap in block RAM, but it costs a placement and has to clear TOOL-083 again, so it is not worth doing pre-emptively. The rest of the queue is unchanged from entry 30: the AI turn time, untouched and the largest open problem, with one `--onlyAI` run under the profiler as the way to find out whether the minute per computer player is computation in Nullkiller2 or waiting; then the blitter operations the A25 still performs itself, with the runtime's `now_ns()` divisions as the cheap item worth taking alongside. Also still open: the adventure map's animated-content redraw, measured but with three rejected fixes; the map tiles drawn outside the viewport; the `sched_yield` in `blit_rect` and `engine_rect`; the intermittent start-up freeze; and the driver's dead cursor-overlay code.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
