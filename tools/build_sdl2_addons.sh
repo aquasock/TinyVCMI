@@ -12,10 +12,11 @@
 # VCMI 1.7.5 needs both (VCMI-005): SDL_ttf for its TrueType fonts
 # (config/fonts.json, the Noto fonts in Mods/vcmi), SDL_image for
 # IMG_Load_RW of every image that is not an H3 PCX and IMG_SavePNG for
-# screenshots.  SDL2_mixer is built because VCMI's client links it; audio
-# is deferred (docs/vcmi-port-plan.md), SDL is built with its audio
-# subsystem disabled, so Mix_OpenAudio fails and VCMI carries on silent, and
-# the mixer is built with WAV only and none of its music decoders.  The options follow MiSTer-VCMI's build of the same releases
+# screenshots.  SDL2_mixer is built because VCMI's client links it: its
+# effects are WAV (SGprintf's .82m decodes to it) and its music is MP3
+# through the bundled minimp3 decoder, which needs MUSIC_MP3=1 and the F
+# extension in SDL_MARCH, so the mixer VCMI links is the one built into
+# build/sdl-fpu.  The options follow MiSTer-VCMI's build of the same releases
 # (scripts/build-deps.sh): SDL_ttf with the vendored FreeType and no
 # HarfBuzz; SDL_image with the stb backend, so PNG and JPEG need no libpng
 # or libjpeg, and without AVIF, JXL, TIFF and WebP.  FreeType's module list
@@ -122,8 +123,9 @@ mix=SDL2_mixer-$mix_ver
 # MUSIC_MP3=1 adds MP3 playback through the bundled minimp3 decoder
 # (src/codecs/music_minimp3.c, MINIMP3_IMPLEMENTATION in one object).  It uses
 # floating point, as does SDL's resampler, so it wants SDL_MARCH with the F
-# extension, e.g. rv32imfdc_zicsr_zifencei.  Off by default so the shipping
-# build stays WAV-only (VCMI-005: audio deferred).
+# extension, e.g. rv32imfdc_zicsr_zifencei.  Off by default so a WAV-only
+# mixer stays cheap where music is not wanted; firmware/apps/vcmi links the
+# one built with it on (core-log entry 24).
 music_mp3=${MUSIC_MP3:-0}
 mix_flags="-DMUSIC_WAV -I$mix/include -I$mix/src -I$mix/src/codecs"
 mix_srcs=("$mix"/src/*.c "$mix"/src/codecs/load_*.c "$mix"/src/codecs/music_wav.c \

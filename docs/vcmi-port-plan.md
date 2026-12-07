@@ -146,8 +146,10 @@ about two minutes at 2 Mbaud. TinyVCMI's changes to VCMI are one patch,
   `firmware/vcmi/tinyvcmi_network.cpp`: VCMI's internal connection and
   timers on a queue each network thread runs, waiting on the cooperative
   scheduler when idle; TCP and LAN discovery report that they are absent.
-- **SDL.** The client initialises SDL's video alone, the only subsystem
-  this SDL has; audio fails to open and VCMI runs silent.
+- **SDL.** The client initialises SDL's video and audio: the `tinyvcmi` audio
+  driver (`firmware/sdl/SDL_tinyvcmciaudio.c`) feeds the fabric's I2S FIFO at
+  `0xe8030000` at its own 48,828.125 Hz, so the mixer's output is audible on
+  HDMI (entries 22 to 24); SDL's other subsystems are absent.
 - **`main`.** The client's entry point is built into a library and called
   by `firmware/apps/vcmi` on a thread with a 16 MiB stack.
 - **The screen.** VCMI draws straight into the software renderer's texture,
@@ -255,12 +257,14 @@ left armed when a profiled program exited, which made the boot ROM trap.
 4. **SDL2 with a `tinyvcmi` video driver.** Build SDL2 for bare metal with the
    software renderer, a window whose framebuffer is a DDR3 page, a streaming
    texture allocated in that same page, `SDL_RenderPresent` as cache write-back
-   plus `TV_VID_BASE` write, a dummy audio driver, and no joystick or evdev
+   plus `TV_VID_BASE` write, the `tinyvcmi` audio driver over the I2S FIFO,
+   and no joystick or evdev
    backends. Input events are injected from the link frames (below).
 5. **SDL_ttf, SDL_image, SDL_mixer.** FreeType and libpng are portable but add
    third-party code that must be inventoried in `THIRD_PARTY.md` under
-   PROV-001. Audio is deferred; `Mix_OpenAudio` is made to fail quietly, as
-   VCMI already logs that failure and continues.
+   PROV-001. The mixer carries WAV, AIFF and VOC effects plus MP3 music
+   through the bundled minimp3 decoder, and `Mix_OpenAudio` opens the
+   `tinyvcmi` device rather than failing.
 6. **Time.** `SDL_GetTicks` and `_gettimeofday` already exist on the cycle
    counter. The main loop needs a sleep that does not busy-wait the whole core
    when there is nothing to draw.
@@ -406,8 +410,9 @@ the two adventure-map `.lod`s, and the three sound archives), 160 maps and 57
 music tracks. Every one of the 224 files was checked against the installer's
 own MD5, with no mismatch, before and again after the data was moved there.
 `VIDEO.VID` (599 MiB) was deliberately left out, as MiSTer leaves it out,
-because video playback is not built. The `Mp3` tracks are staged but unused
-until audio lands. Nothing here is committed to the repository.
+because video playback is not built. The `Mp3` tracks are VCMI's music, read
+from the card by the mixer's minimp3 decoder. Nothing here is committed to the
+repository.
 
 The card is vfat, so the staged names are case-insensitive on the card while
 the archive this port will build is not. No two staged files differ only by
@@ -578,5 +583,6 @@ before it has a result.
   VCMI patched screen by screen to repaint only what changes (keeps the
   speed, leaves other screens to find). Recommended: two pages, measured,
   since the adventure map repaints in place too.
-- Audio: deferred in this plan; say now if it is not deferrable.
+- Audio: settled — sound effects and music play through the HDMI output
+  (entries 22 to 24).
 - A frame-rate floor for acceptance, so "visibly running" has a number.

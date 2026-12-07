@@ -701,3 +701,37 @@ Measure the slowdown before changing anything, because the mechanism above is a 
 - User Test: PASS
 
 ---
+
+## 24 COMMIT Unreleased 2026-12-07T06:18:49-07:00
+
+#### Coming From:
+
+Unreleased e31b80c
+
+#### Purpose:
+
+Turn on VCMI's music so it plays beside the sound effects entry 23 proved, and retire the documentation that still described this port as silent.
+
+#### Outcome:
+
+Music plays in VCMI: the operator reports it working everywhere at perfect quality with no dropouts, stuttering only while the CPU is busy, during a hero's movement on the adventure map and a unit's movement in battle. Three changes made it audible and one of them was the real switch. `firmware/apps/vcmi/main.cpp` seeds `general.music` at 88 instead of 0, because a zero music volume is silent even with the decoder linked, which is what entry 23 left behind when it set music off to judge the effects alone. `firmware/apps/vcmi/Makefile` links `build/sdl-fpu` in place of `build/sdl`, fixed in the Makefile rather than passed on the command line so a plain `make` cannot silently produce a silent build: that archive is the SDL and SDL2_mixer built with `SDL_MARCH=rv32imfdc_zicsr_zifencei` and `MUSIC_MP3=1`, so `music_minimp3.o` with the bundled minimp3 decoder is in the mixer, and entry 20 had already measured the same archive drawing identically to the soft-float one, which is why the swap is only the decoder. `tools/build_sdl2_addons.sh` no longer claims audio is deferred. Everything else on the path was already there from entries 19 to 23: the `tinyvcmi` audio driver over the I2S FIFO, SDL's windowed-sinc resampler converting 44,100 to 48,828.125 Hz, and VCMI's `Mix_OpenAudio(44100, ...)`. Build passed and linked: `vcmi.elf` is 17,513,894 bytes of text, 335,936 of data and 469,000 of bss, and `riscv-none-elf-nm` finds `mp3dec_ex_open_cb`, `MINIMP3_GetAudio`, `Mix_MusicInterface_MINIMP3`, `tinyvcmi_audio_thread` and `SDL_ResampleAudio` in it. Deployment passed as `/root/tinyvcmi/vcmi-music.elf` on the card, 22,974,124 bytes after `--strip-debug`, SHA-256 `ecc93622...`, run in `build/runs/up-20261207T060749/vcmi-music.log` on the image `tinyvcmi.bin` trained at error 0 with lanes locked 1111 over 422 trials; the engine initialised in 95.3 s, the log carries no `Mix_OpenAudio error` where every run before entry 23 printed one, and thread 3 is created at `40c940bc`, which is `tinyvcmi_audio_thread`. The stutter is named but not measured. Its arithmetic fits the driver as written: the audio thread writes a 1,024-frame buffer only when the FIFO has room for another, so in steady state it holds the 8,192-pair FIFO between about 7,168 pairs and full, a reserve of 146.8 ms at 48,828 Hz, and nothing preempts the A25, so any main-thread stall longer than that reserve drains the FIFO and the unit counts an underrun. A single uncached 64 KiB card block is longer than that reserve on its own -- 64 KiB at the roughly 187 KB/s the 2 Mbaud link moves is about 350 ms, and `firmware/rt/card.c` neither yields nor is preempted during a request -- and entry 23 read `CSoundHandler::getSoundChunkCached` as doing a whole-file card read on the first play of every distinct sound, which is exactly the shape of a first movement across new terrain and of a battle's first unit movement, and is why the other screens do not stutter. That mechanism is read from the source and the arithmetic, not measured: this build is `PROFILE_HZ=0` and nothing prints the FIFO's underrun count, so the stutter is attributed and not proved, and the page copy's 23.5 ms and the hero-movement slowdown entry 23 located remain separate open faults. README and `docs/vcmi-port-plan.md` were corrected where they still said this port had no sound, and the plan's deferred-audio item is marked settled. The core-syntax audit was run: `.ai/core.md` is unchanged at 7cbc45e0, the `.ai/` change is this entry, and the active log holds 24 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+Measure the stutter instead of reasoning about it: build one `PROFILE_HZ=1 PROFILE_MS=10000 PROFILE_HOTSPOTS=0` run, move a hero onto new terrain and through one battle, and print the unit's underrun count from `TV_AUDIO_STATUS` bits 31:16 once a second beside `TV_VID_FRAMES`, so the drain is correlated with the card counters' `read=` and `retries` rather than assumed; if the underruns and the card reads rise together, the fix is to stop the main thread holding the FIFO hostage, either by warming `soundChunks` for the sounds a map will use as it loads, as entry 23 proposed, or by making the card request loop yield to the scheduler between 8 KiB blocks, which is not free because `firmware/rt/card.c`'s single `reply_buf` is only safe while nothing else can enter it, so a yield there needs that buffer made per-request first. Do not raise the FIFO depth for this: 8,192 pairs is already four times TinyPhosphor's and the stall is 350 ms against a 147 ms reserve, so the depth would have to double to hide one block and still lose two. In parallel, the driver's `hidden->underruns` field is dead -- its comment promises a diagnostic line that was never written -- so either wire it to `TV_AUDIO_STATUS` or delete it when the counter above lands. Also still open from entry 23: the hero-movement slowdown itself, and the map tiles drawn outside the viewport, the `sched_yield` in `blit_rect` and `engine_rect`, MiSTer-VCMI's `0004` and `0005`, and the intermittent start-up freeze.
+
+#### Files Modified:
+
+- firmware/apps/vcmi/Makefile
+- firmware/apps/vcmi/main.cpp
+- tools/build_sdl2_addons.sh
+- README.md
+- docs/vcmi-port-plan.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

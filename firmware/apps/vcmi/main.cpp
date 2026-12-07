@@ -46,12 +46,13 @@ static void seed_resolution()
 		"\t\t\"fullscreen\" : false,\n"
 		"\t\t\"realFullscreen\" : false\n"
 		"\t},\n"
-		/* Music is off for the sound-effects stage (core-log entry 23):
-		   it streams from the card inside the audio callback, which is a
-		   different problem from the one being judged now.  Sound effects
-		   stay at full volume.  Raised when music gets its own cycle. */
+		/* Music is on, and so are the sound effects: both go through the
+		   same SDL_mixer device (core-log entry 24).  Music was 0 while only
+		   the effects were being judged (entry 23); a zero music volume is
+		   silent even with the MP3 decoder linked, so this is the switch
+		   that makes the main menu's track audible. */
 		"\t\"general\" : {\n"
-		"\t\t\"music\" : 0,\n"
+		"\t\t\"music\" : 88,\n"
 		"\t\t\"sound\" : 88\n"
 		"\t}\n"
 		"}\n";

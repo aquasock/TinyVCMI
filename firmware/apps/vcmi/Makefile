@@ -37,7 +37,13 @@ app_dir := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 TOP     := $(abspath $(app_dir)/../../..)
 VB      := $(TOP)/build/vcmi/build
 DEPS    := $(TOP)/build/deps/prefix
-SDL_DIR := $(TOP)/build/sdl
+# The FPU SDL (build/sdl-fpu, SDL_MARCH=rv32imfdc_zicsr_zifencei): music
+# decoding is minimp3, which uses floating point, and the mixer is built with
+# MUSIC_MP3=1 there (core-log entries 19 and 24).  Entry 20 measured this
+# archive drawing identically to the soft-float one, so the swap is only the
+# music decoder.  The rest of the program is already rv32imfdc (rt.mk, with
+# RT_THREADS=1), so nothing else changes.
+SDL_DIR := $(TOP)/build/sdl-fpu
 
 # VCMI's archives use each other (the engine creates the AIs, which use the
 # engine), so they are one group; then what they use, each library before

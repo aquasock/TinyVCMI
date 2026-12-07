@@ -42,8 +42,9 @@ with a Bluetooth mouse and keyboard through TinyTang.*
   by `tools/build_vcmi.sh` with the port's patch in `firmware/vcmi/`). The
   user drove its menu and started a scenario on the adventure map (entry
   56). It starts in about 100 s over the link at 5 Mbaud, brought up with
-  `tools/tang_vcmi_up.sh`. Drawing while a hero moves is still slow, there
-  is no sound yet, and what it writes is kept in memory (`/ram`) only.
+  `tools/tang_vcmi_up.sh`. Drawing while a hero moves is still slow, sound
+  effects and music play through HDMI, and what it writes is kept in memory
+  (`/ram`) only.
 - `.ai/core-log.md` carries the live
   state and the next steps; `docs/vcmi-port-plan.md` carries the plan for the
   engine itself.
@@ -153,7 +154,8 @@ took is in `.ai/core-log.md` entries 37 to 56 and `docs/vcmi-port-plan.md`.
   data, VCMI's `config` and `Mods` go in `root/media/vcmi/data` on the card
   (PROT-005); no game data is distributed.
 - **Limits:** drawing a moving hero, and battles, are slow, since every frame
-  is drawn by the A25 in software, and menus flicker; there is no sound; what
+  is drawn by the A25 in software, and menus flicker; the sound effects and
+  the music play through the HDMI output; what
   VCMI saves is kept in memory only; a battle window reopens at every
   creature's turn.
 
