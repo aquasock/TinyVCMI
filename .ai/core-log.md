@@ -857,3 +857,33 @@ If movement is to be made faster, take the three items this profile names, in th
 - User Test: PASS
 
 ---
+
+## 29 COMMIT Unreleased 2026-12-07T11:26:41-07:00
+
+#### Coming From:
+
+Unreleased 69c759b
+
+#### Purpose:
+
+Test the consultant addendum's claim that every second present redraws all animated adventure-map content, and, if it held, cut that cost.
+
+#### Outcome:
+
+The claim is confirmed by measurement and the fixes derived from it were rejected on the board, so no source change survives this cycle. The experiment: `adventure.objectAnimation` and `adventure.terrainAnimation` seeded false through `firmware/apps/vcmi/main.cpp`, `PROFILE_HZ=250 PROFILE_HOTSPOTS=0`, run in `build/runs/up-20261207T104833/noanim.log` with the operator confirming no animation was visible. With animations off the idle adventure map held `28.0` presents a second over six windows and `0` per cent of its frames were expensive; with them on, the same map and pointer held `12.3` a second with `49` per cent expensive (`build/runs/up-20261207T103113/hotspots.log`, windows 23 to 34). A previous entry's reading of those windows as "walking" was wrong and is corrected here: the same log's `ptr=` field is fixed at `457,276` for twelve consecutive windows, so the hero was standing still and that profile measures the map, not movement. The mechanism was confirmed in the source: `MapRendererAdventureContext::objectImageIndex` and `terrainImageIndex` both divide the same `animationTime` by the same 180 and the object ID is added to the frame index and not the time, so every animated tile in view changes frame on one tick, and `MapViewCache::updateTile` then re-renders each of those tiles whole, terrain, objects and shadows together. Three fixes were then written and all three were rejected: object shadows off by mapping `WITH_SHADOW` to `ONLY_BODY_IGNORE_OVERLAY` and its overlay twin to `ONLY_FLAG_COLOR` in `MapRendererObjects::getAnimation`, `ScalableImageInstance::dimensions()` memoized, and entry 6's fixed 90 ms animation step reverted to `timeDelta` on the grounds that it only tracked real time because the map happened to run at about 81 ms a present. The build passed after one compile error of my own (`ScalableImage.h` used `Point` with only a forward declaration) and deployed as `/root/tinyvcmi/vcmi-animfix.elf` in `build/runs/up-20261207T111610/animfix.log`, and the operator reported two faults: the map was not perceptibly faster, and sprites were missing from the adventure map. The log shows the frame rate did move, `12.3` to `16.5` presents a second, about 34 per cent, which is a real gain too small to see and not worth a rendering fault. The likely cause of the missing sprites is the `dimensions()` cache: it was invalidated only in `scaleTo`, but `ScalableImageInstance::dimensions()` can be asked before the image has resolved, so a wrong or zero size is cached for the object's life. The shadow change also rested on an assumption that does not hold: `ONLY_BODY_IGNORE_OVERLAY` is absent from the `setOverlayColor` switch in `ScalableImage.cpp`, so it is not simply `WITH_SHADOW` with the shadow made transparent and it changes more than the shadow. The whole patch was reverted to `69c759b` and the tree rebuilt, so the board state is the one the operator accepted at entry 27. Separately, and not yet measured, the operator reported that one AI turn takes over a minute per computer player, which no one would play; the settings were read and found to be the largest lever. `adventureEnemyAI` defaults to Nullkiller2, and its `maxPass` is chosen by map difficulty from `config/ai/nk2ai/nk2ai-settings.json`: pawn 5, knight 10, and rook, queen and king 40, so Normal and above do eight times the work of Easy; `openMap`, `allowObjectGraph` and `useFuzzy` are already false in every profile, and the pathfinder bucket size grows 8, 16, 32 across the same range. Whether those minutes are computation or waiting is not known and was not measured. The core-syntax audit was run: `.ai/core.md` is unchanged at 7cbc45e0, the `.ai/` change is this entry, and the active log holds 29 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+For an agent picking this up, the AI turn time is the more valuable problem and the animation redraw should be left alone for now. On AI, run one `VCMI_ARGS="--testmap <map> --onlyAI"` build under `PROFILE_HZ=250 PROFILE_HOTSPOTS=1` and read a whole AI turn, because nothing yet says whether the minute is computation in Nullkiller2's pathfinder and behaviour passes or waiting on the card service, the network thread or a lock; that answer decides whether the fix is an AI setting, a scheduler change or I/O. The two settings levers are already identified and need no code: game difficulty selects the `maxPass` profile, and `adventureEnemyAI` can be set to Nullkiller or EmptyAI instead of Nullkiller2, but both change how the AI plays and neither was measured. On the animation redraw, the measurement stands (12.3 against 28.0 presents a second, 49 per cent of frames expensive) and the mechanism is confirmed above, so a later agent should attack it from the inside of `MapViewCache::updateTile` rather than by changing image blit modes: three attempts that changed how images are loaded or cached were rejected on the board, and the two specific traps are recorded here, that `dimensions()` can be asked before an image resolves so a lazy cache must not be keyed on it, and that `ONLY_BODY_IGNORE_OVERLAY` is not a shadow-only variant of `WITH_SHADOW`. The one change never tried is making the per-tile redraw cheaper while leaving image setup alone, for instance caching each animated tile's composed output for the frames of its cycle, which trades DDR3 for CPU and needs its own measurement. Also still open: the map tiles drawn outside the viewport, the `sched_yield` in `blit_rect` and `engine_rect`, the intermittent start-up freeze, the driver's dead cursor-overlay code, and the audio FIFO draining during walks and battles.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: FAIL
+
+---
