@@ -509,3 +509,32 @@ None.
 - User Test: PASS
 
 ---
+## 18 COMMIT Unreleased 2026-12-06T18:12:02-07:00
+
+#### Coming From:
+
+Unreleased c286b57
+
+#### Purpose:
+
+Give SDL the tick unit its contract specifies, and make `SDL_Delay` yield, so the engine's timing code sees milliseconds and a waiting thread no longer starves the cooperative scheduler.
+
+#### Outcome:
+
+Ticks are milliseconds and `SDL_Delay` yields, with no behaviour change the operator can see. `firmware/sdl/SDL_systimer_tinyvcmi.c` divided by `TV_CORE_HZ / 1000000` and so returned microseconds, against SDL's documented unit and every caller's assumption; it now divides by `TV_CORE_HZ / 1000`, confirmed in the linked image rather than assumed, the constant appearing as `lui a2,0xb7; addi a2,a2,432` = 749,568 + 432 = 750,000, which is 750 MHz over 1000. `SDL_Delay` no longer waits on ticks but on the cycle counter directly, because with milliseconds a tick loop cannot wait less than a millisecond and would round every short delay up; while it waits it calls `sched_yield` through a weak reference, the same pattern `SDL_tinyvcmivideo.c` already uses, since nothing preempts the A25 (AE350-005) and a bare spin starves every other thread for the whole delay, which is what kept TinyExult silent (its AUDIO-003). The coupled change the review warned about was real but its instance was not a scattered set of multipliers: the only `ms * 1000` on ticks in the tree was inside `SDL_Delay` itself, and VCMI's other tick consumers are its scroll inertia and SDL's own event accounting. Two consumers were checked and are unaffected: `FramerateManager` takes its time from `Clock::now()`, the runtime's own cycle clock rather than SDL ticks, so frame pacing and the 100 ms clamp are untouched; and no object in the tree multiplies ticks by 1000. The build trap of entries 9 and 16 was avoided this time by rebuilding `tools/build_sdl2.sh` and comparing the archive's timestamp against the driver's before relinking the app. Verified in `build/runs/up-20261206T180012/vcmi-timer.log`, built `VIDEO_CHECK=0 PROFILE_HZ=0 PROFILE_HOTSPOTS=0`: the menu came up, the operator played and reports the double click working and "everything seems to work the same", and the log carries no `TVBLITFAIL`, no `TVCP` and no `window must be` line. A correction to entry 12 is recorded rather than left standing. That entry said the double click "cannot work on this port" and that it explained why a scripted run did not move the hero. The first half is right and the second is wrong. Right: SDL counts a press's multiplicity in `src/events/SDL_mouse.c` by testing `SDL_TICKS_PASSED(now, last + double_click_time)` with a 500 ms constant, so while ticks were microseconds the window was 500 microseconds and no human press pair could ever fall inside it. Wrong: that had no user-visible consequence, because VCMI has exactly two `DOUBLECLICK` consumers -- `CTavernWindow::HeroPortrait` and `CObjectListWindow::CItem`, both in `client/windows/GUIClasses.cpp` -- and both also listen to `LCLICK`, so double click was only ever an accelerator on objects that already responded to one click. And it did not explain the hero: Heroes III moves a hero on a single click of a destination tile, so the scripted run's failure to move was not a click-multiplicity problem at all and the two-click sequence it used was the wrong experiment. The operator's report that the double click "always worked" is therefore consistent with the bug existing and being invisible. The core-syntax audit was run: `.ai/core.md` is unchanged at 5559 bytes, the only `.ai/` change is this entry, and the active log holds 18 of 100 entries.
+
+#### Next Steps:
+
+Take the second step of the audio plan, which is the only part of the music question that is still open: rebuild SDL2 and SDL_mixer with `SDL_MARCH=rv32imfdc_zicsr_zifencei` and `-DMUSIC_MP3_MINIMP3`, grep the resulting objects for `fscsr`, `fsrm` and `fsflags` (AE350-013's hazard), and on one profiler run time a second of MP3 decoded, mixed and resampled. That run must also compare the menu's `TVPH` against this build, because it rebuilds `libSDL2.a`, which is where the video driver lives. Do not re-derive the FPU question: VCMI, its dependencies and the runtime are already `rv32imfdc` / `ilp32` (`tools/cmake/ae350-threads.cmake:54`, `firmware/rt/rt.mk:56`), only SDL is soft-float, `ilp32d` is unusable here because the toolchain ships no such multilib and the whole tree is `ilp32`, and TinyPhosphor proves an integer MP3 decoder plays 7-minute tracks on this board with zero underruns. Also still open: the dead marking machinery the private-screen change left behind, the present copying the window even when nothing changed, MiSTer-VCMI's `0004` and `0005`, the `sched_yield` remaining in `blit_rect` and `engine_rect`, the scripted route's re-derivation at 800x600, and audio.
+
+#### Files Modified:
+
+- firmware/sdl/SDL_systimer_tinyvcmi.c
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
