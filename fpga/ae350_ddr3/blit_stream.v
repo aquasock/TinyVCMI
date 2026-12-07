@@ -212,13 +212,13 @@ module blit_stream #(
     reg          b8_cur_v = 1'b0;
     reg          b8_pre = 1'b0;           // a row's first word is still hd
     reg [5:0]    b8_off = 6'd0;           // byte offset of the next group
-    // Where the row's last needed source byte is, counted from the row's word
-    // base, and where the next group starts in the same units.  The last
-    // group of a row can spill past its own word; whether that costs the
-    // following word depends on whether any of the spilled bytes are inside
-    // the row, which these two answer.
-    reg [16:0]   b8_abs = 17'd0;
-    reg [16:0]   b8_lastbyte = 17'd0;
+    // Whether the row's LAST group spills usefully past its own source word.
+    // The answer depends only on the row's geometry, so it is worked out once
+    // when the row starts and held in a flop.  Tracking it as a running byte
+    // offset instead cost a 17-bit incrementer in the write path, whose carry
+    // chain became the design's critical path (12.84 ns) and held pclk to
+    // 78 MHz against a 100 MHz requirement.
+    reg          b8_spill_last = 1'b0;
     reg [15:0]   wm1 = 16'd0;             // width - 1
     reg [SW-1:0] sstr = {SW{1'b0}}, dstr = {SW{1'b0}};
     reg [31:0]   fpix = 32'd0, kpix = 32'd0;
@@ -253,6 +253,18 @@ module blit_stream #(
     wire [AW-1:0] r_addr0 = bpp8_q ? r_px[AW+2:5] : r_px[AW+2:3];
     wire [13:0]   r_left0 = bpp8_q ? r_end[16:5]  : r_end[16:3];
 
+    // ---- the 8-bit row's geometry, worked out once per row --------------
+    // o0 is the row's first source byte's offset within its source word, and
+    // the row covers w_end[16:3] + 1 destination words, one group each.  The
+    // last group starts 8 * w_end[16:3] bytes after o0 and spills usefully
+    // when it crosses into the next word and the row's last needed byte
+    // (o0 + w_px[2:0] + wm1) reaches that word.
+    wire [16:0]  b8_o0    = {11'd0, ((w_src - {25'd0, w_px[2:0]}) & 6'd31)};
+    wire [16:0]  b8_lb    = b8_o0 + {11'd0, w_px[2:0]} + {1'b0, wm1};
+    wire [16:0]  b8_labs  = b8_o0 + {11'd0, w_end[16:3], 3'b000};
+    wire [16:0]  b8_lwb   = {b8_labs[16:5], 5'b0} + 17'd32;
+    wire         b8_lspill = (b8_labs[4:0] > 5'd24) && (b8_lb >= b8_lwb);
+
     // ---- the write side: the next word to write --------------------------
     reg          w_setup = 1'b0, w_run = 1'b0, w_lastrow = 1'b0, w_at_last = 1'b0;
     reg          w_first = 1'b0;
@@ -284,11 +296,7 @@ module blit_stream #(
     // the pop happens on the slide rather than on every write; on the row's
     // last write it happens only when the group's spill bytes are inside the
     // row, since only then is the following word actually needed.
-    // Widths here are explicit: an undeclared vector is one bit, so
-    // `wire b8_wordbase = b8_abs[16:5]` silently kept only b8_abs[5].
-    wire [11:0] b8_wordbase  = b8_abs[16:5];
-    wire [16:0] b8_nextword  = {b8_wordbase, 5'b0} + 17'd32;
-    wire        b8_spill_used = (b8_off > 6'd24) && (b8_lastbyte >= b8_nextword);
+    wire        b8_spill_used = w_at_last && b8_spill_last;
     wire b8_slide = bpp8_q && !fill_q &&
                     (b8_pre ? hd_v
                             : (wtake_q && ((!w_at_last && (b8_off + 6'd8 >= 6'd32))
@@ -304,12 +312,27 @@ module blit_stream #(
     localparam [QA+1:0] DEPTH_W = DEPTH[QA+1:0];
     wire         room = (pipe_q < DEPTH_W);
 
-    // The two source words an 8-bit destination word expands from.  `>>` by
-    // 8*b8_off takes the eight bytes that start there, across the word
-    // boundary when b8_off is above 24.
-    wire [511:0] b8_win  = {hd, b8_cur};
-    wire [511:0] b8_sh   = b8_win >> {b8_off, 3'b000};
-    wire [63:0]  b8_sel  = b8_sh[63:0];
+    // The eight source bytes one destination word expands from.  They start
+    // at b8_off within b8_cur, so they lie in one of four 16-byte pairs: word
+    // b8_off/8 of b8_cur and the word after it, which is hd's first when the
+    // group starts in the last word.  Because b8_off steps by eight and wraps
+    // by -24, its low three bits never change within a row, so the pair is
+    // chosen by two bits and the rest is a 3-bit rotate.
+    //
+    // Shifting the whole 512-bit window by six bits instead cost 70,659 MUX
+    // cells on its own and was why pclk fell from 102 MHz to 74-85 MHz across
+    // ten seeds, against a 100 MHz requirement.
+    // b8_cur is 32 bytes, so the pair for block k is bytes 8k..8k+15, and
+    // block 3's second half is hd's first eight bytes.
+    wire [127:0] b8_pair0 = b8_cur[127:  0];
+    wire [127:0] b8_pair1 = b8_cur[191: 64];
+    wire [127:0] b8_pair2 = b8_cur[255:128];
+    wire [127:0] b8_pair3 = {hd[63:0], b8_cur[255:192]};
+    wire [127:0] b8_pair  = (b8_off[4:3] == 2'd0) ? b8_pair0 :
+                            (b8_off[4:3] == 2'd1) ? b8_pair1 :
+                            (b8_off[4:3] == 2'd2) ? b8_pair2 : b8_pair3;
+    wire [127:0] b8_sh    = b8_pair >> {b8_off[2:0], 3'b000};
+    wire [63:0]  b8_sel   = b8_sh[63:0];
 
     // The expansion runs in two stages, because in one clock it would be a
     // 32:1 byte selector, eight 256:1 palette lookups and eight alpha
@@ -318,14 +341,23 @@ module blit_stream #(
     // for it; the palette's own output registers are stage 2.
     reg  [63:0]  p1_rad = 64'd0;
     reg  [AW-1:0] p1_addr = {AW{1'b0}};
-    reg          p1_first = 1'b0, p1_last = 1'b0;
     reg  [31:0]  p1_mfirst = 32'd0, p1_mlast = 32'd0;
-    reg          p1_v = 1'b0, p2_v = 1'b0;
+    reg          p1_first = 1'b0, p1_last = 1'b0;
+    reg          p1_v = 1'b0, p2_v = 1'b0, s2_v = 1'b0;
     assign pal_rad = p1_rad;
 
-    // Stage 2: the looked-up colours and the mask that goes with them.  A lane
-    // is left alone when it is outside the row, or, for a keyed 8-bit run,
-    // when its palette entry is transparent.
+    // Stage 2: the looked-up colours and the mask that goes with them, held in
+    // registers beside the palette.  Measured on ten seeds, the unregistered
+    // version put the palette's block-RAM output through the alpha compares
+    // and the row masks into the arbiter's write-mask flop, 12.62 ns of which
+    // 5.60 was routing from the scattered palette blocks to the arbiter.  A
+    // register here ends that path at one LUT next to the palette.
+    reg  [255:0] s2_data = 256'd0;
+    reg  [31:0]  s2_mask = 32'd0;
+    reg  [AW-1:0] s2_addr = {AW{1'b0}};
+
+    // A lane is left alone when it is outside the row, or, for a keyed 8-bit
+    // run, when its palette entry is transparent.
     wire [31:0]  p2_mask = (p1_first ? p1_mfirst : 32'd0)
                          | (p1_last  ? p1_mlast  : 32'd0)
                          | (key_q ? alphamask(pal_rgb) : 32'd0);
@@ -346,7 +378,7 @@ module blit_stream #(
     // this is the row's last write and none of the spilled bytes are inside
     // the row -- then those lanes are masked off and waiting for a word that
     // was never read would stall the row forever.
-    wire b8_need_hd = (b8_off > 6'd24) && !(w_at_last && !b8_spill_used);
+    wire b8_need_hd = (b8_off > 6'd24) && (!w_at_last || b8_spill_last);
     wire b8_ready = b8_cur_v && (!b8_need_hd || hd_v);
 
     // A 32-bit or fill word goes straight from the head.  An 8-bit group is
@@ -355,8 +387,8 @@ module blit_stream #(
     // move until its write has been taken.
     wire w_direct = !bpp8_q && w_run && !wtake && !wtake_q && (fill_q || hd_v);
     wire b8_cap   = bpp8_q && w_run && !wtake && !wtake_q && b8_ready &&
-                    !p1_v && !p2_v && !(d_valid && d_we);
-    wire w_offer  = bpp8_q ? (p2_v && !wtake_q) : w_direct;
+                    !p1_v && !p2_v && !s2_v && !(d_valid && d_we);
+    wire w_offer  = bpp8_q ? (s2_v && !wtake_q) : w_direct;
     // The load asks for one word at a time and waits for it, so its reads
     // need no FIFO room; a row's reads do.
     wire pl_rd = pl_run && !pl_wait && !pl_wr && !rtake && !rtake_q;
@@ -394,16 +426,26 @@ module blit_stream #(
             p1_first  <= w_first;
             p1_last   <= w_at_last;
             p1_mfirst <= m_first;
-            p1_mlast <= m_last;
+            p1_mlast  <= m_last;
         end
         p1_v <= b8_cap;
-        if (p1_v)
+        // The palette's read is registered, so its colour appears a clock
+        // after the capture; the next stage holds it while the port is busy.
+        if (p1_v) begin
             p2_v <= 1'b1;
-        else if (p2_v && free_now && !wtake_q)
-            p2_v <= 1'b0;      // offered, and matches w_offer exactly
+        end else if (p2_v && !s2_v)
+            p2_v <= 1'b0;
+        if (p2_v) begin
+            s2_data <= pal_rgb;
+            s2_mask <= p2_mask;
+            s2_addr <= p1_addr;
+            s2_v    <= 1'b1;
+        end else if (s2_v && free_now && !wtake_q)
+            s2_v <= 1'b0;      // its write has been taken
         if (go) begin
             p1_v <= 1'b0;
             p2_v <= 1'b0;
+            s2_v <= 1'b0;
         end
 
         // A load read takes no FIFO slot, so it is not counted here.
@@ -464,15 +506,15 @@ module blit_stream #(
             if (free_now) begin
                 d_valid <= w_offer || r_ok;
                 d_we    <= w_offer;
-                d_addr  <= w_offer ? (bpp8_q ? p1_addr : w_addr)
+                d_addr  <= w_offer ? (bpp8_q ? s2_addr : w_addr)
                                    : (pl_run ? pl_px : r_addr);
-                d_wdata <= bpp8_q ? pal_rgb : w_data;
+                d_wdata <= bpp8_q ? s2_data : w_data;
                 // a mask bit of 1 keeps the byte the DDR3 holds
 `ifdef MUT_NOEDGE
-                d_wmask <= (key_q ? (bpp8_q ? alphamask(pal_rgb)
+                d_wmask <= (key_q ? (bpp8_q ? s2_mask
                                             : keymask(w_data, kpix)) : 32'd0);
 `else
-                d_wmask <= bpp8_q ? p2_mask : w_mask;
+                d_wmask <= bpp8_q ? s2_mask : w_mask;
 `endif
             end
 
@@ -519,10 +561,8 @@ module blit_stream #(
                 if (bpp8_q) begin
                     b8_pre   <= 1'b1;
                     b8_cur_v <= 1'b0;
-                    b8_off   <= (w_src - {25'd0, w_px[2:0]}) & 6'd31;
-                    b8_abs   <= {11'd0, ((w_src - {25'd0, w_px[2:0]}) & 6'd31)};
-                    b8_lastbyte <= {11'd0, ((w_src - {25'd0, w_px[2:0]}) & 6'd31)}
-                                   + {11'd0, w_px[2:0]} + {1'b0, wm1};
+                    b8_off   <= b8_o0[5:0];
+                    b8_spill_last <= b8_lspill;
                 end
             end else if (wtake_q) begin
                 words   <= words + 1'b1;
@@ -560,14 +600,9 @@ module blit_stream #(
                     b8_cur_v <= 1'b1;
                     b8_pre   <= 1'b0;
                     b8_off   <= b8_pre ? b8_off : (b8_off - 6'd24);
-                end else if (wtake_q && !b8_pre) begin
+                    end else if (wtake_q && !b8_pre) begin
                     b8_off <= b8_off + 6'd8;
                 end
-                // The group's offset from the row's word base walks eight bytes
-                // on every write, slide or not: a slide wraps b8_off back by 32
-                // while the true offset only grows.
-                if (wtake_q && !b8_pre)
-                    b8_abs <= b8_abs + 17'd8;
             end
 
             // the row's source byte address, for the next row's lane offset
@@ -618,7 +653,7 @@ module blit_stream #(
             q_wp <= {(QA+1){1'b0}}; q_rp <= {(QA+1){1'b0}};
             words <= 32'd0; clocks <= 32'd0;
             pl_run <= 1'b0; pl_wait <= 1'b0; pl_wr <= 1'b0; pw_en <= 1'b0;
-            p1_v <= 1'b0; p2_v <= 1'b0;
+            p1_v <= 1'b0; p2_v <= 1'b0; s2_v <= 1'b0;
         end
     end
 
