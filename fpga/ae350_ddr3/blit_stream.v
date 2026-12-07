@@ -149,10 +149,16 @@ module blit_stream #(
     generate
         for (pi = 0; pi < 8; pi = pi + 1) begin : pal
             reg [31:0] mem [0:255];
-            always @(posedge clk)
+            reg [31:0] q = 32'd0;
+            // One clocked read port and one write port: a simple dual-port
+            // block RAM, one block a copy.  The read is registered because a
+            // block RAM's is, which is why the expansion is a pipeline.
+            always @(posedge clk) begin
                 if (pw_en)
                     mem[pw_ad] <= pw_dt;
-            assign pal_rgb[32*pi +: 32] = mem[pal_rad[8*pi +: 8]];
+                q <= mem[pal_rad[8*pi +: 8]];
+            end
+            assign pal_rgb[32*pi +: 32] = q;
         end
     endgenerate
 
@@ -304,15 +310,31 @@ module blit_stream #(
     wire [511:0] b8_win  = {hd, b8_cur};
     wire [511:0] b8_sh   = b8_win >> {b8_off, 3'b000};
     wire [63:0]  b8_sel  = b8_sh[63:0];
-    assign pal_rad = b8_sel;              // the eight indices a word expands
+
+    // The expansion runs in two stages, because in one clock it would be a
+    // 32:1 byte selector, eight 256:1 palette lookups and eight alpha
+    // compares: more than pclk's margin, and simulation cannot show it.
+    // Stage 1 picks a group's eight indices and holds the row's bookkeeping
+    // for it; the palette's own output registers are stage 2.
+    reg  [63:0]  p1_rad = 64'd0;
+    reg  [AW-1:0] p1_addr = {AW{1'b0}};
+    reg          p1_first = 1'b0, p1_last = 1'b0;
+    reg  [31:0]  p1_mfirst = 32'd0, p1_mlast = 32'd0;
+    reg          p1_v = 1'b0, p2_v = 1'b0;
+    assign pal_rad = p1_rad;
+
+    // Stage 2: the looked-up colours and the mask that goes with them.  A lane
+    // is left alone when it is outside the row, or, for a keyed 8-bit run,
+    // when its palette entry is transparent.
+    wire [31:0]  p2_mask = (p1_first ? p1_mfirst : 32'd0)
+                         | (p1_last  ? p1_mlast  : 32'd0)
+                         | (key_q ? alphamask(pal_rgb) : 32'd0);
+
     wire [255:0] w_data  = fill_q  ? {8{fpix}} :
                            bpp8_q  ? pal_rgb : hd;
-    // A lane is left alone when it is outside the row, or, for a keyed 8-bit
-    // run, when its palette entry is transparent.
     wire [31:0]  w_mask  = (w_first   ? m_first : 32'd0)
                          | (w_at_last ? m_last  : 32'd0)
-                         | (key_q ? (bpp8_q ? alphamask(pal_rgb)
-                                            : keymask(w_data, kpix)) : 32'd0);
+                         | (key_q ? keymask(w_data, kpix) : 32'd0);
     // Ready to write: a 32-bit op needs the head, an 8-bit one needs its
     // current source word and, when the group crosses into the next word, the
     // head as well -- except on the row's last write.  There the group may
@@ -327,8 +349,14 @@ module blit_stream #(
     wire b8_need_hd = (b8_off > 6'd24) && !(w_at_last && !b8_spill_used);
     wire b8_ready = b8_cur_v && (!b8_need_hd || hd_v);
 
-    wire w_ok = w_run && !wtake && !wtake_q &&
-                (fill_q || (bpp8_q ? b8_ready : hd_v));
+    // A 32-bit or fill word goes straight from the head.  An 8-bit group is
+    // captured into stage 1, waits for the palette, and is offered from stage
+    // 2; one group is in flight at a time, so the window behind it cannot
+    // move until its write has been taken.
+    wire w_direct = !bpp8_q && w_run && !wtake && !wtake_q && (fill_q || hd_v);
+    wire b8_cap   = bpp8_q && w_run && !wtake && !wtake_q && b8_ready &&
+                    !p1_v && !p2_v && !(d_valid && d_we);
+    wire w_offer  = bpp8_q ? (p2_v && !wtake_q) : w_direct;
     // The load asks for one word at a time and waits for it, so its reads
     // need no FIFO room; a row's reads do.
     wire pl_rd = pl_run && !pl_wait && !pl_wr && !rtake && !rtake_q;
@@ -358,6 +386,25 @@ module blit_stream #(
             q_rp <= q_rp + 1'b1;
         end else if (pop_q)
             hd_v <= 1'b0;
+
+        // ---- the expansion's two stages ------------------------------
+        if (b8_cap) begin
+            p1_rad    <= b8_sel;
+            p1_addr   <= w_addr;
+            p1_first  <= w_first;
+            p1_last   <= w_at_last;
+            p1_mfirst <= m_first;
+            p1_mlast <= m_last;
+        end
+        p1_v <= b8_cap;
+        if (p1_v)
+            p2_v <= 1'b1;
+        else if (p2_v && free_now && !wtake_q)
+            p2_v <= 1'b0;      // offered, and matches w_offer exactly
+        if (go) begin
+            p1_v <= 1'b0;
+            p2_v <= 1'b0;
+        end
 
         // A load read takes no FIFO slot, so it is not counted here.
         pipe_q <= pipe_q + {{(QA+1){1'b0}}, (rtake_q && !pl_run)}
@@ -415,16 +462,17 @@ module blit_stream #(
         end else if (busy) begin
             // ---- the offer: writes first, then reads --------------------
             if (free_now) begin
-                d_valid <= w_ok || r_ok;
-                d_we    <= w_ok;
-                d_addr  <= w_ok ? w_addr : (pl_run ? pl_px : r_addr);
-                d_wdata <= w_data;
+                d_valid <= w_offer || r_ok;
+                d_we    <= w_offer;
+                d_addr  <= w_offer ? (bpp8_q ? p1_addr : w_addr)
+                                   : (pl_run ? pl_px : r_addr);
+                d_wdata <= bpp8_q ? pal_rgb : w_data;
                 // a mask bit of 1 keeps the byte the DDR3 holds
 `ifdef MUT_NOEDGE
                 d_wmask <= (key_q ? (bpp8_q ? alphamask(pal_rgb)
                                             : keymask(w_data, kpix)) : 32'd0);
 `else
-                d_wmask <= w_mask;
+                d_wmask <= bpp8_q ? p2_mask : w_mask;
 `endif
             end
 
@@ -570,6 +618,7 @@ module blit_stream #(
             q_wp <= {(QA+1){1'b0}}; q_rp <= {(QA+1){1'b0}};
             words <= 32'd0; clocks <= 32'd0;
             pl_run <= 1'b0; pl_wait <= 1'b0; pl_wr <= 1'b0; pw_en <= 1'b0;
+            p1_v <= 1'b0; p2_v <= 1'b0;
         end
     end
 
