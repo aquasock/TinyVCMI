@@ -86,6 +86,17 @@ static struct entry *table;
 static uint32_t period, ticks_per_dump, ticks, window, samples, dropped;
 static uint64_t start_mtime, next_cmp;
 
+/* The audio FIFO, so a drain is seen rather than inferred.  The level falls at
+ * 48,828 pairs a second, so a sample every tick (at 1 kHz, about 49 pairs of
+ * resolution) catches the moment the unit runs dry; the underrun count is the
+ * unit's own, 16 bits wide in STATUS, and a window reports what it grew by.
+ * frames=F is the unit's own frame counter, which advances only while
+ * it is enabled and draining, so it also says whether music was even playing
+ * during the window.  Only the level is sampled in the interrupt: the rest is
+ * read once, inside the dump, where the UART is already the dump's. */
+static int au_present;
+static uint32_t au_level_min, au_under_last, au_frames_last;
+
 static uint64_t mtime(void)
 {
 	uint32_t hi, lo;
@@ -231,6 +242,35 @@ static void dump(void)
 	tv_put_str(" stat_hits=");
 	tv_put_dec(cs.stat_hits);
 	tv_put_str("\r\n");
+	/* The audio FIFO on its own line, so it cannot be pushed off the end of
+	   the summary by the console's 319-character truncation: the lowest level
+	   any tick saw, the level now, the underruns the unit counted in this
+	   window, the frames it sent, and any write it refused.  A window whose
+	   min is near zero and whose under count is up is a main-thread stall
+	   longer than the FIFO's reserve, and the card counters on the line above
+	   say whether a request was open across it. */
+	if (au_present) {
+		uint32_t status = TV_AUDIO_STATUS;
+		uint32_t under = TV_AUDIO_UNDERRUNS(status);
+		uint32_t frames = TV_AUDIO_FRAMES;
+		/* the unit's field is 16 bits, so the growth wraps there */
+		uint32_t under_window = (under - au_under_last) & 0xffffu;
+
+		au_under_last = under;
+		tv_put_str("TVAUF min=");
+		tv_put_dec(au_level_min);
+		tv_put_str(" now=");
+		tv_put_dec(TV_AUDIO_LEVEL(status));
+		tv_put_str(" under=");
+		tv_put_dec(under_window);
+		tv_put_str(" frames=");
+		tv_put_dec(frames - au_frames_last);
+		tv_put_str(" drops=");
+		tv_put_dec(TV_AUDIO_DROPS);
+		end_line();
+		au_frames_last = frames;
+		au_level_min = TV_AUDIO_DEPTH;
+	}
 	/* Present cadence on its own line: the interval buckets in ms
 	   (<40,40-59,60-79,80-89,90-99,100-119,120-159,160-249,250+), the mean,
 	   the worst, and how long a present itself takes. */
@@ -335,6 +375,11 @@ void tv_profile_isr(void)
 #else
 	(void)pc;
 #endif
+	if (au_present) {
+		uint32_t level = TV_AUDIO_LEVEL(TV_AUDIO_STATUS);
+		if (level < au_level_min)
+			au_level_min = level;
+	}
 	ticks++;
 	if (ticks >= ticks_per_dump && !tv_rt_quiet) {
 		dump();
@@ -356,6 +401,14 @@ int tv_profile_start(uint32_t hz, uint32_t dump_ms)
 	if (!ticks_per_dump)
 		ticks_per_dump = 1;
 	start_mtime = mtime();
+	/* The audio unit, if this image has one: its FIFO is then sampled every
+	   tick and reported with each window. */
+	au_present = TV_AUDIO_ID == TV_AUDIO_ID_VALUE;
+	if (au_present) {
+		au_level_min = TV_AUDIO_DEPTH;
+		au_under_last = TV_AUDIO_UNDERRUNS(TV_AUDIO_STATUS);
+		au_frames_last = TV_AUDIO_FRAMES;
+	}
 	next_cmp = start_mtime + period;
 	set_cmp(next_cmp);
 	__asm__ volatile("csrw mtvec, %0" :: "r"(tv_profile_vector));

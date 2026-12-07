@@ -735,3 +735,34 @@ Measure the stutter instead of reasoning about it: build one `PROFILE_HZ=1 PROFI
 - User Test: PASS
 
 ---
+
+## 25 COMMIT Unreleased 2026-12-07T06:42:07-07:00
+
+#### Coming From:
+
+Unreleased d8d8275
+
+#### Purpose:
+
+Measure the music stutter the operator reported during hero movement and battle, which entry 24 could only attribute to the audio FIFO running dry and which entry 24's own next step proposed to test against the card counters.
+
+#### Outcome:
+
+The stutter is real, it is measured, and the card-read explanation entry 23 and 24 carried is falsified. The instrumentation is in the profiler rather than in a thread of its own: `firmware/rt/profile.c` samples the audio FIFO's level in the machine-timer interrupt, reads the unit's own underrun, frame and drop counters inside the window dump, and writes one new line per window, `TVAUF min=<level> now=<level> under=<underruns of this window> frames=<frames sent> drops=<refused writes>`; `firmware/rt/include/tv_profile.h` documents it. That path was chosen because it already owns the UART gate (`tv_rt_quiet`), the line pacing and the once-a-window cadence, so the counters cannot corrupt a card reply and cost no second observer. The run is one interactive session in `build/runs/up-20261207T062323/vcmi-music-prof.log`, built `PROFILE_HZ=1000 PROFILE_MS=10000 PROFILE_HOTSPOTS=0`, on an image that trained at error 0 with lanes locked 1111 over 422 trials, after the board was power-cycled with the operator's two-wire relay script because the previous run still held the core. The operator started a scenario, walked a hero across new terrain and fought a battle. Of the 90 windows that had music playing, 69 report `under=0` and 21 report a drain, 16.2 s of starvation in 903 s, 1.8 per cent, which is a lower bound because the unit's underrun field is 16 bits and a window can wrap it more than once. The static main menu is clean for 540 s across windows 10 to 63, holding the FIFO between 5,288 and 6,788 of its 8,192 pairs and never draining, which is the operator's "perfect quality when the CPU is not super busy" seen from the unit's side. Starvation appears exactly in the interaction windows: windows 82 to 88 cover the hero's movement and a battle's opening and starve 0.37 to 1.27 s each, and windows 65 to 75 cover entering the map. The card-read hypothesis is what this cycle disproves: window 86 spends 9.03 s of its 10.09 s inside 50 card reads, 89 per cent of the window, and starves only 0.37 s, while window 83 performs no card read at all and starves 0.93 s, and window 82 performs 2 reads for 0.38 s and starves 1.22 s. So the drain is not proportional to card I/O, and a whole-file sound read is a contributor at most rather than the cause; what the starved windows share instead is heavy main-thread work with few presents, between 0.1 and 15 frames a second against the menu's 30, which is the drawing path holding the A25 while nothing preempts it. What is established is therefore narrower than what was assumed: the unit genuinely goes dry, the driver never overruns it (`drops=0` in every window) and never mis-feeds it, the audio thread keeps the average rate at 48,828 frames a second, and the gap is scheduling on a cooperative core rather than data starvation. Unmeasured and needed: which code holds the CPU across those gaps, since this build has the hotspot table off and the width of one drain cannot be told from the 16-bit counter. Note that `TVPH`'s `max=` is a session-wide figure and not a window's, so the 5,566 ms present interval in these windows is the load stall of entry 24's session, not a per-window reading. The core-syntax audit was run: `.ai/core.md` is unchanged at 7cbc45e0, the `.ai/` change is this entry, and the active log holds 25 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+Name the code that holds the CPU, because the fix depends on which it is: measure the audio thread's own scheduling gap directly by having the driver record the longest interval between two `PlayDevice` calls and export it as a weak symbol the profiler prints beside `TVAUF`, which turns the wrapped 16-bit drain count into one honest worst-case figure per window, and pair it with one `PROFILE_HOTSPOTS=1` run at a reduced `PROFILE_HZ` such as 250, since entry 19 warned that the kilohertz table walk evicts the D-cache and perturbs the very drawing being measured. If the gaps land in the page copy, the hero animation's tile blits or the battle's drawing, the fix belongs to the cooperative scheduler and not to audio: a yield inside the long drawing loops, which entry 96 added to `blit_rect` and `engine_rect` and left unproven, is the shape to test, and it must be tested against the present rate and the map's animation rate so the yield is not paid for in picture. Do not enlarge the audio FIFO as the first move: it buys 168 ms more per depth doubling in block RAM and in a re-place under TOOL-083's pixel-clock hold rule, and a drain of more than a second per window would need a depth that doubles the fabric's audio storage. The music's own conversion stays as it is, 44,100 to 48,828 through SDL's resampler, since entry 19 measured it at 95.6 ms a second but entry 24 measured no starvation at all on a static screen. Also still open: entry 23's hero-movement slowdown, the map tiles drawn outside the viewport, the `sched_yield` in `blit_rect` and `engine_rect`, MiSTer-VCMI's `0004` and `0005`, and the intermittent start-up freeze.
+
+#### Files Modified:
+
+- firmware/rt/profile.c
+- firmware/rt/include/tv_profile.h
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

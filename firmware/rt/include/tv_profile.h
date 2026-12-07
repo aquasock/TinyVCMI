@@ -6,8 +6,13 @@
  * the caller when the pc is in a leaf such as a soft-float routine.  Every
  * dump_ms the counts are written to the UART and cleared, as
  *
- *   TinyVCMI PROF BEGIN w=<window> ms=<since start> samples=<n> dropped=<n> hz=<hz>
+ *   TinyVCMI PROF BEGIN w=<window> ...
  *   TVP <pc>:<ra>:<count> ...      (hex, up to ten pairs a line)
+ *   TVPH p=<buckets> mean=.. max=.. in=.. inmax=..   (present cadence)
+ *   TVAUF min=<level> now=<level> under=<n> frames=<n> drops=<n>
+ *                                  (the audio FIFO, when the image has one:
+ *                                  lowest level a tick saw, the level now,
+ *                                  underruns and frames of this window)
  *   TinyVCMI PROF END w=<window>
  *
  * Lines are paced (a gap after each) because TinyTang, forwarding the
