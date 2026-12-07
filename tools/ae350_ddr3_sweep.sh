@@ -63,15 +63,44 @@ make -s -C "$root/firmware/boot" BUILD="$out/firmware" >"$out/firmware.log" 2>&1
     { cat "$out/firmware.log"; exit 1; }
 # the ROM's INIT_FILE is read at synthesis, relative to the directory yosys runs in
 cd "$out" && mkdir -p build/firmware/boot && cp firmware/boot.hex build/firmware/boot/boot.hex
+# hdl-util's HDMI transmitter (fpga/ae350_ddr3/hdmi) takes its samples as
+# unpacked array ports, which Yosys's classic front end models as memories and
+# rejects, so those files go through read_slang while the rest of the design
+# stays on read_verilog (TinyExult's script takes the same split, as does
+# TinyNES's build_ae350_soc.sh, for the same reason).  Primitive visibility
+# needs the cell libraries twice over, once as -v sources and once as
+# --blackboxed-module, or a primitive is dropped without a word (core-log
+# entry 21).
+shim="$out/shim"
+mkdir -p "$shim"
+datdir=$(yosys-config --datdir 2>/dev/null)
+[[ -n "${datdir:-}" && -d "$datdir/gowin" ]] || datdir="$oss_suite/share/yosys"
+awk '/^[[:space:]]*specify[[:space:]]*$/ { skip=1 }
+     !skip { print }
+     /^[[:space:]]*endspecify[[:space:]]*$/ { skip=0 }' \
+    "$datdir/gowin/cells_sim.v" > "$shim/cells_sim_nospecify.v"
+cp "$datdir/gowin/cells_xtra_gw5a.v" "$shim/cells_xtra_gw5a.v"
+export LC_ALL=C
+libmods=$(grep -hoE '^[[:space:]]*module [A-Za-z_][A-Za-z0-9_]*' "$shim"/cells_*.v |
+          awk '{print $2}' | sort -u)
+dnames=$(grep -rhoE '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*' "$ssrc" "$ssrc/hdmi" \
+              --include=*.v --include=*.sv 2>/dev/null |
+         sed 's/^[[:space:]]*//' | sort -u)
+bb=$(comm -12 <(echo "$libmods") <(echo "$dnames")) || true
+bbflags=$(echo "$bb" | sed 's/^/--blackboxed-module /' | paste -sd' ')
+hdmi_srcs="$ssrc/hdmi/hdmi_silent.sv $ssrc/hdmi/hdmi.sv $ssrc/hdmi/packet_assembler.sv $ssrc/hdmi/packet_picker.sv $ssrc/hdmi/audio_sample_packet.sv $ssrc/hdmi/audio_clock_regeneration_packet.sv $ssrc/hdmi/audio_info_frame.sv $ssrc/hdmi/auxiliary_video_information_info_frame.sv $ssrc/hdmi/source_product_description_info_frame.sv $ssrc/hdmi/serializer.sv $ssrc/hdmi/tmds_channel.sv"
 yosys -Q -T -q -l "$out/synth.log" -p "
     read_verilog -lib $cells
+    read_verilog -lib $shim/cells_xtra_gw5a.v
+    read_verilog -lib $shim/cells_sim_nospecify.v
+    read_slang --std 1800-2017 -U SYNTHESIS -D GW_IDE --allow-use-before-declare --allow-lib-module-redef $bbflags -v $shim/cells_sim_nospecify.v -v $shim/cells_xtra_gw5a.v -I $ssrc/hdmi $hdmi_srcs
     read_verilog $ssrc/top.v $wsrc/wr_core.v $wsrc/rd_align.v $wsrc/rd_check.v
     read_verilog $src/ctrl_glue.v $src/dfi_phy.v $src/ddr3_derot.v $src/ddr3_bist.v
     read_verilog $src/ddr3_ctl.v $ssrc/ahb_ddr3.v
     read_verilog $ssrc/ddr3_arb.v $ssrc/ddr3_perf.v $ssrc/video_ddr3.v $ssrc/dvi_tx.v
     read_verilog $ssrc/blit_stream.v
     read_verilog -sv $ssrc/ahb_boot_rom.sv $ssrc/ahb_ram.sv $ssrc/exts_uart.sv $ssrc/exts_video.sv $ssrc/exts_perf.sv
-    read_verilog -sv $ssrc/report_char.sv $ssrc/ae350_sys.sv
+    read_verilog -sv $ssrc/report_char.sv $ssrc/ae350_sys.sv $ssrc/i2s_out.sv
     synth_gowin -family gw5a -top top -run :map_luts
     sort
     read_verilog -icells -lib -specify +/abc9_model.v

@@ -159,10 +159,22 @@ endmodule
 
 // ---- the pixel clock: raster, line buffers, the FIFO's read side ------------
 module vid_pix #(
-    parameter integer WORDS = 160
+    parameter integer WORDS = 160,
+    // how far this unit's raster leads the transmitter's cx/cy (see the
+    // cx_in/cy_in comment); the bench pins it to 0 to drive its own
+    parameter integer LEAD = 2
 ) (
     input  wire           pix_clk,
     input  wire           pix_rst,
+    // The transmitter's raster (hdl-util's hdmi.sv).  It presents cx/cy for
+    // the pixel whose colour it samples next clock, so this unit's own raster
+    // runs LEAD pixels ahead of it: one for this register and one for the
+    // pairing of the colour with the mode computed from the transmitter's cx
+    // (TinyNES's video.sv takes the same lead for the same reason).  With the
+    // DVI-only dvi_tx.v there was no transmitter raster to follow and this
+    // unit counted its own (core-log entry 21).
+    input  wire [10:0]    cx_in,
+    input  wire [9:0]     cy_in,
     // the bus side's registers (exts_video), on bus_clk
     input  wire           enable,
     input  wire           mode8,            // bus_clk: the 8-bit indexed mode
@@ -191,6 +203,7 @@ module vid_pix #(
 );
     localparam [7:0] WORDS8 = WORDS[7:0];       // a 32-bit line's words, as req_len carries them
     localparam integer H_ACTIVE = 1280, H_TOTAL = 1650, HS_START = 1390, HS_END = 1430;
+    localparam [10:0]  LEAD_WRAP = H_TOTAL - LEAD;
     localparam integer V_ACTIVE = 720,  V_TOTAL = 750,  VS_START = 725,  VS_END = 730;
 
     function [3:0] b2g(input [3:0] b);
@@ -343,10 +356,15 @@ module vid_pix #(
             pend <= 1'b1;
         end
 
-        // raster
-        cx <= (cx == H_TOTAL - 1) ? 11'd0 : cx + 1'b1;
-        if (cx == H_TOTAL - 1)
-            cy <= (cy == V_TOTAL - 1) ? 10'd0 : cy + 1'b1;
+        // raster: the transmitter's position, led by LEAD and wrapping into
+        // the next line and frame as its counters do
+        if (cx_in >= LEAD_WRAP) begin
+            cx <= cx_in - LEAD_WRAP;
+            cy <= (cy_in == V_TOTAL - 1) ? 10'd0 : cy_in + 1'b1;
+        end else begin
+            cx <= cx_in + LEAD;
+            cy <= cy_in;
+        end
 
         if (line_start && cy == V_ACTIVE) begin     // the first blank line
             vbl_tog <= ~vbl_tog;

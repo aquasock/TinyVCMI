@@ -598,3 +598,40 @@ None.
 - User Test: N/A
 
 ---
+## 21 COMMIT Unreleased 2026-12-06T21:49:28-07:00
+
+#### Coming From:
+
+Unreleased a53427c
+
+#### Purpose:
+
+Give the bitstream an audio path by replacing the video-only transmitter with hdl-util's HDMI 1.4a one and adding the I2S sample FIFO, so a later cycle can carry sound.
+
+#### Outcome:
+
+The transmitter replacement is on the board and the operator reports "everything works perfect": the picture, the 800x600 window, the menus and the map are all correct on hdl-util's HDMI transmitter, with the DVI-only `dvi_tx.v` no longer instantiated. The port was taken from TinyExult at `5983891` rather than re-derived, and the files are byte-identical to its copies: eleven files in `fpga/ae350_ddr3/hdmi/` including hdl-util's `LICENSE-MIT`, plus `i2s_out.sv`. `fpga/ae350_ddr3/top.v` is generated, so the edits belong to `tools/ddr3_write.py` and were made there: the `dvi_tx` instance became `hdmi_silent` plus `ELVDS_OBUF tmds_buf [3:0]`, and the audio pair is latched on `pix_clk` from `i2s_out`'s toggle, with `clk_audio` raised for one pixel clock — a free-running bus-domain clock carried no audio at all on TinyNES's board. `video_ddr3.v`'s `vid_pix` now follows the transmitter's raster instead of counting its own: it gains `cx_in`/`cy_in` and a `LEAD` parameter (2), because the transmitter presents the pixel whose colour it samples next clock. `ae350_sys.sv` gains the audio ports and an `i2s_out #(.DEPTH_BITS(13))` instance at `0xe8030000`; the perf window had to be narrowed from `exts_addr[17]` alone to `[17] && !audio_hit` or `0xe8030000` would have hit both, and nothing else moved. `tb_video.v` now drives the raster itself with `LEAD(0)`, which keeps the bench's video timing what it measured before. Two build facts cost a run each and are recorded. `fpga/ae350_ddr3/top.v` is a generated file, so editing it directly is overwritten by `tools/ddr3_write.py` and the sweep refuses to run on the stale hash; the generator is the file to edit. And the HDMI sources take their samples as unpacked array ports, which Yosys's Verilog front end rejects ("Insufficient number of array indices for audio_sample_word"), so they go through `read_slang` with the cell libraries loaded both as `-v` sources and as `--blackboxed-module`, as TinyExult's script does; the classic front end also needs `cells_sim.v` loaded as a library or `ELVDS_OBUF` is an unknown array type. Synthesis and the DDR3 boundary gate pass. Twelve seeds were placed in parallel from scratch with `nextpnr-tinyvcmi-arcs`, the patched-chipdb build, because `nextpnr-reuse` cannot load `libpython3.11.so.1.0` after the move to the GIT disk and a changed netlist is not a reuse case anyway; eleven of twelve landed at 89 to 99 MHz on `pclk` against its 100 MHz constraint, which matches TOOL-072's recorded median of 93.11 MHz, and only seed 9 closed every clock: `pclk` 101.17, `pix_clk` 81.65, `bus_clk` 79.80, `core.rx.clk` 59.14, `mclk` 454.13, plus `ae350_clock_check.py` reporting GB10 at all four `bus_clk` taps and no unmeasured pixel-clock bridge. Seed 9 carries one hold violation on `pix_clk`, which TOOL-083 records as the shape that can cost HDMI audio while leaving the picture clean; the picture is confirmed clean on the board and the audio is not yet testable, so that risk is carried forward rather than dismissed. Deployed as `/root/cores/console138k/tinyvcmi.bin`, 4,780,726 bytes, `.bin` SHA-256 `755f52af`, `.fs` SHA-256 `0ce7b6aa`, with DDR3 trained error 0, lanes locked 1111 over 422 trials, hand-over and UART1 at 5 Mbaud; VCMI reached its menu in 100.3 s in `build/runs/up-20261206T213910/vcmi-hdmi2.log` with six threads and no fault line, and the operator confirmed the picture. Nothing writes the audio FIFO yet — `audio_test` is TinyExult's and does not exist here — so this cycle proves the transmitter replacement did not break video; it does not prove audio. The core-syntax audit was run: `.ai/core.md` is unchanged at 5559 bytes, the `.ai/` changes are this entry, and the active log holds 21 of 100 entries.
+
+#### Next Steps:
+
+Prove the audio path with a program that writes the FIFO, because the fabric now has it and nothing exercises it: port TinyExult's `firmware/apps/audio_test` and `tools/audio_check.py`, put a 1 kHz tone on the left and 2 kHz on the right, and read the unit's register at `0xe8030000` for the frame rate, `UNDER` and `DROPS`. Do that before the SDL audio driver, since a silent unit and a silent driver look alike. Watch seed 9's `pix_clk` hold violation specifically: TOOL-083 records a single violation losing HDMI audio with a clean picture, so if the tone is silent or drops out, re-place rather than debugging the driver — `s11` was one hold away from clean and would be the next seed to try. Then the SDL driver with the 44,100-to-48,828 conversion in it rather than SDL's windowed-sinc resampler. Also still open: the dead marking machinery the private-screen change left behind, the present copying the window even when nothing changed, MiSTer-VCMI's `0004` and `0005`, the `sched_yield` remaining in `blit_rect` and `engine_rect`, the scripted route's re-derivation at 800x600, and music.
+
+#### Files Modified:
+
+- THIRD_PARTY.md
+- fpga/ae350_ddr3/ae350_sys.sv
+- fpga/ae350_ddr3/hdmi/
+- fpga/ae350_ddr3/i2s_out.sv
+- fpga/ae350_ddr3/tb_video.v
+- fpga/ae350_ddr3/top.v
+- fpga/ae350_ddr3/video_ddr3.v
+- tools/ae350_ddr3_sweep.sh
+- tools/ddr3_write.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

@@ -224,3 +224,38 @@ project's.
   finding is recorded as a fact in `.ai/core-reference.md` and this log.
 - **VCMI 1.7.5** (`6901839`) is read for its interface expectations
   (VCMI-004, VCMI-005) and is not redistributed here.
+
+## hdl-util's HDMI transmitter (`fpga/ae350_ddr3/hdmi`)
+
+- **Source:** hdl-util's <https://github.com/hdl-util/hdmi>, vendored as
+  `hdmi_silent.sv` and the ten modules it needs.
+- **Licence:** MIT, Copyright (c) 2019 Sameer Puri. The vendored tree carries
+  its `LICENSE-MIT` unchanged.
+- **Provenance:** copied from TinyExult at commit `5983891` (its v0.1.0),
+  `fpga/ae350_ddr3/hdmi/`, where it replaced the DVI-only transmitter on this
+  same `video_ddr3.v` lineage and was qualified on the board with HDMI audio
+  (TinyExult VIDEO-006). TinyExult in turn copied the tree from TinyNES at
+  `7013393` (`fpga/hdmi/`), and `hdmi_silent.sv` there is GPL-3.0-only;
+  this repository is GPL-3.0, so the two compose cleanly.
+- **Why it is here:** the DVI-only `dvi_tx.v` in this tree sends no data
+  islands, so it cannot carry audio. `dvi_tx.v` is kept, uninstantiated, as
+  the fallback for an image whose islands need not be trusted.
+- **Modified:** not modified. The only local addition is the `read_slang`
+  split in `tools/ae350_ddr3_sweep.sh`, because these files take their
+  samples as unpacked array ports that Yosys's Verilog front end rejects.
+
+## i2s_out (`fpga/ae350_ddr3/i2s_out.sv`)
+
+- **Source:** TinyNES at commit `7013393` (`fpga/ae350_soc/i2s_out.sv`),
+  carried here through TinyExult unchanged.
+- **Licence:** GPL-3.0-only, the file's own SPDX header. This repository is
+  GPL-3.0, so it composes cleanly.
+- **Changed once, upstream of here:** its reset is synchronous, where
+  TinyNES's is asynchronous, because nextpnr times an asynchronous reset as a
+  path through the register and failed the bus clock on it (TOOL-073); the
+  file's own header says so. That change came from TinyExult and is carried
+  here as-is.
+- **Changed here:** nothing in the file. The FIFO depth is set at the
+  instantiation in `ae350_sys.sv` (`DEPTH_BITS 13`, 8192 pairs, 168 ms)
+  deliberately, so that this file stays the same as the one TinyExult ran on
+  the board.

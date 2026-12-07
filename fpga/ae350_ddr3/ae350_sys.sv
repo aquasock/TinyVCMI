@@ -112,6 +112,12 @@ module ae350_sys #(
     input  wire          vid_in_vbl,
     input  wire [15:0]   vid_late,
 
+    // the audio sample FIFO (i2s_out), whose frame stream the HDMI
+    // transmitter reads; one toggle a frame with the pair held beside it
+    output wire          aud_toggle,
+    output wire [15:0]   aud_left,
+    output wire [15:0]   aud_right,
+
     // ddr3_perf's PCLK snapshot, for exts_perf
     input  wire [383:0]  perf_snap,
     input  wire          perf_snap_tog
@@ -225,23 +231,33 @@ module ae350_sys #(
     // audio are not here, so the link's inputs are idle.  Each slave drives
     // its own hready and hresp, which are combined, and the read data is
     // that of the slave the last transfer went to, as TinyNES chooses it.
-    wire perf_hit = exts_addr[17];
-    wire video_hit = exts_addr[16] && !perf_hit;
-    wire uart_hit = !exts_addr[16] && !perf_hit;
-    wire [31:0] uart_rdata, video_rdata, perf_rdata;
+    // The audio FIFO takes exts_addr[17] and [16] together, 0xe8030000, so
+    // the perf window is narrowed to [17] alone: with the old term 0xe8030000
+    // would have hit both (core-log entry 21).  Nothing moves -- uart stays
+    // 0xe8000000, video 0xe8010000, perf 0xe8020000.
+    wire audio_hit = exts_addr[17] && exts_addr[16];
+    wire perf_hit = exts_addr[17] && !audio_hit;
+    wire video_hit = exts_addr[16] && !exts_addr[17];
+    wire uart_hit = !exts_addr[16] && !exts_addr[17];
+    wire [31:0] uart_rdata, video_rdata, perf_rdata, audio_rdata;
     wire uart_ready, uart_resp, video_ready, video_resp, perf_ready, perf_resp;
-    reg  data_video = 1'b0, data_perf = 1'b0;
+    wire audio_ready, audio_resp;
+    reg  data_video = 1'b0, data_perf = 1'b0, data_audio = 1'b0;
     always @(posedge bus_clk)
         if (!resetn) begin
             data_video <= 1'b0;
             data_perf <= 1'b0;
+            data_audio <= 1'b0;
         end else if (exts_ready && exts_sel && exts_trans[1]) begin
             data_video <= video_hit;
             data_perf <= perf_hit;
+            data_audio <= audio_hit;
         end
-    assign exts_rdata = data_perf ? perf_rdata : data_video ? video_rdata : uart_rdata;
-    assign exts_ready = uart_ready & video_ready & perf_ready;
-    assign exts_resp = uart_resp | video_resp | perf_resp;
+    assign exts_rdata = data_audio ? audio_rdata :
+                        data_perf  ? perf_rdata  :
+                        data_video ? video_rdata : uart_rdata;
+    assign exts_ready = uart_ready & video_ready & perf_ready & audio_ready;
+    assign exts_resp = uart_resp | video_resp | perf_resp | audio_resp;
 
     exts_perf perf_regs (
         .clk(bus_clk),
@@ -266,6 +282,31 @@ module ae350_sys #(
         .snap_tog(perf_snap_tog),
         .pf_depth(pf_depth),
         .tap(perf_tap)
+    );
+
+    // DEPTH_BITS 13 is 8192 sample pairs, 168 ms at 48,828.125 Hz, against
+    // TinyNES's 11 (2048 pairs, 42.7 ms).  Its FIFO holds the only cushion a
+    // program gets: nothing preempts the A25 (AE350-005), so the audio thread
+    // runs only when the main thread yields, and a stretch of main-thread
+    // work longer than the FIFO drains it, which is heard as a click.  Passed
+    // here rather than in i2s_out.sv so that file stays TinyNES's, unchanged
+    // (TinyExult AUDIO-004, core-log entry 21).
+    i2s_out #(.DEPTH_BITS(13)) sound (
+        .clk(bus_clk),
+        .resetn(resetn),
+        .haddr(exts_addr[11:0]),
+        .htrans(exts_trans),
+        .hsel(exts_sel && audio_hit),
+        .hwrite(exts_write),
+        .hsize(exts_size),
+        .hwdata(exts_wdata),
+        .hready_in(exts_ready),
+        .hrdata(audio_rdata),
+        .hready(audio_ready),
+        .hresp(audio_resp),
+        .audio_toggle(aud_toggle),
+        .audio_left(aud_left),
+        .audio_right(aud_right)
     );
 
     exts_video video_regs (

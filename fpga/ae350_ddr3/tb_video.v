@@ -125,8 +125,26 @@ module tb_video;
     wire [15:0]  late;
     wire [23:0]  rgb;
     wire         de, hs, vs;
-    vid_pix pixs (
+    // The bench stands in for the transmitter's raster: hdl-util's hdmi.sv
+    // owns cx/cy on the board, so vid_pix follows them and takes no lead here
+    // (LEAD 0), which keeps this bench's video timing what it measured before
+    // (core-log entry 21).
+    reg  [10:0] raster_x = 11'd0;
+    reg  [9:0]  raster_y = 10'd0;
+    always @(posedge pix_clk) begin
+        if (pix_rst) begin
+            raster_x <= 11'd0;
+            raster_y <= 10'd0;
+        end else if (raster_x == 11'd1649) begin
+            raster_x <= 11'd0;
+            raster_y <= (raster_y == 10'd749) ? 10'd0 : raster_y + 1'b1;
+        end else begin
+            raster_x <= raster_x + 1'b1;
+        end
+    end
+    vid_pix #(.LEAD(0)) pixs (
         .pix_clk(pix_clk), .pix_rst(pix_rst),
+        .cx_in(raster_x), .cy_in(raster_y),
         .enable(enable), .mode8(mode8), .scale2(scale2),
         .pal_data(pal_data), .pal_tog(pal_tog), .pal_ack(pal_ack),
         .base_line(base_line), .base_tog(base_tog), .base_ack(base_ack),
