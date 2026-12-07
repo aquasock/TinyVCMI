@@ -538,3 +538,34 @@ Take the second step of the audio plan, which is the only part of the music ques
 - User Test: PASS
 
 ---
+## 19 COMMIT Unreleased 2026-12-06T18:21:01-07:00
+
+#### Coming From:
+
+Unreleased 38aef59
+
+#### Purpose:
+
+Measure what one second of music costs the A25 through the two parts of the path that use floating point, since that was the only open question about music and the rest of the audio plan depends on the answer.
+
+#### Outcome:
+
+One second of music costs about 125 ms of the A25, or 12.5 per cent, so music fits with room to spare. The measurement was made before any hardware work, as the plan required: `tools/build_sdl2.sh` and `tools/build_sdl2_addons.sh` were rebuilt into `build/sdl-fpu` with `SDL_MARCH=rv32imfdc_zicsr_zifencei`, the add-ons script gained an opt-in `MUSIC_MP3=1` that adds `-DMUSIC_MP3_MINIMP3` and compiles `music_minimp3.c`, and `firmware/apps/mp3_bench` measures the decode and the resample on the board under `ae350run`. Against `/card/data/Mp3/AITheme0.mp3` (746,847 bytes, 44,100 Hz stereo, 46.79 s of audio): minimp3 decoded all 4,126,464 samples in 1,398.3 ms, which is 29.9 ms per second of audio; SDL's resampler converted 44,100 to 48,828 Hz into 9,135,464 bytes in 4,473.1 ms, which is 95.6 ms per second of audio; together 125.5 ms per second of music, 12.5 per cent of the A25. The resampler is three quarters of the cost and the decoder a quarter. Both use the hardware FPU rather than soft-float: `music_minimp3.o` holds 256 `flw`, 110 `fsw`, 65 `fadd.s` and 59 `fmul.s` against zero `__addsf3`-family libcalls, and `audio_SDL_audiocvt.o` holds 367 `flw`, 184 `fsw` and 73 `fmul.s` against zero libcalls. AE350-013's control-register hazard was checked and is not triggered by anything on this path: across every SDL object the only `fsflags` writes are two in `SDL_stdlib.o`, in the maths wrappers that save the flag register around a comparison, and the benchmark verifies their results on the board rather than assuming them -- "SDL maths correct (fabs, copysign, ceil, floor, sqrt)". The measurement also settles the coupling the review predicted: the only `ms * 1000` on ticks in the tree was inside `SDL_Delay`, which entry 18 rewrote. Two corrections belong here. Earlier entries and the review described the music decoders as needing floating point that the port lacked; in fact VCMI, its dependencies and the runtime have been `rv32imfdc` / `ilp32` since entry 52 (`tools/cmake/ae350-threads.cmake:54`, `firmware/rt/rt.mk:56`), and only SDL was soft-float, so this was a rebuild and not a port. And this cycle's own first run used the wrong card path: the benchmark was built with `/card/Mp3` after a wrong inference from a directory listing, which failed to open the file, before `/card/data/Mp3` -- the path it had all along, since `/card` maps to `root/media/vcmi` -- was restored; the run quoted above is from the correct path. Not measured: SDL_mixer's own mixing cost, which is per output sample rather than per decoded sample and is integer code; and the menu's `TVPH` on this FPU build, because the app was not relinked against `build/sdl-fpu` and so the video path is untouched -- the guard is still owed before an FPU SDL binary ships, since `libSDL2.a` is where the video driver lives. The core-syntax audit was run: `.ai/core.md` is unchanged at 5559 bytes, the only `.ai/` change is this entry, and the active log holds 19 of 100 entries.
+
+#### Next Steps:
+
+Before any FPU SDL binary ships, build the VCMI app against `build/sdl-fpu` and compare the menu's `TVPH` with entry 17's baseline: that rebuild swaps the archive holding the video driver, and a present-rate change would mean the FPU build perturbed drawing. Then the hardware stage, in which hdl-util's `hdmi.sv` replaces `dvi_tx` and `i2s_out` is taken from TinyExult at 8192 pairs, gated by `board_gate.sh` and `audio_check.py` on every image that closes timing. Keep `MUSIC_MP3` at 0 in the shipping build until stage 4: the measurement shows music is affordable, not that it is ready. Also still open: the dead marking machinery the private-screen change left behind, the present copying the window even when nothing changed, MiSTer-VCMI's `0004` and `0005`, the `sched_yield` remaining in `blit_rect` and `engine_rect`, the scripted route's re-derivation at 800x600, and audio.
+
+#### Files Modified:
+
+- tools/build_sdl2_addons.sh
+- firmware/apps/mp3_bench/main.c
+- firmware/apps/mp3_bench/Makefile
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: N/A
+
+---

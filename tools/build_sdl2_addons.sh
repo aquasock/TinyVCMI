@@ -6,6 +6,8 @@
 #
 #   build_sdl2_addons.sh [OUT_DIR]   default build/sdl, after build_sdl2.sh
 #   SDL_MARCH=<arch> ...             as build_sdl2.sh (default rv32imc)
+#   MUSIC_MP3=1 ...                  build MP3 playback (bundled minimp3),
+#                                    which needs the F extension in SDL_MARCH
 #
 # VCMI 1.7.5 needs both (VCMI-005): SDL_ttf for its TrueType fonts
 # (config/fonts.json, the Noto fonts in Mods/vcmi), SDL_image for
@@ -117,9 +119,20 @@ done
 # mp3utils.c for the ID3 tags a WAV file may carry; every music decoder is
 # left undefined, so its file compiles to nothing.
 mix=SDL2_mixer-$mix_ver
+# MUSIC_MP3=1 adds MP3 playback through the bundled minimp3 decoder
+# (src/codecs/music_minimp3.c, MINIMP3_IMPLEMENTATION in one object).  It uses
+# floating point, as does SDL's resampler, so it wants SDL_MARCH with the F
+# extension, e.g. rv32imfdc_zicsr_zifencei.  Off by default so the shipping
+# build stays WAV-only (VCMI-005: audio deferred).
+music_mp3=${MUSIC_MP3:-0}
 mix_flags="-DMUSIC_WAV -I$mix/include -I$mix/src -I$mix/src/codecs"
-for f in "$mix"/src/*.c "$mix"/src/codecs/load_*.c "$mix"/src/codecs/music_wav.c \
-         "$mix"/src/codecs/mp3utils.c; do
+mix_srcs=("$mix"/src/*.c "$mix"/src/codecs/load_*.c "$mix"/src/codecs/music_wav.c \
+          "$mix"/src/codecs/mp3utils.c)
+if [[ $music_mp3 == 1 ]]; then
+    mix_flags+=" -DMUSIC_MP3_MINIMP3"
+    mix_srcs+=("$mix"/src/codecs/music_minimp3.c)
+fi
+for f in "${mix_srcs[@]}"; do
     # shellcheck disable=SC2086
     compile "obj_mix/$(basename "$f" .c).o" "$f" $sdl_inc $mix_flags
 done
