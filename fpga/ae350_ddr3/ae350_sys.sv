@@ -117,6 +117,9 @@ module ae350_sys #(
     output wire          aud_toggle,
     output wire [15:0]   aud_left,
     output wire [15:0]   aud_right,
+    // 1 when the audio unit is at its own 48 kHz-class rate, 0 at 44.1 kHz:
+    // the HDMI transmitter needs it for clock regeneration and the infoframe.
+    output wire          aud_rate_48k,
 
     // ddr3_perf's PCLK snapshot, for exts_perf
     input  wire [383:0]  perf_snap,
@@ -306,7 +309,8 @@ module ae350_sys #(
         .hresp(audio_resp),
         .audio_toggle(aud_toggle),
         .audio_left(aud_left),
-        .audio_right(aud_right)
+        .audio_right(aud_right),
+        .audio_rate_48k(aud_rate_48k)
     );
 
     exts_video video_regs (

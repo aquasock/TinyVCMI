@@ -887,3 +887,41 @@ None.
 - User Test: FAIL
 
 ---
+
+## 30 COMMIT Unreleased 2026-12-07T13:40:33-07:00
+
+#### Coming From:
+
+Unreleased 7ad2411
+
+#### Purpose:
+
+Give the FPGA audio unit a selectable sample rate so 44.1 kHz is supported on average as well as the unit's own 48,828.125 Hz, and let the SDL driver advertise it so SDL stops resampling every audio sample.
+
+#### Outcome:
+
+44.1 kHz now runs in the fabric and the operator reports graphics and audio "all perfect" on the adventure map, with the hero moving about as well as before. The rate is a new register in `fpga/ae350_ddr3/i2s_out.sv` at offset `0x018`: bit 0 clear (the reset value) keeps the unit's own 48,828.125 Hz, an exact 1536 bus clocks a frame, and bit 0 set selects 44,100 Hz. No integer divisor of the bus clock reaches 44.1 kHz (75 MHz / 44,100 = 1700.68 bus clocks), so that rate comes from a 32-bit phase accumulator adding 2,525,441 per bus clock and taking its carry as the frame strobe; the rounding leaves 44,100.004 Hz, 4 mHz out, and each frame boundary lands within one bus clock of ideal. The accumulator and its select register restart when RATE is written, so the first frame at the new rate is whole. `audio_rate_48k` is now an output of the unit driven by that register instead of the constant `1'b1` `hdmi_silent.sv` passed, which needed a port on the wrapper, a port on `ae350_sys.sv`, and a two-flop synchroniser into the pixel domain in `tools/ddr3_write.py` beside the existing audio data path, because the register lives in the bus domain and the transmitter reads it in `pix_clk`; `top.v` is generated, so the generator was the file to edit (entry 21's lesson). On the firmware side `TV_AUDIO_RATE` joins the register block in `firmware/include/tinyvcmi.h` and `firmware/sdl/SDL_tinyvcmciaudio.c` honours the program's request: a program asking for exactly 44,100 Hz gets it and SDL does no conversion, anything else falls back to the unit's own rate and SDL converts as before, so behaviour for existing programs is unchanged. Simulation first, as required: `tools/sim_i2s_rate.sh` with `fpga/ae350_ddr3/tb_i2s_rate.sv` checks the reset rate is exactly 1536 bus clocks a frame, that `audio_rate_48k` follows the register, and that 200 frames at 44.1 kHz span 340,136 bus clocks against 340,136.05 expected, and it reports `RESULT: PASS`. The bitstream went through `tools/ae350_ddr3_sweep.sh` with the `nextpnr-tinyvcmi-arcs` build, since the reuse build cannot load `libpython3.11.so.1.0` after the move to the GIT disk (entry 21); ten seeds were placed in parallel and only three closed every clock, seed 2 at `bus_clk` 75.69 and `pclk` 103.26, seed 5 at 76.01 and 105.20, seed 10 at 76.19 and 102.41, all with `pix_clk` and `core.rx.clk` passing too. No seed had zero hold violations, which matches entry 21's finding that the pixel clock on general routing cannot reach it. Seed 10 was chosen because its five holds land on `vpix` and the TMDS serializer and none on an audio register, where seed 5's three include one on `aud_l` and seed 2's eleven include one in `audio_sample_word_buffer`, the shape TOOL-083 records as able to cost audio with a clean picture. `tools/ae350_clock_check.py` passes seed 10 with GB10 at all four bus-clock taps and no unmeasured pixel bridges, and `tools/ddr3_write.py --check` reports the generated sources current after regenerating them. Deployed as `/root/cores/console138k/tinyvcmi-rate.bin`, 4,786,250 bytes, `.bin` SHA-256 `d3aa6837...`, and the board trained it at error 0 with lanes locked 1111 over 421 trials; `vcmi-rate.elf` went on the card at 22,978,732 bytes and reached the menu in 96.8 s with no trap. Two independent measurements agree on the board. `TVAUF frames=` divided by each window's length gives 44,101 Hz median across 24 windows from window 2 onward, against 48,832 in window 1 before the driver wrote the register, which is the transition itself; `drops=0` in every window, so the unit never refused a write. And `SDL_ResampleAudio` falls from 6.0 to 6.4 per cent of all samples in entry 28's idle-map windows to 0.30 per cent, so SDL has stopped converting. The remaining limits are recorded rather than fixed: the I2S serializer's own clocks stay at 48,828.125 Hz whatever RATE says, because MCLK is made by the integer `MCLK_DIV` counter, so the pins keep their scaffolding role and would need a fractional MCLK divider before a DAC is wired; the accumulator's bus-clock granularity is fine for HDMI data islands, which buffer, and would not be fine for a DAC's MCLK; and the saving this buys on the CPU is about 6 per cent of the idle map's samples, not a change in the map's frame rate, which is why movement is unchanged. The core-syntax audit was run: `.ai/core.md` is unchanged at 7cbc45e0, the `.ai/` change is this entry, and the active log holds 30 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+The natural next fabric step is the one the consultant ranked first and this cycle did not touch: the map and battle blitting operations the A25 still does itself, 8-bit indexed sprites through a palette (`Blit1to4Key` and `CSDL_Ext::blit8bppAlphaTo24bpp`, about 15 per cent of the idle map between them) and the copies `engine_rect` refuses, about 6 per cent. Phase A of that proposal keeps today's synchronous semantics and only widens `engine_rect`, which is the safe half; Phase B's descriptor ring is what reaches the 32x32 map tiles and needs a fence rule plus a per-program audit of direct pixel writes. Before either, the small item entry 28 listed is worth taking because it is in the shared runtime and costs nothing to accept: `now_ns()` in `firmware/rt/pthread.c` does two 64-bit divisions on every timed-wait poll, about 1 per cent of the A25 with `__udivdi3` and its kin at 5 per cent in this cycle's profile, and a deadline converted to cycles once at the start of the wait removes them. When the I2S path is wanted for a real DAC rather than HDMI, the accumulator here is the wrong tool: it needs a fractional `MCLK_DIV` so the serializer's word clock tracks the selected rate, and the granularity question above has to be answered for the DAC in use. The AI turn time remains the largest open problem and is untouched: see entry 29's plan, one `--onlyAI` run with hotspots to find out whether the minute per player is computation in Nullkiller2 or waiting. Also still open: the adventure map's animated-content redraw, whose measurement stands but whose three fixes were rejected in entry 29; the map tiles drawn outside the viewport; the `sched_yield` in `blit_rect` and `engine_rect`; the intermittent start-up freeze; and the driver's dead cursor-overlay code.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/i2s_out.sv
+- fpga/ae350_ddr3/hdmi/hdmi_silent.sv
+- fpga/ae350_ddr3/ae350_sys.sv
+- fpga/ae350_ddr3/top.v
+- fpga/ae350_ddr3/tb_i2s_rate.sv
+- tools/ddr3_write.py
+- tools/sim_i2s_rate.sh
+- firmware/include/tinyvcmi.h
+- firmware/sdl/SDL_tinyvcmciaudio.c
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

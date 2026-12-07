@@ -108,13 +108,15 @@
 #define TV_AUDIO_DATA    TV_AUDIO_REG(0x0c) /* write: one pair, {left, right} */
 #define TV_AUDIO_FRAMES  TV_AUDIO_REG(0x10) /* read: frames sent since reset */
 #define TV_AUDIO_DROPS   TV_AUDIO_REG(0x14) /* read: writes to a full FIFO */
+#define TV_AUDIO_RATE    TV_AUDIO_REG(0x18) /* bit 0: 0 = 48,828 Hz, 1 = 44,100 */
 #define TV_AUDIO_ID_VALUE 0x544e4131u /* "TNA1" */
 #define TV_AUDIO_ENABLE   0x1u
 #define TV_AUDIO_FLUSH    0x2u
 #define TV_AUDIO_LEVEL(s) ((s) & 0x3fffu) /* 14 bits: the depth is 8192 pairs */
 #define TV_AUDIO_UNDERRUNS(s) ((s) >> 16)
 #define TV_AUDIO_DEPTH    8192u /* 168 ms at TV_AUDIO_RATE_HZ */
-#define TV_AUDIO_RATE_HZ  48828u /* 75000000 / 1536 */
+#define TV_AUDIO_RATE_HZ  48828u /* 75000000 / 1536, the unit's own rate */
+#define TV_AUDIO_RATE_44K 44100u /* selected by TV_AUDIO_RATE bit 0 */
 #define TV_AUDIO_RATE_NUM 75000000u
 #define TV_AUDIO_RATE_DEN 1536u
 /* BUSY rises in the write that starts the blit and falls once its last write

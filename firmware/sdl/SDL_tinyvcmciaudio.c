@@ -233,11 +233,20 @@ static int TINYVCMIAUDIO_OpenDevice(SDL_AudioDevice *device, const char *devname
         return SDL_SetError("TinyVCMI: no usleep (build with RT_THREADS=1)");
     }
 
+    /* The rate: honour the program's request exactly when the unit can make
+     * it, so SDL does no resampling at all.  The unit can run 44,100 Hz (a
+     * phase accumulator, core-log entry 30) or its own 48,828.125 Hz (an
+     * exact division of the bus clock).  Anything else falls back to the
+     * unit's rate and SDL converts, as it did before entry 30. */
+    const int wanted = device->spec.freq;
+    const int rate = (wanted == (int)TV_AUDIO_RATE_44K) ? (int)TV_AUDIO_RATE_44K
+                                                        : (int)TV_AUDIO_RATE_HZ;
+
     /* The device runs at the unit's own rate; SDL resamples for a program
      * that asked for another one.  The unit's FIFO is a stereo pair FIFO, so
      * the device is stereo S16 and nothing else. */
     device->spec.format = AUDIO_S16LSB;
-    device->spec.freq = TV_AUDIO_RATE_HZ;
+    device->spec.freq = rate;
     device->spec.channels = 2;
     device->spec.samples = TINYVCMI_AUDIO_SAMPLES;
     device->spec.silence = 0;
@@ -259,6 +268,7 @@ static int TINYVCMIAUDIO_OpenDevice(SDL_AudioDevice *device, const char *devname
      * 48,828 Hz drain immediately, and until the thread below has produced a
      * first buffer every frame that finds the FIFO empty counts an underrun.
      * It is enabled in PlayDevice, with the first buffer already written. */
+    TV_AUDIO_RATE = (rate == (int)TV_AUDIO_RATE_44K) ? 1u : 0u;
     TV_AUDIO_CTRL = TV_AUDIO_FLUSH;
 
     /* A modest stack: the thread calls the program's mixing callback, which

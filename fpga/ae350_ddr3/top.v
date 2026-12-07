@@ -174,6 +174,8 @@ module top (
     wire        vid_tmds_clk;
     wire        aud_toggle;                     // i2s_out, one flip a frame
     wire [15:0] aud_in_l, aud_in_r;
+    wire        aud_rate_48k;                   // i2s_out's RATE, bus domain
+    reg  [1:0]  aud_rate_sync = 2'b11;          // into pix_clk; 1 = 48 kHz
     reg  [1:0]  aud_toggle_sync = 2'b00;
     reg         aud_toggle_seen = 1'b0;
     reg         aud_clk = 1'b0;                 // gated pixel clock, one wide
@@ -1256,6 +1258,7 @@ module top (
         .blit_count(blit_count),
         .vid_mode8(vid_mode8), .vid_scale2(vid_scale2), .vid_pal_data(vid_pal_data),
         .aud_toggle(aud_toggle), .aud_left(aud_in_l), .aud_right(aud_in_r),
+        .aud_rate_48k(aud_rate_48k),
         .vid_pal_tog(vid_pal_tog), .vid_pal_ack(vid_pal_ack),
         .vid_late(vid_late), .perf_snap(perf_snap), .perf_snap_tog(perf_snap_tog));
     ahb_ddr3_pclk #(.AW(25)) xport (
@@ -1323,11 +1326,16 @@ module top (
         if (pix_rst) begin
             aud_toggle_sync <= 2'b00;
             aud_toggle_seen <= 1'b0;
+            aud_rate_sync <= 2'b11;
             aud_clk <= 1'b0;
             aud_l <= 16'd0;
             aud_r <= 16'd0;
         end else begin
             aud_toggle_sync <= {aud_toggle_sync[0], aud_toggle};
+            // The rate changes only when a program writes RATE, so two flops
+            // in the pixel domain are enough for it; the transmitter reads it
+            // to pick N and the infoframe's sampling frequency.
+            aud_rate_sync <= {aud_rate_sync[0], aud_rate_48k};
             aud_clk <= 1'b0;
             if (aud_toggle_sync[1] != aud_toggle_seen) begin
                 aud_toggle_seen <= aud_toggle_sync[1];
@@ -1345,6 +1353,7 @@ module top (
     hdmi_silent hdmi (
         .clk_pixel(pix_clk), .clk_pixel_x5(pix_clk5), .clk_audio(aud_clk),
         .audio_left(aud_l), .audio_right(aud_r),
+        .audio_rate_48k(aud_rate_sync[1]),
         .reset(pix_rst),
         .rgb(vid_rgb),
         .tmds(vid_tmds), .tmds_clock(vid_tmds_clk),
