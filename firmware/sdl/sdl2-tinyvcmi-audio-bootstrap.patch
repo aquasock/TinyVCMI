@@ -1,0 +1,25 @@
+--- a/src/audio/SDL_audio.c
++++ b/src/audio/SDL_audio.c
+@@ -41,6 +41,12 @@
+ static SDL_AudioDevice *open_devices[16];
+ 
+ /* Available audio drivers */
++#ifdef SDL_AUDIO_DRIVER_TINYVCMI
++/* TinyVCMI: the driver lives in firmware/sdl, not in this tree, so it is
++   declared here rather than in SDL_sysaudio.h. */
++extern AudioBootStrap TINYVCMI_audio_bootstrap;
++#endif
++
+ static const AudioBootStrap *const bootstrap[] = {
+ #ifdef SDL_AUDIO_DRIVER_PULSEAUDIO
+     &PULSEAUDIO_bootstrap,
+@@ -129,6 +135,9 @@
+ #ifdef SDL_AUDIO_DRIVER_OS2
+     &OS2AUDIO_bootstrap,
+ #endif
++#ifdef SDL_AUDIO_DRIVER_TINYVCMI
++    &TINYVCMI_audio_bootstrap,          /* ahead of the disk and dummy backends */
++#endif
+ #ifdef SDL_AUDIO_DRIVER_DISK
+     &DISKAUDIO_bootstrap,
+ #endif

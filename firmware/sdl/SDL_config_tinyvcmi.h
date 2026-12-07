@@ -82,7 +82,16 @@
 #define SDL_TIMERS_DISABLED 1
 /* No audio yet: audio is deferred in the port plan, and SDL_audio.c
    only compiles without a driver. */
-#define SDL_AUDIO_DISABLED 1
+/* Audio: the AE350's own FIFO (firmware/sdl/SDL_tinyvcmciaudio.c), which
+   the HDMI transmitter carries in its data islands.  SDL's thread layer
+   stays disabled: the driver runs the callback on its own runtime pthread
+   and says so with ProvidesOwnCallbackThread, so nothing here creates an
+   SDL thread (core-log entry 23).
+
+   Nothing calls SDL_Init(SDL_INIT_AUDIO) until a program does, and VCMI
+   does through Mix_OpenAudio, so this costs a program that never opens the
+   device nothing but the compiled-in driver. */
+#define SDL_AUDIO_DRIVER_TINYVCMI 1
 #define SDL_JOYSTICK_DISABLED 1
 #define SDL_HAPTIC_DISABLED 1
 #define SDL_SENSOR_DISABLED 1

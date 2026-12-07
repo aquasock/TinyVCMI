@@ -45,6 +45,14 @@ static void seed_resolution()
 		"\t\t\"resolution\" : { \"width\" : 800, \"height\" : 600, \"scaling\" : 0 },\n"
 		"\t\t\"fullscreen\" : false,\n"
 		"\t\t\"realFullscreen\" : false\n"
+		"\t},\n"
+		/* Music is off for the sound-effects stage (core-log entry 23):
+		   it streams from the card inside the audio callback, which is a
+		   different problem from the one being judged now.  Sound effects
+		   stay at full volume.  Raised when music gets its own cycle. */
+		"\t\"general\" : {\n"
+		"\t\t\"music\" : 0,\n"
+		"\t\t\"sound\" : 88\n"
 		"\t}\n"
 		"}\n";
 	const char *path = "/ram/config/settings.json";

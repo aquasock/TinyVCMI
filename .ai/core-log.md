@@ -666,3 +666,38 @@ Port the SDL audio driver, which is the next stage of the reviewed plan and the 
 - User Test: PASS
 
 ---
+## 23 COMMIT Unreleased 2026-12-06T22:20:47-07:00
+
+#### Coming From:
+
+Unreleased 4372b63
+
+#### Purpose:
+
+Put SDL between VCMI and the audio FIFO, so the engine's sound effects reach the HDMI output.
+
+#### Outcome:
+
+Sound effects work in VCMI and the operator reports them "perfect", at the cost of a large slowdown of about one second per tile while a hero moves, which is located but not fixed. The SDL audio driver was ported from TinyExult as-is rather than with the conversion change the reviewed plan proposed: `firmware/sdl/SDL_tinyvcmciaudio.c` runs SDL's callback on a runtime pthread with `ProvidesOwnCallbackThread`, polls the FIFO level and yields, and advertises the unit's own 48,828.125 Hz; `firmware/sdl/sdl2-tinyvcmi-audio-bootstrap.patch` registers it in `SDL_audio.c`'s bootstrap table, `tools/build_sdl2.sh` compiles it and applies that patch, and `SDL_config_tinyvcmi.h` lost `SDL_AUDIO_DISABLED` for `SDL_AUDIO_DRIVER_TINYVCMI`. Moving the 44,100-to-48,828 resampling into the driver was deliberately not done: for this stage music is off and SDL_mixer converts a sound effect once at load rather than continuously, so the 95.6 ms a second that entry 19 measured for SDL's windowed-sinc resampler does not apply here, and replacing board-proven code to save nothing measurable would have been the wrong trade; it belongs to the music stage, measured. Verified in two steps. `firmware/apps/sdl_audio_test`, TinyExult's test ported here, proves SDL's own path in `build/runs/up-20261206T221044/sdl-audio-test.log`: `SDL AUDIO tinyvcmi 48828 Hz 2 ch, 1024 samples`, 484 callbacks, `UNDER=0 DROPS=0`. Then VCMI in `build/runs/up-20261206T221044/vcmi-audio.log`: `Mix_OpenAudio error` is gone where every previous run printed "SDL not built with audio support", the thread count went from six to seven, and `riscv-none-elf-addr2line` on the created thread's function resolves to `tinyvcmi_audio_thread`, still alive at the end of the log. `/ram/config/settings.json` is seeded with `general.music` 0 and `general.sound` 88 so only sound effects are judged; the key is `general` and not a top-level `audio`, which is what the schema requires and what a first attempt got wrong. The slowdown is located in VCMI's own code and is a first-play cost, not a steady one: `CSoundHandler::getSoundChunkCached` checks `soundChunks` and calls `getSoundChunk` on a miss, which does `CResourceHandler::get()->load(sound.addPrefix("SOUNDS/"))->readAll()` and then `Mix_LoadWAV_RW`; so the first play of every distinct sound is a whole-file read from the card plus a decode and a conversion to the device format, and only then is it cached. A hero crossing varied terrain plays many distinct footstep sounds, so moving drains that cache entry by entry and every new sound costs a card round trip. That is a hypothesis with the mechanism read from the source, not a measurement: this build is `PROFILE_HZ=0`, so the log carries no card counters to confirm it with. What is established is that the cost is in the engine's sound handler and not in the driver, because the driver's own test ran 484 callbacks with no underrun and no drop. The core-syntax audit was run: `.ai/core.md` is unchanged at 5559 bytes, the `.ai/` changes are this entry, and the active log holds 23 of 100 entries.
+
+#### Next Steps:
+
+Measure the slowdown before changing anything, because the mechanism above is a hypothesis: build one `PROFILE_HZ=1 PROFILE_HOTSPOTS=0` run, move a hero across several tiles, and read the card counters (`read=` count and bytes) and `retries` against frames, then confirm that reads climb one whole sound per new tile sound. If they do, the fix is to load the sound set ahead of the movement rather than on first play: either warm `soundChunks` for the sounds a map will use as it loads, or read sounds from a preloaded block instead of a card round trip per file. Note the arithmetic that makes this worth fixing rather than tolerating: at 22,050 Hz mono IMA ADPCM each sound is small on the card but a 17.7 times larger chunk in RAM once converted to 16-bit stereo at 48,828 Hz, so warming the whole set has a memory cost that must be counted against the DDR3 the game already shares (the review's 770 MB figure for the entire archive). Then the music stage, which needs `-DMUSIC_MP3_MINIMP3` and `music_minimp3.c` in `tools/build_sdl2_addons.sh` (the hook exists and is off), `general.music` raised, and the driver's own 44,100 conversion once it can be measured against a continuous stream. Expect music to stall on loads and screen changes rather than assuming it will not: a card read does not yield and nothing preempts the A25, so a main-thread stall longer than the FIFO's 168 ms drains it. Also still open: the dead marking machinery the private-screen change left behind, the present copying the window even when nothing changed, MiSTer-VCMI's `0004` and `0005`, the `sched_yield` remaining in `blit_rect` and `engine_rect`, the scripted route's re-derivation at 800x600, and the intermittent game-start freeze.
+
+#### Files Modified:
+
+- firmware/sdl/SDL_tinyvcmciaudio.c
+- firmware/sdl/sdl2-tinyvcmi-audio-bootstrap.patch
+- firmware/sdl/SDL_config_tinyvcmi.h
+- firmware/apps/sdl_audio_test/main.c
+- firmware/apps/sdl_audio_test/Makefile
+- firmware/apps/vcmi/main.cpp
+- tools/build_sdl2.sh
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

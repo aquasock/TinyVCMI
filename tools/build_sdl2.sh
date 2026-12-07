@@ -15,7 +15,8 @@
 #
 # Fetches the release tarball if it is not already there, applies the
 # patches in firmware/sdl (RISC-V atomics as LR/SC, dynamic API off for bare
-# metal, the tinyvcmi driver's bootstrap entry, the software renderer's
+# metal, the tinyvcmi driver's bootstrap entry and its audio driver's
+# registration, the software renderer's
 # private (non-aliased) streaming texture and double buffer, and the surface
 # copies and keyed blits handed to the DDR3 blitter),
 # compiles SDL's own source list with the TinyVCMI SDL_config, and archives
@@ -92,7 +93,11 @@ sdl=SDL2-$ver
  apply_once "$root/firmware/sdl/sdl2-tinyvcmi-engineblit.patch" \
             'TinyVCMI: a large enough copy' src/video/SDL_blit_copy.c &&
  apply_once "$root/firmware/sdl/sdl2-tinyvcmi-enginekey.patch" \
-            'TinyVCMI: a large enough keyed blit' src/video/SDL_blit_N.c) || exit 1
+            'TinyVCMI: a large enough keyed blit' src/video/SDL_blit_N.c &&
+ # The audio driver lives in firmware/sdl, so it is declared and registered in
+ # SDL_audio.c's bootstrap table rather than through SDL_sysaudio.h.
+ apply_once "$root/firmware/sdl/sdl2-tinyvcmi-audio-bootstrap.patch" \
+            'TINYVCMI_audio_bootstrap' src/audio/SDL_audio.c) || exit 1
 
 port=$root/firmware/sdl
 march=${SDL_MARCH:-rv32imc_zicsr_zifencei}
@@ -135,7 +140,8 @@ done
 
 # The two TinyVCMI drivers, so a broken port is caught here rather than at a
 # program's link.
-for f in $port/SDL_tinyvcmivideo.c $port/SDL_systimer_tinyvcmi.c; do
+for f in $port/SDL_tinyvcmivideo.c $port/SDL_systimer_tinyvcmi.c \
+         $port/SDL_tinyvcmciaudio.c; do
     o=obj/port_$(basename "$f" .c).o
     if ! $cc $arch $cflags_trace $defs $inc -I"$root/firmware/include" -I"$root/firmware/rt/include" -w \
             -c -o "$o" "$f" 2>"logs/$(basename "$f").log"; then

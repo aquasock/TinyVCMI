@@ -210,6 +210,14 @@ They are this project's code, written against SDL's driver contract, and are
 released under the zlib licence so that they can be compiled as part of SDL;
 they are not derived from any SDL driver's source.
 
+`firmware/sdl/SDL_tinyvcmciaudio.c` and
+`sdl2-tinyvcmi-audio-bootstrap.patch` are the exception and are attributed
+rather than claimed: both were copied from **TinyExult** (commit `5983891`)
+and carry its zlib grant, with only this project's name substituted in the
+comments and messages. TinyExult's copy is in turn TinyNES's audio work on the
+same AE350 base. They implement SDL's audio interface over the AE350's I2S
+sample FIFO (`fpga/ae350_ddr3/i2s_out.sv`).
+
 `firmware/sdl/SDL_config_tinyvcmi.h` and `SDL_config.h` configure SDL for
 `rv32imac` bare metal. `SDL_config_minimal.h` in SDL's own tree was read as a
 starting point for which `HAVE_*` macros matter; the file is otherwise this
