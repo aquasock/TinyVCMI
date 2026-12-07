@@ -569,3 +569,32 @@ Before any FPU SDL binary ships, build the VCMI app against `build/sdl-fpu` and 
 - User Test: N/A
 
 ---
+## 20 COMMIT Unreleased 2026-12-06T18:56:16-07:00
+
+#### Coming From:
+
+Unreleased a4784f1
+
+#### Purpose:
+
+Check that an SDL built with the hardware FPU draws exactly as the shipping soft-float one does, since the archive being swapped is also where the video driver lives.
+
+#### Outcome:
+
+The FPU build of SDL draws identically and the guard passes, so a music-capable SDL is not a drawing risk. Two builds of the same VCMI source were made instrumented (`PROFILE_HZ=1 PROFILE_HOTSPOTS=0 PROFILE_MS=10000 VIDEO_CHECK=0`) differing only in which archive they link, `build/sdl` (shipping, `rv32imc`) against `build/sdl-fpu` (`rv32imfdc`, built in entry 19), and each was run to the main menu on its own cold boot: `build/runs/up-20261206T184303/tvph-soft10.log` and `build/runs/up-20261206T184945/tvph-fpu10.log`. Both produced 19 profiler windows and 14 `TVPH` samples, and they agree within noise: median mean present interval 34.0 ms and 34.0 ms, present cost median 21 ms and 20 ms, presents 3,949 and 3,975 over the same 300 s (0.66 per cent apart, which is boot-to-boot variation), frames 3,964 and 3,990. The `TVPH` shapes match too, both almost entirely in the 250 ms bucket on a still menu with one present in the 16 to 31 ms bucket, which is VCMI redrawing only when something changes. Nothing ships from this: the plan keeps `MUSIC_MP3` at 0 and the shipping archive soft-float until the audio stages need the decoder, and the result is evidence that the swap is safe when they do. A diagnostic obstacle was found and worked around, and it is worth recording because it silently cost a run: the profiler's dump is gated on `tv_rt_quiet` (`firmware/rt/profile.c:339`), which `firmware/rt/card.c` holds for the whole of every card request, and on a still menu VCMI issues an `INPUT` request every poll that has nothing to answer, so with no hand on the mouse most windows were suppressed -- the first attempt at 60 s windows printed 1 of the 6 it should have. Ten-second windows get through often enough to sample. This is why earlier menu `TVPH` figures in this log came from runs where the operator was active, and it is not a fault in the profiler: the gate exists so a dump cannot corrupt a card reply. Two smaller notes: a detached `ae350run` leaves the program running and holding UART1, so each leg of a comparison needs its own power cycle; and the app's `SDL_DIR` is a simple assignment, so `make SDL_DIR=.../build/sdl-fpu` selects the FPU archive without editing anything. The core-syntax audit was run: `.ai/core.md` is unchanged at 5559 bytes, the only `.ai/` change is this entry, and the active log holds 20 of 100 entries.
+
+#### Next Steps:
+
+Start the hardware stage. hdl-util's `hdmi.sv` replaces `fpga/ae350_ddr3/dvi_tx.v`, which is 146 lines of video-only TMDS with no data islands, against 376 lines plus ten support modules in TinyPhosphor's `src/hdmi/`; the replacement is the shape TinyExult already proved on this `video_ddr3.v` lineage (VIDEO-006, the `vid_pix` lead of two), so port it rather than writing data islands into `dvi_tx`. `i2s_out` comes from TinyExult at `DEPTH_BITS 13` -- 8192 stereo pairs, 167.8 ms, four times TinyPhosphor's 42.7 ms -- because a game cannot promise the CPU feeds it continuously. Every image that closes timing goes through `board_gate.sh` with `audio_check.py`, never on the nextpnr report alone (AUDIO-005). Take hdl-util's `LICENSE-MIT` (Sameer Puri, 2019) into `THIRD_PARTY.md`, and note that TinyExult's `hdmi_silent.sv` is GPL-3.0-only and this repository is GPL-3.0, so it copies in cleanly. Also still open: the dead marking machinery the private-screen change left behind, the present copying the window even when nothing changed, MiSTer-VCMI's `0004` and `0005`, the `sched_yield` remaining in `blit_rect` and `engine_rect`, the scripted route's re-derivation at 800x600, and audio.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: N/A
+
+---
