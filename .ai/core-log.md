@@ -797,3 +797,33 @@ Measure where a hero step's CPU time goes, since this cycle established that it 
 - User Test: PASS
 
 ---
+
+## 27 COMMIT Unreleased 2026-12-07T10:07:21-07:00
+
+#### Coming From:
+
+Unreleased c4db8c6
+
+#### Purpose:
+
+Test the consultant addendum's hypothesis that the adventure map's slowdown comes from the minimap repainting the whole adventure screen on every frame the view moves, since entry 26 had ruled out tile blitting.
+
+#### Outcome:
+
+The hypothesis is confirmed on the board: the operator reports hero movement "much better" and everything working perfectly, and the cost was the minimap's parent redraw, not the tile blits. The mechanism was verified in the source before the change was built. `CMinimap::onMapViewMoved` (`client/adventureMap/CMinimap.cpp:253`) called `setRedrawParent(true); redraw();` on every view move, and `CIntObject::redraw()` (`client/gui/CIntObject.cpp:234`) then redraws the parent rather than itself; the minimap's parent is the root `AdventureMapWidget`, so each frame of movement repainted the whole 800x600 adventure screen -- background panels, hero and town lists, info and resource bars, buttons and the scaled minimap -- on top of that frame's normal drawing. `AdventureMapInterface::onMapViewMoved` (`client/adventureMap/AdventureMapInterface.cpp:84`) reaches it on every move, and upstream's own comment on that line says the parent redraw exists only to clear the black background around a map that is not square. The change keeps that intent instead of deleting it: the parent redraw is now requested only when `getMapSize().x != getMapSize().y`, so square maps repaint just the minimap and non-square maps behave exactly as before. The evidence that fits is entry 26's: `0004` cut the A25's counted blit pixels sixfold with no change in frame rate, because the counted copies live in `engine_rect` and never see blended panel draws, text or the scaled minimap, which is where the frame actually went. The build is 17,517,292 bytes of text, 335,936 of data and 469,064 of bss, deployed as `/root/tinyvcmi/vcmi-minimap.elf`, 22,978,292 bytes, SHA-256 `7f65b33a...`, in `build/runs/up-20261207T095820/minimap.log` on an image that trained at error 0 with lanes locked 1111 over 422 trials, reaching the menu in 96.3 s with no trap. The log's map windows now reach 28.1 and 30.0 presents a second (windows 27 and 28), where entry 26's build never exceeded 16.6 in a map window; the walk's hitching windows are still slower than idle, between 5.0 and 17.8 presents a second, and `TVAUF` still reports drains of up to 1.18 s in them, so the audio FIFO can still empty during movement even though the operator no longer calls it a problem. No controlled A/B on one route was made, so the size of the gain is the operator's judgement and not a measured ratio; what is measured is that this build reaches the 30 fps present cap in map windows and the previous one did not. The patch was verified to apply from pristine before deployment (`git apply --check` from a clean tree, then the tree's diff compared byte for byte against the patch), because entry 26 found the patch could not be re-applied at all; the non-square branch was kept deliberately rather than tested on the board, since no non-square map was played. The core-syntax audit was run: `.ai/core.md` is unchanged at 7cbc45e0, the `.ai/` change is this entry, and the active log holds 27 of the 100 entries the ring buffer allows.
+
+#### Next Steps:
+
+Close the loop on the one case the change deliberately preserves and nothing has exercised: play a map whose width and height differ and confirm the black border around the minimap's view rectangle still repaints as the view moves, since that is exactly what the `getMapSize().x != getMapSize().y` branch exists for and a wrong answer there would be the only way this change made something worse. Then re-measure the stutter entry 25 opened, because the fix moved the frame cost without removing it: the walking windows still show `TVAUF` drains of up to 1.18 s, and a `PROFILE_HZ=1 PROFILE_HOTSPOTS=0` run through a walk would say whether those drains fell with the frame cost or are the separate per-step hand-off the review describes. Only if the drains remain should the review's fallback be tried, a `PROFILE_HOTSPOTS=1` run at `PROFILE_HZ=250`, whose next suspects are `PathfinderCache::getPathsInfo`'s `buildPaths` after each `invalidatePaths`, the server's move handling and `MapAudioPlayer::updateAmbientSounds`. Two candidates remain for a cheap win in the same function: `redraw()` still falls through to `showAll` on the minimap's own area and its `SDL_BlitScaled`, which is the whole minimap scaled every moving frame where a shifted copy would do, and the review noted the minimap redraw is the one part of the old parent path worth keeping. Also still open: the map tiles drawn outside the viewport, the `sched_yield` in `blit_rect` and `engine_rect`, the intermittent start-up freeze, the driver's dead cursor-overlay code, and the `TVPH` histogram being session-cumulative rather than per-window, which is why this entry compares whole windows instead of the interval distribution the review asked for.
+
+#### Files Modified:
+
+- firmware/vcmi/vcmi-1.7.5-ae350.patch
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

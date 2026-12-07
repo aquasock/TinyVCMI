@@ -91,6 +91,29 @@ index 586efce..9089fd7 100644
  }
  
  bool AdventureMapShortcuts::optionCanToggleLevel()
+diff --git a/client/adventureMap/CMinimap.cpp b/client/adventureMap/CMinimap.cpp
+index 15ef56c..760b3e4 100644
+--- a/client/adventureMap/CMinimap.cpp
++++ b/client/adventureMap/CMinimap.cpp
+@@ -250,7 +250,17 @@ void CMinimap::onMapViewMoved(const Rect & visibleArea, int mapLevel)
+ 	}
+ 	else
+ 	{
+-		setRedrawParent(true); // needed for non square map to redraw black background when viewarea rectangle is moved
++		// TinyVCMI: upstream redraws the PARENT here (setRedrawParent(true) then
++		// redraw()), and the minimap's parent is the root AdventureMapWidget, so
++		// every frame the view moves repaints the whole 800x600 adventure screen:
++		// background panels, hero list, info bar, resource bar, buttons and the
++		// minimap copied through SDL_BlitScaled.  Upstream's own comment says the
++		// parent redraw exists only to clear the black background around a map
++		// with a non-square aspect, so ask for it only then and let the common
++		// square case repaint just the minimap.  Measured on the board, this is
++		// the cost of a moving frame on the A25 (core-log entry 27).
++		const int3 mapSizes = GAME->interface()->cb->getMapSize();
++		setRedrawParent(mapSizes.x != mapSizes.y);
+ 		redraw();
+ 	}
+ }
 diff --git a/client/battle/BattleHero.cpp b/client/battle/BattleHero.cpp
 index d5fa578..ec795e7 100644
 --- a/client/battle/BattleHero.cpp
