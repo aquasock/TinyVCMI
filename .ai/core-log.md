@@ -1238,3 +1238,39 @@ Build and deploy the wired design, then exercise ops 3 and 4 from a program: the
 - User Test: NOT RUN
 
 ---
+
+## 41 COMMIT Unreleased 2026-12-07T21:30:12-07:00
+
+#### Coming From:
+
+Unreleased 011dfb1
+
+#### Purpose:
+
+Find why entry 40's image had no sound while its picture was perfect, and make the acceptance gate able to refuse such an image.
+
+#### Outcome:
+
+A bisect over images that already existed put the silence in entry 40 and nowhere earlier: `rate/s10`, the entry 31 image, was audible; `f14/s13`, entries 38 and 39, was audible; `w30/s13`, entry 40, was silent, and all three at seed 13 so the seed was held constant. The cause is not entry 40's logic. nextpnr reports a -0.34 ns hold on `aud_clk`'s flop with `pix_clk` reaching that flop 1.18 ns after `aud_toggle_seen`'s in the same tile, and `aud_clk`'s data input is a LUT compare of `aud_toggle_sync[1]` against `aud_toggle_seen`, which flips at that same edge, so `aud_clk` captured the flipped compare on every frame and never rose. With no `clk_audio` pulse the transmitter sent no audio sample packet and its clock regeneration counter never wrapped, while every pixel still decoded; the FIFO in the bus domain kept draining at the right rate, which is why `FRAMES`, `UNDER=0`, `DROPS=0`, the level and the SDL callbacks all looked perfect and misled this cycle for a long time. TOOL-083's rule that a hold count predicts nothing is true, and entry 30 named the shape that does matter: holds on the flops that generate `clk_audio` or on the 4B/10B coding used only during the data islands. Sorted by register rather than counted, `f14/s13` has no audio-chain hold and `w30/s13` has the fatal one on `aud_clk` plus four on `tmds_gen[1].terc4_coding`. `tools/ae350_clock_check.py` now fails a seed whose hold endpoint is on the audio chain or the data islands, and also fails one whose blitter ports were silently resized by Yosys; both were validated against the three images, catching `w30/s13` and passing the two audible ones. The second check would have caught entry 40's own leak: `ae350_sys.sv` still declared `blit_src` as 28 bits and `blit_sstride` as 14, so the 30-bit source address was truncated back to a 256 MiB window one module after entry 40 widened it, the palette pair did not pass through at all, and Yosys warned four times while the build continued; `tb_blit8` and `tb_blit_stream` instantiate `blit_stream` alone and could not see it. `ae350_sys` and the `top.v` generator now carry 30 and 16 bits and the palette pair, and `tb_i2s_rate` stopped watching only the frame strobe: it fills the FIFO at 44.1 kHz, enables, and checks the level falls and `frame` is non-zero, because a unit playing pure silence passed the old test and does pass the new one. Then two seeds of the RTL were built and their hold reports read before any board run, as the review suggested: seed 3 reached `pclk` 100.54 with `bus_clk` 73.67 and a hold on `aud_r`'s reset, and seed 7 passed every clock, `pclk` 104.17, `bus_clk` 75.49, `pix_clk` 85.44 and `core.rx.clk` 62.12, with its audio holds on data bits rather than the pulse generators. Seed 7 was deployed as `/root/cores/console138k/tv-s7.bin`, 4,865,610 bytes, SHA-256 `f1d0635c...`, trained at error 0 with lanes locked 1111 over 422 trials, and the operator heard the tones, which confirms both that the acceptance gate belongs before any load and that a data-bit hold degrades a sample where a pulse-generator hold removes the audio entirely. That image is a test artifact and not shippable, because it predates the `ae350_sys` port fix.
+
+#### Next Steps:
+
+Build one image carrying the `ae350_sys` port fix and deploy it as the release candidate, reusing seed 7's placement if the placed design still closes every clock, since that is the first placement in this work to pass `pclk`. Then wire the SDL driver to the 8-bit ops and measure the crossover, which is what the blitter was built for. Beyond that the audio handoff stays fragile: the review's DFFN proposal needs care, because a falling-edge `aud_toggle_seen` would leave the compare equal by the next rising edge and never pulse either, so the durable answers are this gate and getting `pix_clk` onto a global clock, which TOOL-075 says needs `PLL_L[0]` or `PLL_R[0]` and is a separate investigation.
+
+#### Files Modified:
+
+- firmware/apps/audio_test/Makefile
+- firmware/apps/audio_test/main.c
+- fpga/ae350_ddr3/ae350_sys.sv
+- fpga/ae350_ddr3/tb_i2s_rate.sv
+- fpga/ae350_ddr3/top.v
+- tools/ae350_clock_check.py
+- tools/ddr3_write.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
