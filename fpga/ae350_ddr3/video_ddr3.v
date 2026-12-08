@@ -76,20 +76,32 @@ module vid_fetch #(
 
     reg [2:0] r_s = 3'd0;                   // req_tog through two flops, and the last
     reg [3:0] rg_s1 = 4'd0, rg_s2 = 4'd0;   // the read pointer, synchronised
+    // The binary form of the same pointer, registered.  Converting Gray and
+    // subtracting in one clock put three XORs and a carry chain between the
+    // synchroniser and `v_valid`, which was the worst pclk path on six of ten
+    // seeds; a pointer a clock staler only makes the FIFO look fuller, so it
+    // asks for no more reads than before.
+    reg [3:0] rg_b = 4'd0;
+    wire [3:0] rg_bin = g2b(rg_s2);         // simulation's fresh conversion
     reg [3:0] f_w = 4'd0;                   // the write pointer, binary
     reg [7:0] left = 8'd0;                  // words of this request not yet asked for
     reg [3:0] flight = 4'd0;                // asked for, not yet in the FIFO
-    wire [3:0] occ = f_w - g2b(rg_s2);      // in the FIFO, as far as PCLK can tell
+    wire [3:0] occ = f_w - rg_b;            // in the FIFO, as far as PCLK can tell
     wire       take = v_valid && v_ready;
     wire [7:0] left_n = left - take;
-    // in flight plus in the FIFO after this edge: a read taken adds one, a
-    // word arriving moves one from flight to the FIFO
-    wire [4:0] used_n = flight + occ + take;
+    // In flight plus in the FIFO after this edge: a read taken adds one, a
+    // word arriving moves one from flight to the FIFO.  `take` is a register's
+    // value, so it selects between two precomputed results instead of entering
+    // two carry chains -- the same function, one LUT next to v_valid.
+    wire [4:0] used0 = flight + occ;
+    wire       room_ok = take ? (used0 < 5'd7) : (used0 < 5'd8);
+    wire       left_nz = take ? (left != 8'd1) : (left != 8'd0);
 
     always @(posedge pclk) begin
         r_s <= {r_s[1:0], req_tog};
         rg_s1 <= f_rg;
         rg_s2 <= rg_s1;
+        rg_b  <= rg_bin;
         if (take)
             v_addr <= v_addr + 1'b1;
         left <= left_n;
@@ -98,7 +110,7 @@ module vid_fetch #(
             v_addr <= req_addr;
             left <= req_len;
         end
-        v_valid <= (r_s[2] ^ r_s[1]) || (left_n != 8'd0 && used_n < 5'd8);
+        v_valid <= (r_s[2] ^ r_s[1]) || (left_nz && room_ok);
         if (v_rvalid) begin
             f_mem[256*f_w[2:0] +: 256] <= v_rdata;
             f_w <= f_w + 1'b1;
@@ -109,6 +121,7 @@ module vid_fetch #(
             v_valid <= 1'b0;
             left <= 8'd0;
             flight <= 4'd0;
+            rg_b <= 4'd0;
         end
     end
 
@@ -117,7 +130,9 @@ module vid_fetch #(
         if (!rst && (r_s[2] ^ r_s[1]) && (left != 8'd0 || flight != 4'd0))
             $fatal(1, "vid_fetch: a line was asked for before the last had arrived");
     always @(posedge pclk)
-        if (!rst && v_rvalid && occ == 4'd8)
+        // The registered pointer lags, so the live count can be one low; the
+        // check uses the fresh conversion to stay exact.
+        if (!rst && v_rvalid && (f_w - rg_bin) == 4'd8)
             $fatal(1, "vid_fetch: a word arrived to a full FIFO");
 `endif
 endmodule

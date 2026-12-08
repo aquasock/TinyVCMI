@@ -118,7 +118,15 @@ module i2s_out #(
     localparam [32:0] RATE_44K_INC = 33'd2525441;
     reg [31:0] rate_acc = 32'd0;
     wire [32:0] rate_sum = {1'b0, rate_acc} + RATE_44K_INC;
-    wire frame_44k = rate_sum[32];
+    // The carry out of the 32-bit add is the frame boundary, and it is used a
+    // clock late, from a register.  Feeding it forward put the accumulator's
+    // carry chain, frame_start, pop, the level add and the LEVEL read-back
+    // multiplexer in one bus clock, about 13.5 ns against 13.33, and that was
+    // the worst bus_clk path in nine of ten seeds.  A strobe one bus clock
+    // (13 ns) later moves every boundary equally, so the average rate is
+    // unchanged and only the phase shifts.
+    reg  frame_44k_q = 1'b0;
+    wire frame_44k = frame_44k_q;
 
     // The frame actually used: the accumulator's when 44.1 kHz is selected.
     reg rate_44k = 1'b0;
@@ -200,6 +208,7 @@ module i2s_out #(
             rate_write <= 1'b0;
             rate_44k <= 1'b0;
             rate_acc <= 32'd0;
+            frame_44k_q <= 1'b0;
             err2 <= 1'b0;
             hrdata <= 32'd0;
             hready <= 1'b1;
@@ -272,8 +281,10 @@ module i2s_out #(
             if (rate_write) begin
                 rate_44k <= hwdata[0];
                 rate_acc <= 32'd0;
+                frame_44k_q <= 1'b0;
             end else begin
-                rate_acc <= rate_sum[31:0];
+                rate_acc    <= rate_sum[31:0];
+                frame_44k_q <= rate_sum[32];
             end
 
             // Bus. A write's data comes a clock after its address.

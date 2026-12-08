@@ -301,9 +301,15 @@ module blit_stream #(
     // last write it happens only when the group's spill bytes are inside the
     // row, since only then is the following word actually needed.
     wire        b8_spill_used = w_at_last && b8_spill_last;
+    // b8_off is below 32 and steps by eight, so "this group ends past its
+    // word" is just "b8_off is at least 24", which is two bits ANDed.  Written
+    // as `b8_off + 8 >= 32` it was an adder whose carry landed in pop_q and
+    // then in the clock enable of all 256 hd flops, the worst pclk path on
+    // three seeds.
+    wire b8_end_word = b8_off[4] & b8_off[3];
     wire b8_slide = bpp8_q && !fill_q &&
                     (b8_pre ? hd_v
-                            : (wtake_q && ((!w_at_last && (b8_off + 6'd8 >= 6'd32))
+                            : (wtake_q && ((!w_at_last && b8_end_word)
                                            || (w_at_last && b8_spill_used))));
     wire pop_q    = bpp8_q ? b8_slide : (wtake_q && !fill_q);
 
@@ -371,9 +377,14 @@ module blit_stream #(
     // compares into the arbiter's write mask combinationally, which is the
     // path that held pclk at 90 MHz.  An 8-bit write takes s2_data instead.
     wire [255:0] w_data  = fill_q ? {8{fpix}} : hd;
+    // The key compares read `hd`, not `w_data`.  A fill is never keyed --
+    // fill_q is op 1 and key_q is ops 2 and 4 -- so the two give the same
+    // answer, and taking w_data out of the compares removes the 256-bit fill
+    // multiplexer from the front of them: 11.7 ns on seed 2, 7.9 of it
+    // routing.
     wire [31:0]  w_mask  = (w_first   ? m_first : 32'd0)
                          | (w_at_last ? m_last  : 32'd0)
-                         | (key_q ? keymask(w_data, kpix) : 32'd0);
+                         | (key_q ? keymask(hd, kpix) : 32'd0);
     // Ready to write: a 32-bit op needs the head, an 8-bit one needs its
     // current source word and, when the group crosses into the next word, the
     // head as well -- except on the row's last write.  There the group may
@@ -519,7 +530,7 @@ module blit_stream #(
                 // a mask bit of 1 keeps the byte the DDR3 holds
 `ifdef MUT_NOEDGE
                 d_wmask <= (key_q ? (bpp8_q ? s2_mask
-                                            : keymask(w_data, kpix)) : 32'd0);
+                                            : keymask(hd, kpix)) : 32'd0);
 `else
                 d_wmask <= bpp8_q ? s2_mask : w_mask;
 `endif
