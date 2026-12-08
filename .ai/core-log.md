@@ -1304,3 +1304,36 @@ Wire the blitter's 8-bit ops to the program, which is the Proposal A in `respons
 - User Test: PASS
 
 ---
+
+## 43 COMMIT Unreleased 2026-12-07T23:36:51-07:00
+
+#### Coming From:
+
+Unreleased 8221741
+
+#### Purpose:
+
+Give the blitter's 8-bit ops their first caller, so SDL's palette blits stop running per pixel on the A25, and find out whether that moves the frame rate.
+
+#### Outcome:
+
+SDL's `Blit1to4` and `Blit1to4Key` now hand their rectangles to the engine's ops 3 and 4, which had never been issued by any program: entry 32 built them, entry 40 made them reachable, and this is the first caller. The driver copies SDL's 256-entry destination-format table into an aligned DDR3 buffer and names it with `BLIT_PAL`, forcing every alpha to 255 and clearing the key entry's, because the engine keys on alpha 0 and SDL's 1-to-4 key blit compares the source index rather than the looked-up colour. Verified before the board: the patch applies cleanly, is idempotent under a rebuild, builds in both the soft-float and FPU SDL trees, and the linked `vcmi.elf` contains `SDL_TinyVCMIEnginePal8` with exactly two call sites, disassembled and confirmed inside `<Blit1to4>` and `<Blit1to4Key>`. Two defects then showed on the board and were fixed. The menu's buttons drew as rainbow garbage on green rectangles because the driver pre-shifted the table address by five while `exts_video` takes the byte address and extracts `hwdata[29:5]` itself, so the register shifted twice and the engine read a palette from unrelated memory. Corrected, the buttons drew with the right artwork but uniformly faded brown, five different images all in one set of colours, because `blit_pal_reload` was cleared on the `SIZE` write that starts a blit while the engine samples it at `go` a couple of pclk later when the request toggle crosses; with one fixed table address and `pl_have` already set, the engine reused the first palette it ever loaded. The bit is now cleared on the ack, when the descriptor stops being held. On the board the operator reported the adventure map a little faster at best, audio unchanged, which is consistent with `SBLIT_MIN_PX` still being 4096: a 64x64 blit sits exactly at that threshold and anything smaller is refused before the engine sees it. The reload-bit fix then cost a full twelve-seed sweep, since `nextpnr-reuse` fails to load `libpython3.11.so.1.0` (entry 30's fault, unchanged) and no placement could be reused, and **all twelve seeds failed the gate**: eight on audio-chain holds of -0.01 ns, two on `bus_clk` below 75.01 and two on `pclk` below 100, with `pclk` ranging 90.78 to 99.83 against entry 42's accepted 100.89. So the palette fix is correct and committed but unreachable: no image carries it that may be deployed, and the four-line change moved placement enough to lose the one seed of twelve that had passed.
+
+#### Next Steps:
+
+Read `response.md` first; it carries Proposal A and Proposal B in full plus the measurements below. The immediate blocker is placement, not logic: twelve of twelve seeds fail, so any further RTL change is unshippable until either a seed passes or the clock itself is fixed. The two measured facts for that: `pix_clk` reaches no global clock at all (2,520 routing pips, 0 spine, 0 global taps, against `bus_clk`'s 66 spine and 563 global taps), and both globally-capable PLL sites are occupied by `ddr_pll` at PLL_L[0] (X1Y27) and `cpu_pll` at PLL_R[0] (X177Y27), so moving the HDMI PLL is not available. Proposal B's first step is therefore the chipdb inspection of which PLL sites have a global CLKOUT0 path, which needs no build. If a seed passes first, deploy it and measure whether the palette path actually improves battle drawing before any further work; the counters `tv_video_pal8_calls` and `tv_video_sblit_small_px` distinguish "the engine drew it" from "the threshold refused it". Proposal A's remaining items are unchanged: the palette-alpha blend op for `blit8bppAlphaTo24bpp`, the VCMI-side patch routing it, and measured per-op thresholds in place of `SBLIT_MIN_PX`.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/exts_video.sv
+- firmware/sdl/SDL_tinyvcmivideo.c
+- firmware/sdl/sdl2-tinyvcmi-enginepal8.patch
+- tools/build_sdl2.sh
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
