@@ -32,6 +32,7 @@ board has been measured to run.  Exits nonzero, naming each failure.
 import argparse
 import json
 import os
+import re
 import sys
 
 TAPS = ("X164Y0/CLK2", "X165Y0/CLK0", "X174Y0/CLK0", "X179Y0/CLK0")
@@ -101,8 +102,12 @@ def main() -> int:
     # except entry 40's wiring, zero holds against a -0.34 ns hold on aud_clk
     # with pix_clk reaching that flop 1.18 ns late, so aud_clk captured the
     # flipped compare on every frame and never rose.
-    AC = ("aud_", "packet_picker.", "terc4_coding", "audio_clock_regeneration",
-          "audio_sample_", "clk_audio_old", "vpix.even_mem", "vpix.odd_mem")
+    # packet_assembler builds the data islands themselves, audio sample packet
+    # and infoframes alike, so a hold in its state counter corrupts the packets
+    # the sink reads even when the sample path is sound.
+    AC = ("aud_", "packet_picker.", "packet_assembler.", "terc4_coding",
+          "audio_clock_regeneration", "audio_sample_", "clk_audio_old",
+          "vpix.even_mem", "vpix.odd_mem")
     log = os.path.join(os.path.dirname(args.routed), "nextpnr.log")
     if os.path.exists(log):
         blocks, cur = [], None
@@ -158,6 +163,27 @@ def main() -> int:
             bad.append("blitter ports silently resized: " + "; ".join(blit[:3]))
         print(f"port-width resizes: {len(resized)}"
               + ("" if not resized else f" ({len(blit)} on the blitter)"))
+
+    # Every clock must close its period, which is TOOL-083's first condition.
+    # This check read only the routed shape at first and passed seeds whose
+    # pclk was 95 MHz against a 100 MHz requirement, which is half the rule.
+    PERIOD = {"bus_clk": 75.01, "pclk": 100.0, "pix_clk": 74.25,
+              "core.rx.clk": 50.0, "mclk": 400.0}
+    if os.path.exists(log):
+        with open(log, errors="replace") as f:
+            text = f.read()
+        for clk, need in PERIOD.items():
+            got = [float(m) for m in re.findall(
+                r"Max frequency for clock\s+'%s': ([0-9.]+) MHz" % re.escape(clk), text)]
+            if not got:
+                continue
+            best = max(got)          # post-route value is reported last and is the highest
+            if best < need:
+                bad.append(f"{clk} is {best} MHz against {need} MHz")
+        if got:
+            print("clocks: "
+                  + ", ".join(f"{c} {max([float(x) for x in re.findall(chr(39)+c+chr(39)+r': ([0-9.]+) MHz', text)] or [0])}"
+                              for c in PERIOD if re.search(chr(39)+re.escape(c)+chr(39)+r': [0-9.]+ MHz', text)))
 
     for b in bad:
         print("FAIL  " + b)
