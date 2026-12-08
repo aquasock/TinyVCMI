@@ -956,6 +956,152 @@ int SDL_TinyVCMIEngineKey(void *dst, int dst_pitch, const void *src, int src_pit
     return engine_rect(TV_BLIT_OP_COLORKEY, key, dst, dst_pitch, src, src_pitch, w, h);
 }
 
+/* ---- an 8-bit source through a palette, the engine's ops 3 and 4 ----
+
+   SDL's Blit1to4 and Blit1to4Key look each source byte up in a 256-entry
+   table of destination-format colours (Blit1to4Info's info->table), which
+   is exactly the shape the engine's palette wants: 256 entries of 32-bit
+   ARGB, the first 256-bit word named by BLIT_PAL.  The table is therefore
+   copied into a DDR3 buffer and handed over, not converted.
+
+   The engine keys on an entry's alpha being 0, which is how it expresses
+   both SDL's colour key and VCMI's transparent palette entries in one
+   mechanism, so the copy forces every alpha to 255 and then, for a keyed
+   blit, clears the key entry's.  That reproduces SDL, which compares the
+   source *index* with the key rather than the looked-up colour: Heroes 3
+   palettes repeat colours, and a colour compare would also drop entries
+   that merely share the key's.
+
+   One deliberate difference from SDL: every entry's alpha is written as
+   255.  SDL would copy a partially transparent palette entry's alpha
+   through, but the engine keys on alpha 0, so a palette entry with alpha 0
+   would be silently skipped by a non-keyed blit where SDL writes it.  The
+   destination here is the opaque frame buffer, so writing 255 is both what
+   the blit meant and what keeps the two in step. */
+
+#define PAL8_ENTRIES 256u
+/* A key no source index can equal, so the caller means Blit1to4. */
+#define PAL8_NO_KEY  0xffffffffu
+#define PAL8_BYTES   (PAL8_ENTRIES * 4u)
+
+static uint32_t pal8_table[PAL8_ENTRIES] __attribute__((aligned(32)));
+static uint32_t pal8_owner;      /* whose table is loaded, or 0 for none */
+static uint32_t pal8_key;
+static int      pal8_valid;
+
+volatile unsigned long tv_video_pal8_calls;
+volatile unsigned long tv_video_pal8_px;
+
+/* A comparison rather than a version counter: SDL has no version, and the
+   1 KiB is cheap next to the blit it serves.  Returns 1 when the table has
+   to be re-read by the engine. */
+static int pal8_load(const uint32_t *table, uint32_t key, int keyed)
+{
+    uint32_t i, v;
+    int changed = 0;
+
+    for (i = 0; i < PAL8_ENTRIES; i++) {
+        v = table[i] | 0xff000000u;         /* every entry opaque ... */
+        if (changed == 0 && pal8_table[i] != v) {
+            changed = 1;
+        }
+        pal8_table[i] = v;
+    }
+    if (keyed && key < PAL8_ENTRIES) {
+        /* ... except the key's, which the engine leaves alone. */
+        v = pal8_table[key] & 0x00ffffffu;
+        if (pal8_table[key] != v) {
+            changed = 1;
+        }
+        pal8_table[key] = v;
+    }
+    if (!pal8_valid || changed || pal8_key != (keyed ? (key | 0x80000000u) : 0u)) {
+        /* A table the engine has not read, or a different one at the same
+           address: bit 0 asks it to read the 1 KiB again. */
+        TV_BLIT_PAL = ((uint32_t)(uintptr_t)pal8_table >> 5) | 1u;
+    }
+    pal8_valid = 1;
+    pal8_key = keyed ? (key | 0x80000000u) : 0u;
+    return 0;
+}
+
+/* Blit w x h from an 8-bit source through `table` to 32-bit pixels.
+   Returns 0 when the engine drew it, nonzero when the A25 must. */
+int SDL_TinyVCMIEnginePal8(void *dst, int dst_pitch, const void *src, int src_pitch,
+                           int w, int h, const uint32_t *table, uint32_t key)
+{
+    const uint32_t d = (uint32_t)(uintptr_t)dst, s = (uint32_t)(uintptr_t)src;
+    const unsigned long px = (unsigned long)w * (unsigned long)h;
+    const uint32_t op = (key == PAL8_NO_KEY) ? TV_BLIT_OP_PAL8 : TV_BLIT_OP_PAL8KEY;
+    uint32_t give_up, status = 0, want;
+
+    if (blit_dead || tv_video_sblit_off || w <= 0 || h <= 0 || table == 0) {
+        return 1;
+    }
+    if (px < SBLIT_MIN_PX) {
+        tv_video_sblit_small_px += px;
+        return 1;
+    }
+    /* The destination is 32-bit pixels, so its address and stride keep the
+	   32-bit ops' alignment; the source is one byte a pixel in its own
+	   buffer, so neither its address nor its pitch need be a multiple of
+	   four -- an 8-bit pitch usually is not.  The engine anchors it. */
+    if ((d & 0xc0000003u) != 0x40000000u || (s & 0xc0000000u) != 0x40000000u ||
+        w > 0xffff || h > 0xffff ||
+        dst_pitch <= 0 || src_pitch <= 0 ||
+        dst_pitch > 0xfffc || src_pitch > 0xfffc ||
+        (dst_pitch & 3) != 0 ||
+        TV_VID_ID != TV_VID_ID_VALUE) {
+        tv_video_sblit_align_px += px;
+        return 1;
+    }
+    if (!engine_wait_idle(ENGINE_IDLE_WAIT_CYCLES)) {
+        tv_video_blit_busy_skips++;
+        return 1;
+    }
+    /* The table is written first: engine_sync writes the cache back, and a
+       table written after it would be read by the engine as stale bytes. */
+    pal8_load(table, key, key == PAL8_NO_KEY ? 0 : 1);
+    engine_sync();
+    tv_blit_start(op, d, (uint32_t)dst_pitch, s, (uint32_t)src_pitch,
+                  (uint32_t)w, (uint32_t)h);
+    give_up = tv_cycles() + BLIT_WAIT_CYCLES;
+    while ((status = TV_BLIT_STATUS) & TV_BLIT_STATUS_BUSY) {
+        if ((int32_t)(tv_cycles() - give_up) > 0) {
+            tv_video_blit_slow++;
+            tv_video_blit_fail++;
+            return 1;
+        }
+        if (sched_yield) {
+            sched_yield();
+        }
+    }
+    if ((status & (TV_BLIT_STATUS_DONE | TV_BLIT_STATUS_ERR)) != TV_BLIT_STATUS_DONE) {
+        tv_video_blit_reason = 1;
+        goto failed;
+    }
+    want = (((d >> 2) & 7u) + (uint32_t)w - 1u) / 8u + 1u;
+    if (TV_BLIT_COUNT != want * (uint32_t)h) {
+        tv_video_blit_reason = 3;
+        goto failed;
+    }
+    tv_dcache_wbinval();
+    tv_video_sblit_calls++;
+    tv_video_sblit_px += px;
+    tv_video_pal8_calls++;
+    tv_video_pal8_px += px;
+    return 0;
+failed:
+    tv_video_blit_fail++;
+    if (!blit_dead) {
+        printf("TVBLITFAIL pal8 reason=%lu status=%08lx rect=%dx%d frame=%lu\n",
+               (unsigned long)tv_video_blit_reason, (unsigned long)status,
+               w, h, tv_video_frames);
+    }
+    blit_dead = 1;
+    return 1;
+}
+
 /* Diagnostic, off unless the program sets it before its first present: the
    page copies are verified byte for byte (verify_rect) and a bounded dirty box
    is compared after them (TVPG).  Whole-page comparisons were removed in entry

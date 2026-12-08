@@ -1,0 +1,61 @@
+--- a/src/video/SDL_blit_1.c
++++ b/src/video/SDL_blit_1.c
+@@ -236,6 +236,16 @@
+     }
+ }
+ 
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++/* TinyVCMI_pal8: an 8-bit source through its palette goes to the DDR3
++   blitter, whose ops 3 and 4 expand a byte a pixel through a 256-entry
++   table (firmware/sdl/SDL_tinyvcmivideo.c).  Returns 0 when it drew it. */
++#define TINYVCMI_PAL8_NO_KEY 0xffffffffu
++extern int SDL_TinyVCMIEnginePal8(void *dst, int dst_pitch, const void *src,
++                                  int src_pitch, int w, int h,
++                                  const Uint32 *table, Uint32 key);
++#endif
++
+ static void Blit1to4(SDL_BlitInfo *info)
+ {
+ #ifndef USE_DUFFS_LOOP
+@@ -255,6 +265,20 @@
+     dstskip = info->dst_skip / 4;
+     map = (Uint32 *)info->table;
+ 
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++    /* TinyVCMI_pal8: the engine's op 3 does this with no per-pixel work on
++       the A25, and Blit1to4 is where the battle screen spends 57% of its
++       drawing (core-log entry 79). */
++    if (info->table &&
++        SDL_TinyVCMIEnginePal8(info->dst, info->dst_pitch,
++                               info->src, info->src_pitch,
++                               info->dst_w, info->dst_h,
++                               (const Uint32 *)info->table,
++                               TINYVCMI_PAL8_NO_KEY) == 0) {
++        return;
++    }
++#endif
++
+     while (height--) {
+ #ifdef USE_DUFFS_LOOP
+         /* *INDENT-OFF* */ /* clang-format off */
+@@ -408,6 +432,20 @@
+     /* Set up some basic variables */
+     dstskip /= 4;
+ 
++#ifdef SDL_VIDEO_DRIVER_TINYVCMI
++    /* TinyVCMI_pal8: op 4.  SDL compares the source *index* with ckey, so the
++       engine is given the same key and clears that entry's alpha.  Keying on
++       the looked-up colour would also drop other entries that share it, and
++       Heroes 3 palettes repeat colours. */
++    if (info->table && ckey < 256u &&
++        SDL_TinyVCMIEnginePal8(info->dst, info->dst_pitch,
++                               info->src, info->src_pitch,
++                               info->dst_w, info->dst_h,
++                               (const Uint32 *)info->table, ckey) == 0) {
++        return;
++    }
++#endif
++
+     while (height--) {
+         /* *INDENT-OFF* */ /* clang-format off */
+         DUFFS_LOOP_TRIVIAL(

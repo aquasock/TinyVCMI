@@ -94,6 +94,8 @@ sdl=SDL2-$ver
             'TinyVCMI: a large enough copy' src/video/SDL_blit_copy.c &&
  apply_once "$root/firmware/sdl/sdl2-tinyvcmi-enginekey.patch" \
             'TinyVCMI: a large enough keyed blit' src/video/SDL_blit_N.c &&
+ apply_once "$root/firmware/sdl/sdl2-tinyvcmi-enginepal8.patch" \
+            'TinyVCMI_pal8' src/video/SDL_blit_1.c
  # The audio driver lives in firmware/sdl, so it is declared and registered in
  # SDL_audio.c's bootstrap table rather than through SDL_sysaudio.h.
  apply_once "$root/firmware/sdl/sdl2-tinyvcmi-audio-bootstrap.patch" \
