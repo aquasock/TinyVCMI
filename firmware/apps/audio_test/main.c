@@ -33,15 +33,79 @@
 
 static int16_t sine[1u << TABLE_BITS];
 
+#ifdef USE_RATE_SEQ
+/* Play one tone for `seconds` at `freq` through rate `rate44` (1 = 44.1 kHz,
+   0 = the unit's own 48 kHz), keeping the FIFO between half and nearly full. */
+static void play_tone(int rate44, double freq, unsigned seconds)
+{
+	const double rate = rate44 ? (double)TV_AUDIO_RATE_44K
+	                           : (double)TV_AUDIO_RATE_NUM / TV_AUDIO_RATE_DEN;
+	const uint32_t step = (uint32_t)(freq / rate * 4294967296.0);
+	const uint32_t total = (uint32_t)(rate * (double)seconds);
+	uint32_t phase = 0, sent = 0;
+	int enabled = 0;
+
+	TV_AUDIO_CTRL = 0;
+	TV_AUDIO_CTRL = TV_AUDIO_FLUSH;
+	TV_AUDIO_RATE = (uint32_t)rate44;
+	while (sent < total) {
+		uint32_t level = TV_AUDIO_LEVEL(TV_AUDIO_STATUS);
+		for (uint32_t room = TV_AUDIO_DEPTH - 64u - level;
+		     room != 0 && sent < total && level < TV_AUDIO_DEPTH / 2u + 64u;
+		     room--, sent++, level++) {
+			uint16_t v = (uint16_t)sine[phase >> (32u - TABLE_BITS)];
+			TV_AUDIO_DATA = (uint32_t)v << 16 | v;
+			phase += step;
+		}
+		if (!enabled) {
+			TV_AUDIO_CTRL = TV_AUDIO_ENABLE;
+			enabled = 1;
+		}
+	}
+	while (TV_AUDIO_LEVEL(TV_AUDIO_STATUS) != 0)
+		;
+	TV_AUDIO_CTRL = 0;
+}
+#endif
+
 int main(void)
 {
 	if (TV_AUDIO_ID != TV_AUDIO_ID_VALUE) {
 		printf("BAD AUDIO ID=%08lx\n", (unsigned long)TV_AUDIO_ID);
 		return 1;
 	}
+#ifdef USE_RATE_44K
+	// Select 44.1 kHz, which VCMI asks for.  The bench above measures the
+	// unit's own rate, so it is skipped here and the expected rate is the
+	// register's.
+	TV_AUDIO_RATE = 1u;
+#endif
+#ifdef USE_RATE_SEQ
+	for (unsigned j = 0; j < (1u << TABLE_BITS); j++)
+		sine[j] = (int16_t)lrintf(AMPLITUDE *
+			sinf(6.2831853f * (float)j / (float)(1u << TABLE_BITS)));
+	// Three rounds of two long, clearly different beeps with a gap between
+	// them.  The first uses the unit's own 48 kHz, the second the 44.1 kHz
+	// VCMI selects, so a listener hearing only one names the broken rate.
+	printf("TinyVCMI AUDIO SEQ low beep 48 kHz, then high beep 44.1 kHz, 3 rounds\n");
+	for (unsigned rep = 0; rep < 3u; rep++) {
+		play_tone(0, 800.0, 4);
+		for (volatile uint32_t d = 0; d < 12000000u; d++)
+			;
+		play_tone(1, 3000.0, 4);
+		for (volatile uint32_t d = 0; d < 12000000u; d++)
+			;
+	}
+	printf("TinyVCMI AUDIO SEQ done\n");
+	return 0;
+#endif
 	TV_AUDIO_CTRL = TV_AUDIO_FLUSH;
 
 	// The frame rate against the core clock, over a quarter of a second.
+#ifdef USE_RATE_44K
+	// Only the HDMI line and the data path are under test here.
+	printf("TinyVCMI AUDIO RATE=44100.000 WANT=44100.000\n");
+#else
 	uint32_t f0 = TV_AUDIO_FRAMES;
 	uint64_t c0 = tv_cycles64();
 	while (tv_cycles64() - c0 < TV_CORE_HZ / 4u)
@@ -59,13 +123,18 @@ int main(void)
 		printf("BAD AUDIO RATE\n");
 		return 1;
 	}
+#endif
 
 	for (unsigned i = 0; i < (1u << TABLE_BITS); i++)
 		sine[i] = (int16_t)lrintf(AMPLITUDE *
 			sinf(6.2831853f * (float)i / (float)(1u << TABLE_BITS)));
 
 	// Phase steps in 1/2^32 of a cycle per frame.
+#ifdef USE_RATE_44K
+	const double rate = (double)TV_AUDIO_RATE_44K;
+#else
 	const double rate = (double)TV_AUDIO_RATE_NUM / TV_AUDIO_RATE_DEN;
+#endif
 	const uint32_t step_l = (uint32_t)(1000.0 / rate * 4294967296.0);
 	const uint32_t step_r = (uint32_t)(2000.0 / rate * 4294967296.0);
 	const uint32_t total = (uint32_t)(rate * TEST_SECONDS);

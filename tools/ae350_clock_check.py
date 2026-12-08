@@ -31,6 +31,7 @@ board has been measured to run.  Exits nonzero, naming each failure.
 
 import argparse
 import json
+import os
 import sys
 
 TAPS = ("X164Y0/CLK2", "X165Y0/CLK0", "X174Y0/CLK0", "X179Y0/CLK0")
@@ -86,6 +87,77 @@ def main() -> int:
     if odd:
         bad.append(f"video block RAMs not in a 9-bit width: {odd[:4]}")
     print(f"video block RAMs: {len(rams)}")
+
+    # Hold violations on the audio chain and the data islands.  TOOL-083 says
+    # a hold count predicts nothing, and that is true -- but entry 30 named the
+    # shape that costs audio while every pixel still decodes: a hold on the
+    # flop pair that generates clk_audio, or on the 4B/10B coding used only
+    # during data islands, which is where the audio sample packet and the ACR
+    # packet live.  The pixel path uses TMDS coding instead, so the picture
+    # stays perfect and the sound disappears with no counter anywhere showing
+    # it: the FIFO is still fed and drained correctly (core-log entry 41).
+    #
+    # f14/s13 vs w30/s13 is the case that proved it: same seed, same RTL
+    # except entry 40's wiring, zero holds against a -0.34 ns hold on aud_clk
+    # with pix_clk reaching that flop 1.18 ns late, so aud_clk captured the
+    # flipped compare on every frame and never rose.
+    AC = ("aud_", "packet_picker.", "terc4_coding", "audio_clock_regeneration",
+          "audio_sample_", "clk_audio_old", "vpix.even_mem", "vpix.odd_mem")
+    log = os.path.join(os.path.dirname(args.routed), "nextpnr.log")
+    if os.path.exists(log):
+        blocks, cur = [], None
+        with open(log, errors="replace") as f:
+            for line in f:
+                if "Hold/min time violation for clock" in line:
+                    cur = [line.strip()]
+                    blocks.append(cur)
+                elif cur is not None:
+                    if line.startswith("Info:") or line.startswith("Warning:"):
+                        cur.append(line)
+                    elif not line.strip():
+                        cur = None
+        hits = []
+        for blk in blocks:
+            # The endpoint is the hold line's own source, and the block's start
+            # and end registers are checked too: a -1.18 ns clock skew into
+            # aud_clk's flop shows up as a hold on aud_clk.D whose source is
+            # aud_toggle_seen, so either name is enough to identify it.
+            names = [l.split("Source", 1)[1].strip() for l in blk if "Source" in l]
+            names += [l.split("Sink", 1)[1].strip() for l in blk if "Sink" in l]
+            if not any(a in n for a in AC for n in names):
+                continue
+            hold = next((l for l in blk if l.strip().startswith("Info:")
+                         and " hold " in l), None)
+            slack = hold.split()[2] if hold and len(hold.split()) > 3 else "?"
+            end = hold.split("Source", 1)[1].strip() if hold and "Source" in hold else "?"
+            hits.append(f"{slack} ns on {end}")
+        if hits:
+            bad.append("audio-chain hold violations: " + "; ".join(hits[:4]))
+        print(f"audio-chain holds: {len(hits)}"
+              + ("" if hits else " (none)"))
+    else:
+        print("audio-chain holds: not checked (no nextpnr.log beside the route)")
+
+    # A port that is wider on one side of a module boundary than the other is
+    # silently resized by Yosys with a warning and no error, and every bit
+    # above the narrow side is dropped.  That is how entry 40 lost the 8-bit
+    # source address's top two bits: exts_video drove 30, ae350_sys declared
+    # 28, and the truncation that entry 40 set out to remove came back one
+    # module later.  The benches could not see it because they instantiate
+    # blit_stream alone.  Gate on the blitter's descriptor ports, where a lost
+    # bit is always a bug; other resizes are reported but not failed.  The
+    # top.arb.dbg resize is the latency counters' debug bus and is long
+    # standing.
+    if os.path.exists(log.replace("nextpnr.log", "../synth.log")):
+        slog = log.replace("nextpnr.log", "../synth.log")
+        with open(slog, errors="replace") as f:
+            text = f.read()
+        resized = [l.strip() for l in text.splitlines() if "Resizing cell port" in l]
+        blit = [l for l in resized if "blit" in l]
+        if blit:
+            bad.append("blitter ports silently resized: " + "; ".join(blit[:3]))
+        print(f"port-width resizes: {len(resized)}"
+              + ("" if not resized else f" ({len(blit)} on the blitter)"))
 
     for b in bad:
         print("FAIL  " + b)

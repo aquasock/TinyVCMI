@@ -140,6 +140,45 @@ module tb_i2s_rate;
             end
         end
 
+        // ---- 5. Data actually flows at 44.1 kHz.  Everything above only
+        // watches the frame strobe, and the strobe keeps flipping whether or
+        // not a sample is ever taken: a unit whose FIFO never popped, or whose
+        // frame register stayed zero, would pass all of it while playing
+        // silence.  Here the FIFO is filled, the unit enabled, and the level
+        // and underrun count are what is checked.
+        ahb_write(12'h004, 32'd1);          // CTRL bit 0: play
+        begin : data_44k
+            integer i, w_level, w_under, w_frames;
+            for (i = 0; i < 1200; i = i + 1)
+                ahb_write(12'h00c, {16'h2000 + i[15:0], 16'h1000 + i[15:0]});
+            w_level = dut.level; w_under = dut.underruns; w_frames = dut.frames;
+            if (w_level < 1000) begin
+                $display("FAIL: FIFO level is %0d after 1200 pushes, expected near 1200", w_level);
+                errors = errors + 1;
+            end
+            // 3000 bus clocks is about 1.76 frames at 1700.68, so at least one
+            // pop is due; more than that and the unit is not consuming.
+            repeat (3000) @(posedge clk);
+            if (dut.underruns != w_under) begin
+                $display("FAIL: underruns went from %0d to %0d with the FIFO full",
+                         w_under, dut.underruns);
+                errors = errors + 1;
+            end
+            if (dut.level >= w_level) begin
+                $display("FAIL: FIFO level stayed at %0d, so no sample was taken", w_level);
+                errors = errors + 1;
+            end else
+                $display("ok: 44.1 kHz took samples, level %0d -> %0d, no underruns",
+                         w_level, dut.level);
+            // The frame the HDMI side carries must be the sample that was
+            // pushed, not a zero: a zero frame is silence.
+            if (dut.frame == 32'd0) begin
+                $display("FAIL: the frame register is zero, so HDMI carries silence");
+                errors = errors + 1;
+            end else
+                $display("ok: 44.1 kHz frame carries data %08x", dut.frame);
+        end
+
         if (errors == 0) $display("RESULT: PASS");
         else            $display("RESULT: FAIL (%0d)", errors);
         $finish;

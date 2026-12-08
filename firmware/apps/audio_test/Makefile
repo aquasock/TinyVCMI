@@ -11,5 +11,11 @@ APP     := audio_test
 SOURCES := main.c
 TEST_SECONDS ?= 10
 CPPFLAGS += -DTEST_SECONDS=$(TEST_SECONDS)u
+ifdef RATE_44K
+CPPFLAGS += -DUSE_RATE_44K
+endif
+ifdef RATE_SEQ
+CPPFLAGS += -DUSE_RATE_SEQ
+endif
 
 include ../../rt/rt.mk

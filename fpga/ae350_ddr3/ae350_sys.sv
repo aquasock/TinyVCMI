@@ -88,9 +88,17 @@ module ae350_sys #(
     // the video unit's registers (exts_video), to and from its pixel side
     // the blitter's descriptor, held in exts_video at 0xe801001c
     output wire [27:0]   blit_dst,
-    output wire [27:0]   blit_src,
+    // The source is a byte address for the 8-bit ops, so 30 bits, and its
+    // stride is a byte count there.  They were 28 and 14: exts_video drives
+    // 30 and 16, so the address was truncated to a 256 MiB window here and
+    // the byte pitch lost its top two bits.  tb_blit8 and tb_blit_stream test
+    // blit_stream alone and could not see it (core-log entry 41).
+    output wire [29:0]   blit_src,
     output wire [13:0]   blit_dstride,
-    output wire [13:0]   blit_sstride,
+    output wire [15:0]   blit_sstride,
+    // The palette an 8-bit source needs; exts_video holds it at 0xe8010040.
+    output wire [24:0]   blit_pal,
+    output wire          blit_pal_reload,
     output wire [15:0]   blit_w,
     output wire [15:0]   blit_h,
     output wire [2:0]    blit_op,
@@ -327,6 +335,7 @@ module ae350_sys #(
         .hresp(video_resp),
         .blit_dst(blit_dst), .blit_src(blit_src),
         .blit_dstride(blit_dstride), .blit_sstride(blit_sstride),
+        .blit_pal(blit_pal), .blit_pal_reload(blit_pal_reload),
         .blit_w(blit_w), .blit_h(blit_h),
         .blit_op(blit_op), .blit_key(blit_key), .blit_pix(blit_pix),
         .blit_req_tog(blit_req_tog), .blit_ack_tog(blit_ack_tog),

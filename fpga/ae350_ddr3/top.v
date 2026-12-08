@@ -1258,6 +1258,7 @@ module top (
         .vid_base_ack(vid_base_ack), .vid_vbl_tog(vid_vbl_tog), .vid_in_vbl(vid_in_vbl),
         .blit_dst(blit_dst), .blit_src(blit_src),
         .blit_dstride(blit_dstride), .blit_sstride(blit_sstride),
+        .blit_pal(blit_pal), .blit_pal_reload(blit_pal_reload),
         .blit_w(blit_w), .blit_h(blit_h),
         .blit_op(blit_op), .blit_key(blit_key), .blit_pix(blit_pix),
         .blit_req_tog(blit_req_tog), .blit_ack_tog(blit_ack_tog),
