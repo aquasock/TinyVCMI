@@ -443,8 +443,14 @@ SOC_WIRES = """\
     wire [24:0] b_addr;
     wire [255:0] b_wdata;
     wire [31:0] b_wmask;
-    wire [27:0] blit_dst, blit_src;             // its descriptor, from exts_video
-    wire [13:0] blit_dstride, blit_sstride;
+    wire [27:0] blit_dst;                       // its descriptor, from exts_video
+    // The source is a byte address for the 8-bit ops, so it is 30 bits, and
+    // its stride is bytes there too.
+    wire [29:0] blit_src;
+    wire [13:0] blit_dstride;
+    wire [15:0] blit_sstride;
+    wire [24:0] blit_pal;
+    wire        blit_pal_reload;
     wire [15:0] blit_w, blit_h;
     wire [31:0] blit_key, blit_pix, blit_count;
     wire [2:0]  blit_op;
@@ -533,8 +539,11 @@ SOC_INST = """
     blit_stream #(.DEPTH(8)) blit (
         .clk(pclk), .rst(x_rst),
         .req_tog(blit_req_tog), .ack_tog(blit_ack_tog),
-        .dst_px(blit_dst), .src_px(blit_src),
-        .dst_stride(blit_dstride), .src_stride(blit_sstride),
+        // exts_video holds the destination as a 28-bit pixel address; the
+        // engine's port is 30 bits for the 8-bit source's sake.
+        .dst_px({2'b00, blit_dst}), .src_px(blit_src),
+        .dst_stride(blit_dstride), .src_stride(blit_sstride[13:0]),
+        .pal_px(blit_pal), .pal_reload(blit_pal_reload),
         .width(blit_w), .height(blit_h),
         .op(blit_op), .fill_pix(blit_pix), .key_pix(blit_key),
         .busy(), .done(), .words(blit_count), .clocks(),

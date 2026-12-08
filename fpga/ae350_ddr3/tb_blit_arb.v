@@ -176,7 +176,7 @@ module tb_blit_arb;
 
     // ---- the blitter: a 1280x720 page as one rectangle ---------------------
     reg          req_tog = 1'b0;
-    reg  [27:0]  dst_px = 28'h20000 * 8, src_px = 28'd0;
+    reg  [29:0]  dst_px = 30'h20000 * 8, src_px = 30'd0;
     reg  [13:0]  stride = 14'd1280;
     reg  [15:0]  width = 16'd1280, height = 16'd720;
     reg  [2:0]   op = 3'd0;

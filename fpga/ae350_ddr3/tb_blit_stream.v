@@ -40,7 +40,7 @@ module tb_blit_stream;
 
     // ---- the descriptor, on the bus clock ---------------------------------
     reg          req_tog = 1'b0;
-    reg  [27:0]  dst_px = 28'd0, src_px = 28'd0;
+    reg  [29:0]  dst_px = 30'd0, src_px = 30'd0;
     reg  [13:0]  dst_stride = 14'd0, src_stride = 14'd0;
     reg  [15:0]  width = 16'd0, height = 16'd0;
     reg  [2:0]   op = 3'd0;

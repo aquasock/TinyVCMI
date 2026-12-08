@@ -87,6 +87,9 @@
 #define TV_BLIT_PIX    TV_VID_REG(0x34) /* FILL: the colour */
 #define TV_BLIT_COUNT  TV_VID_REG(0x38) /* 256-bit words the last blit wrote */
 #define TV_BLIT_STRIDE TV_VID_REG(0x3c) /* {source, destination} bytes a row */
+/* The palette for an 8-bit source: bits 29:5 its first 256-bit word in the
+ * DDR3, bit 0 asks for a reload when the same address holds a new table. */
+#define TV_BLIT_PAL    TV_VID_REG(0x40)
 
 /* ---------------------------------------------------------------- audio
  * The I2S sample FIFO (fpga/ae350_ddr3/i2s_out.sv) at 0xe8030000, whose
@@ -127,6 +130,11 @@
 #define TV_BLIT_OP_COPY     0u
 #define TV_BLIT_OP_FILL     1u
 #define TV_BLIT_OP_COLORKEY 2u
+/* One byte a pixel, expanded through TV_BLIT_PAL.  Opaque, and keyed on the
+ * palette entry's alpha: an entry with alpha 0 leaves its lane alone, which
+ * is how SDL's key entry is expressed. */
+#define TV_BLIT_OP_PAL8     3u
+#define TV_BLIT_OP_PAL8KEY  4u
 
 /* Read-latency counters (fpga/ae350_ddr3/exts_perf.sv, ddr3_perf.v), read
  * only but for TV_PERF_PF_DEPTH, counting from reset and wrapping; see

@@ -36,7 +36,12 @@
 //         above 1 and the two strides' bits 4 to 2 differ: the engine moves
 //         256-bit words and has no lane shifter (blit_stream.v).
 //   0x28  BLIT_CTRL, read and write: bit 0-2 the op (0 copy, 1 fill,
-//         2 colour-key), the rest reserved.
+//         2 colour-key, 3 an 8-bit source through the palette, 4 the same
+//         keyed on the palette entry's alpha), the rest reserved.  Ops 3 and
+//         4 read one byte a pixel and are anchored by the engine itself, so
+//         the lane rules below do not apply to them, their source address is
+//         a byte address rather than a pixel address, and their source stride
+//         is a byte count.
 //   0x2c  BLIT_STATUS, read: bit 0 busy, bit 1 a blit has finished since the
 //         last start, bit 2 a start was refused.
 //   0x30  BLIT_KEY, read and write: the colour-key colour; a source pixel
@@ -45,9 +50,17 @@
 //   0x38  BLIT_COUNT, read: 256-bit words the last blit wrote, valid once it
 //         is done.
 //   0x3c  BLIT_STRIDE, read and write: bits 15 to 0 the destination's stride
-//         in bytes, 31 to 16 the source's, each a multiple of 4.
-// The descriptor registers -- DST, SRC, STRIDE, CTRL, KEY and PIX -- ignore
-// writes while a blit is running.
+//         in pixels, 31 to 18 the source's, each a multiple of 4 -- except
+//         for ops 3 and 4, where bits 31 to 16 carry the source's stride in
+//         bytes, low bits and all.
+//   0x40  BLIT_PAL, read and write: an 8-bit source's palette, 256 entries of
+//         32-bit ARGB.  Bits 29 to 5 name its first 256-bit word in the DDR3
+//         and the engine reads the 1 KiB itself before the first row; bit 0
+//         asks for a reload when the same address holds a different table.
+//         One 256-bit write covers eight destination pixels, so eight entries
+//         are wanted in a clock and the table is kept in eight copies.
+// The descriptor registers -- DST, SRC, STRIDE, CTRL, KEY, PIX and PAL --
+// ignore writes while a blit is running.
 //   0x18  PAL, read and write: a write sets palette entry bits 31 to 24 to
 //         the colour 0xRRGGBB in bits 23 to 0; it takes effect at once, a
 //         few pixel clocks later, and a write while the last is still
@@ -83,12 +96,22 @@ module exts_video #(
     output reg         scale2 = 1'b0,
     // the blitter's descriptor, held here so a program can set one up
     output reg  [27:0] blit_dst = 28'd0,       // pixel addresses: byte >> 2
-    output reg  [27:0] blit_src = 28'd0,
+    // The source address is a pixel address for the 32-bit ops and a byte
+    // address for ops 3 and 4, whose 8-bit source can sit anywhere in the
+    // 1 GiB and so needs all 30 bits.
+    output reg  [29:0] blit_src = 30'd0,
     output reg  [13:0] blit_dstride = 14'd0,   // pixels
-    output reg  [13:0] blit_sstride = 14'd0,
+    // Pixels for the 32-bit ops, bytes for ops 3 and 4: an 8-bit source's
+    // pitch is not a multiple of four and dropping its low two bits would
+    // move every row.
+    output reg  [15:0] blit_sstride = 16'd0,
     output reg  [15:0] blit_w = 16'd0,
     output reg  [15:0] blit_h = 16'd0,
     output reg  [2:0]  blit_op = 3'd0,
+    // The palette an 8-bit source needs: its first 256-bit word in the DDR3,
+    // which the engine reads itself before the first row.
+    output reg  [24:0] blit_pal = 25'd0,
+    output reg         blit_pal_reload = 1'b0,
     output reg  [31:0] blit_key = 32'd0,
     output reg  [31:0] blit_pix = 32'd0,
     output reg         blit_req_tog = 1'b0,
@@ -113,7 +136,7 @@ module exts_video #(
                      R_BASE = 5'd3, R_LATE = 5'd4, R_ID = 5'd5, R_PAL = 5'd6,
                      R_BDST = 5'd8, R_BSRC = 5'd9, R_BSIZE = 5'd10, R_BCTL = 5'd11,
                      R_BSTAT = 5'd12, R_BKEY = 5'd13, R_BPIX = 5'd14, R_BCNT = 5'd15,
-                     R_BSTR = 5'd16, R_NONE = 5'd7;
+                     R_BSTR = 5'd16, R_BPAL = 5'd17, R_NONE = 5'd7;
 
     reg [4:0]  target = R_NONE;
     reg        write = 1'b0;
@@ -131,11 +154,18 @@ module exts_video #(
     (* async_reg = "true" *) reg [1:0] back_s = 2'd0;
     reg        bwait = 1'b0, kick = 1'b0, bdone = 1'b0, berr = 1'b0;
     wire       bfill = (blit_op == 3'd1);
+    // An 8-bit source (ops 3 and 4) reads one byte a pixel and is anchored by
+    // the engine itself, so the 32-bit ops' lane rules do not apply to it: its
+    // destination and source need not share a pixel offset, and its source
+    // stride is a byte count whose low bits are real.  Applying them would
+    // refuse every palette blit.
+    wire       b8op  = (blit_op == 3'd3) || (blit_op == 3'd4);
     // what a SIZE write would start, checked as it is written
     wire [15:0] sz_w = hwdata[15:0], sz_h = hwdata[31:16];
     wire       sz_bad = bwait || sz_w == 16'd0 || sz_h == 16'd0
-                     || (!bfill && blit_dst[2:0] != blit_src[2:0])
-                     || (!bfill && sz_h != 16'd1 && blit_dstride[2:0] != blit_sstride[2:0]);
+                     || (!bfill && !b8op && blit_dst[2:0] != blit_src[2:0])
+                     || (!bfill && !b8op && sz_h != 16'd1 &&
+                         blit_dstride[2:0] != blit_sstride[2:0]);
 
     always @(posedge clk) begin
         vbl_s <= {vbl_s[1:0], vbl_tog};
@@ -177,6 +207,7 @@ module exts_video #(
                     16'h0034: target <= R_BPIX;
                     16'h0038: target <= hwrite ? R_NONE : R_BCNT;
                     16'h003c: target <= R_BSTR;
+                    16'h0040: target <= R_BPAL;
                     default:  target <= R_NONE;
                 endcase
                 write <= hwrite;
@@ -214,15 +245,20 @@ module exts_video #(
                     hrdata <= {2'b01, blit_dst, 2'b00};
                 end
                 R_BSRC: begin
-                    if (write && !bwait) blit_src <= hwdata[29:2];
-                    hrdata <= {2'b01, blit_src, 2'b00};
+                    if (write && !bwait)
+                        blit_src <= b8op ? hwdata[29:0] : {2'b00, hwdata[29:2]};
+                    hrdata <= {2'b01, blit_src};
                 end
                 R_BSTR: begin
                     if (write && !bwait) begin
                         blit_dstride <= hwdata[15:2];
-                        blit_sstride <= hwdata[31:18];
+                        // Ops 3 and 4 take the source pitch in bytes; the
+                        // 32-bit ops keep pixels, which is what they have
+                        // always had.
+                        blit_sstride <= b8op ? hwdata[31:16] : {2'b00, hwdata[31:18]};
                     end
-                    hrdata <= {blit_sstride, 2'b00, blit_dstride, 2'b00};
+                    hrdata <= b8op ? {blit_sstride, blit_dstride, 2'b00}
+                                   : {blit_sstride[13:0], 2'b00, blit_dstride, 2'b00};
                 end
                 R_BSIZE: begin
                     // a write starts the blit; zero clears done and error
@@ -234,6 +270,7 @@ module exts_video #(
                     end else if (write) begin
                         blit_w <= sz_w;
                         blit_h <= sz_h;
+                        blit_pal_reload <= 1'b0;   // one blit per request
                         bwait  <= 1'b1;
                         kick   <= 1'b1;
                         bdone  <= 1'b0;
@@ -247,6 +284,18 @@ module exts_video #(
                     hrdata <= {29'd0, blit_op};
                 end
                 R_BSTAT: hrdata <= {29'd0, berr, bdone, bwait};
+                R_BPAL: begin
+                    // Bits 29 to 5 name the table's first 256-bit word in the
+                    // DDR3; bit 0 asks for a reload when the same address now
+                    // holds a different table, which is what a palette's
+                    // version means.
+                    if (write && !bwait) begin
+                        blit_pal <= hwdata[29:5];
+                        if (hwdata[0])
+                            blit_pal_reload <= 1'b1;
+                    end
+                    hrdata <= {2'b01, blit_pal, 5'd0};
+                end
                 R_BKEY: begin
                     if (write && !bwait) blit_key <= hwdata;
                     hrdata <= blit_key;

@@ -16,11 +16,13 @@ module tb_blit8;
     reg bclk = 1'b0;
     always #6.667 bclk = ~bclk;
 
-    localparam integer MW = 1 << 14;          // 256-bit words of memory
+    localparam integer MW = 1 << 16;          // 256-bit words; large enough that
+                                              // a high destination and a high
+                                              // source alias to different words
 
     reg rst = 1'b1;
     reg          req_tog = 1'b0;
-    reg  [27:0]  dst_px = 28'd0, src_px = 28'd0;
+    reg  [29:0]  dst_px = 30'd0, src_px = 30'd0;
     reg  [13:0]  dst_stride = 14'd0, src_stride = 14'd0;
     reg  [15:0]  width = 16'd0, height = 16'd0;
     reg  [2:0]   op = 3'd0;
@@ -72,7 +74,7 @@ module tb_blit8;
                     // apply the write: mask bit 1 keeps the stored byte
                     for (int i = 0; i < 32; i = i + 1)
                         if (!d_wmask[i])
-                            mem[d_addr][8*i +: 8] <= d_wdata[8*i +: 8];
+                            mem[d_addr % MW][8*i +: 8] <= d_wdata[8*i +: 8];
                     d_ready <= 1'b1;
                 end else begin
                     rd_addr <= d_addr;
@@ -82,7 +84,7 @@ module tb_blit8;
             end else if (rd_left > 0) begin
                 rd_left <= rd_left - 1;
                 if (rd_left == 1) begin
-                    d_rdata  <= mem[rd_addr];
+                    d_rdata  <= mem[rd_addr % MW];
                     d_rvalid <= 1'b1;
                     d_ready  <= 1'b1;
                 end
@@ -93,13 +95,13 @@ module tb_blit8;
 
     // ---- helpers ----------------------------------------------------------
     function [7:0] bget(input integer p);
-        bget = mem[p >> 5][8*(p & 31) +: 8];
+        bget = mem[(p >> 5) % MW][8*(p & 31) +: 8];
     endfunction
     task bput(input integer p, input [7:0] v);
-        mem[p >> 5][8*(p & 31) +: 8] = v;
+        mem[(p >> 5) % MW][8*(p & 31) +: 8] = v;
     endtask
     function [31:0] pget(input integer p);
-        pget = mem[p >> 3][32*(p & 7) +: 32];
+        pget = mem[(p >> 3) % MW][32*(p & 7) +: 32];
     endfunction
 
     integer fails = 0, tests = 0;
@@ -111,8 +113,8 @@ module tb_blit8;
     // keeps the byte the destination already held.
     task run8(input [2:0] o, input integer dp, input integer sp,
               input integer ds, input integer ss, input integer w, input integer h,
-              input [8*16-1:0] name);
-        integer r, c, k, b, first, bad, dw, dwn, nw, base, lane, rel, j, waited;
+              input [8*24-1:0] name);
+        integer r, c, k, b, first, bad, dw, dwn, nw, base, lane, rel, j, waited, last_word;
         reg [255:0] want;
         begin : run8_body
             settle;
@@ -125,7 +127,7 @@ module tb_blit8;
                 want_words = want_words + dwn;
                 for (c = 0; c < dwn; c = c + 1) begin
                     now_[nw] = dw + c;
-                    dst_old[nw] = mem[dw + c];
+                    dst_old[nw] = mem[(dw + c) % MW];
                     nw = nw + 1;
                 end
             end
@@ -136,6 +138,7 @@ module tb_blit8;
             @(posedge bclk);
             req_tog <= ~req_tog;
             @(posedge bclk);
+            cap_on = 1'b1; nreads = 0; max_rd = 0;
             waited = 0;
             while (ack_tog != req_tog && waited < 200000) begin
                 @(posedge bclk); waited = waited + 1;
@@ -164,9 +167,24 @@ module tb_blit8;
                             want[32*lane +: 32] = pal[b];
                     end
                 end
-                if (mem[now_[k]] !== want) begin
+                if (mem[now_[k] % MW] !== want) begin
                     if (first < 0) first = now_[k];
                     bad = bad + 1;
+                end
+            end
+            cap_on = 1'b0;
+            // The last source byte the row needs is sp + (h-1)*ss + w - 1, and
+            // its 256-bit word must be one the engine actually read.  A 28-bit
+            // source port would wrap it to a different word, so this is what
+            // proves the 30-bit address reached the DDR3.
+            if (w > 0 && h > 0) begin
+                last_word = (sp + (h - 1) * ss + w - 1) >> 5;
+                if (max_rd != last_word) begin
+                    $display("FAIL %0s: last source word read %0d, expected %0d",
+                             name, max_rd, last_word);
+                    fails = fails + 1;
+                    tests = tests + 1;
+                    disable run8_body;
                 end
             end
             // The FIFO must be empty when the blit reports done: every word
@@ -190,7 +208,7 @@ module tb_blit8;
                          name, dp, sp, ds, ss, w, h, bad, first);
                 $display("     words %0d want %0d (spans %0d touched words)",
                          words, want_words, nw);
-                $display("     got  %064x", mem[first]);
+                $display("     got  %064x", mem[first % MW]);
             end else
                 $display("ok   %0s: dst %0d src %0d %0dx%0d", name, dp, sp, w, h);
         end
@@ -204,6 +222,24 @@ module tb_blit8;
             repeat (6) @(negedge clk);
         end
     endtask
+
+    // Read addresses the engine issued, so the source address's width can be
+    // checked directly.  The aliased memory cannot show it: truncating a byte
+    // address to 28 bits and then taking it modulo the bench's small memory
+    // drops the same bits either way, so the two look identical.
+    reg         cap_on = 1'b0;
+    integer     nreads = 0;
+    integer     rds [0:4095];
+    integer     max_rd = 0;
+    // The palette's own load reads PAL_W..PAL_W+31 and is not the blit's
+    // source, so its addresses are left out.
+    always @(posedge clk) if (cap_on && d_valid && d_ready && !d_we) begin
+        if (!(d_addr >= PAL_W && d_addr < PAL_W + 32)) begin
+            if (nreads < 4096) rds[nreads] = d_addr;
+            if (d_addr > max_rd) max_rd = d_addr;
+            nreads = nreads + 1;
+        end
+    end
 
     integer i;
     initial begin
@@ -267,6 +303,17 @@ module tb_blit8;
         run8(3'd3, 65543, 131, 320, 301, 297, 3, "297 wide");
         run8(3'd3, 65543, 131, 320, 301, 301, 3, "301 wide");
         run8(3'd3, 65543, 131, 320, 301, 304, 3, "304 wide");
+        // An 8-bit source above 256 MiB.  The address is a 30-bit byte
+        // address, so bits 29 and 28 must reach the word address; a 28-bit
+        // port truncates them and reads a different (aliased) word, which
+        // the comparison shows.  0x10000000 is 2^28, the first byte the old
+        // width could not carry.
+        // Only the source is a byte address here: a destination is a pixel
+        // address, so 0x0fc00000 pixels already reaches the top of the DDR3.
+        run8(3'd3, 32'sh00020000, 32'sh10000040, 320, 301, 64, 2, "src above 256 MiB");
+        run8(3'd3, 32'sh00020000, 32'sh20000040, 320, 301, 64, 2, "src above 512 MiB");
+        // and the top: a source near 0x3fffffff, the last byte in the DDR3
+        run8(3'd3, 32'sh00020000, 32'sh3ffffd00, 320, 301, 64, 2, "src near 1 GiB");
 
         if (fails == 0)
             $display("RESULT: PASS (%0d rectangles)", tests);

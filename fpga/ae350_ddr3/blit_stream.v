@@ -65,8 +65,11 @@ module blit_stream #(
     // Bus clock, quasi-static: exts_video changes these only while no blit is
     // running and moves req_tog a bus clock after the last of them.
     input  wire          req_tog,
-    input  wire [AW+2:0] dst_px,          // pixel address: byte address >> 2
-    input  wire [AW+2:0] src_px,
+    // A 30-bit address: a pixel address (byte >> 2) for the 32-bit ops, whose
+    // two top bits are always zero, and a byte address for ops 3 and 4, which
+    // need all 30 because an 8-bit source can sit anywhere in the 1 GiB.
+    input  wire [AW+4:0] dst_px,
+    input  wire [AW+4:0] src_px,
     input  wire [SW-1:0] dst_stride,      // pixels from a row to the next
     input  wire [SW-1:0] src_stride,
     input  wire [15:0]   width,           // pixels a row
@@ -225,16 +228,16 @@ module blit_stream #(
 
     // ---- the read side: the next word to read ----------------------------
     reg          r_setup = 1'b0, r_run = 1'b0, r_lastrow = 1'b0, r_at_last = 1'b0;
-    reg [AW+2:0] r_px = {(AW+3){1'b0}};   // the current row's first pixel
+    reg [AW+4:0] r_px = {(AW+5){1'b0}};   // the current row's first pixel
     // An 8-bit source's row starts (dest_row & 7) bytes before the row's
     // source byte, so that destination word j lines up with source bytes 8j
     // onwards.  Both the source start and the destination start are tracked,
     // because a stride that is not a multiple of eight moves that correction
     // every row.
-    reg [AW+2:0] r_sp = {(AW+3){1'b0}}, r_dp = {(AW+3){1'b0}};
-    wire [AW+2:0] r_sp_next = r_sp + {{(AW+3-SW){1'b0}}, sstr};
-    wire [AW+2:0] r_dp_next = r_dp + {{(AW+3-SW){1'b0}}, dstr};
-    wire [AW+2:0] r_px_next8 = r_sp_next - {25'd0, r_dp_next[2:0]};
+    reg [AW+4:0] r_sp = {(AW+5){1'b0}}, r_dp = {(AW+5){1'b0}};
+    wire [AW+4:0] r_sp_next = r_sp + {{(AW+5-SW){1'b0}}, sstr};
+    wire [AW+4:0] r_dp_next = r_dp + {{(AW+5-SW){1'b0}}, dstr};
+    wire [AW+4:0] r_px_next8 = r_sp_next - {27'd0, r_dp_next[2:0]};
     reg [15:0]   r_rows = 16'd0;
     reg [AW-1:0] r_addr = {AW{1'b0}};
     reg [13:0]   r_left = 14'd0;          // words after this one in the row
@@ -250,7 +253,7 @@ module blit_stream #(
     wire [16:0]  b8_span   = {1'b0, (r_dp[2:0] + wm1)};   // d + w - 1
     wire [16:0]  r_end8    = {14'd0, r_px[4:0]} + b8_span;
     wire [16:0]  r_end   = bpp8_q ? r_end8 : r_end48;
-    wire [AW-1:0] r_addr0 = bpp8_q ? r_px[AW+2:5] : r_px[AW+2:3];
+    wire [AW-1:0] r_addr0 = bpp8_q ? r_px[AW+4:5] : r_px[AW+2:3];
     wire [13:0]   r_left0 = bpp8_q ? r_end[16:5]  : r_end[16:3];
 
     // ---- the 8-bit row's geometry, worked out once per row --------------
@@ -259,7 +262,7 @@ module blit_stream #(
     // last group starts 8 * w_end[16:3] bytes after o0 and spills usefully
     // when it crosses into the next word and the row's last needed byte
     // (o0 + w_px[2:0] + wm1) reaches that word.
-    wire [5:0]   b8_o0    = (w_src - {25'd0, w_px[2:0]}) & 6'd31;
+    wire [5:0]   b8_o0    = (w_src - {27'd0, w_px[2:0]}) & 6'd31;
     // The row's last needed source byte, and the first byte of its last group.
     // Both are counted from the row's word base, and the row's last group
     // always holds that last byte, so the group spills usefully exactly when
@@ -272,8 +275,8 @@ module blit_stream #(
     // ---- the write side: the next word to write --------------------------
     reg          w_setup = 1'b0, w_run = 1'b0, w_lastrow = 1'b0, w_at_last = 1'b0;
     reg          w_first = 1'b0;
-    reg [AW+2:0] w_px = {(AW+3){1'b0}};
-    reg [AW+2:0] w_src = {(AW+3){1'b0}};   // 8-bit source: this row's byte address
+    reg [AW+4:0] w_px = {(AW+5){1'b0}};
+    reg [AW+4:0] w_src = {(AW+5){1'b0}};   // 8-bit source: this row's byte address
     reg [15:0]   w_rows = 16'd0;
     reg [AW-1:0] w_addr = {AW{1'b0}};
     reg [13:0]   w_left = 14'd0;
@@ -483,7 +486,7 @@ module blit_stream #(
             // line up with source bytes 8j onwards.  Those leading bytes are
             // outside the rectangle and are masked out on the first word.
             r_px    <= ((op == 3'd3) || (op == 3'd4))
-                       ? src_px - {25'd0, dst_px[2:0]} : src_px;
+                       ? src_px - {27'd0, dst_px[2:0]} : src_px;
             w_src   <= src_px;   // an 8-bit row's own start; the word base is
                                  // (w_src - w_px[2:0]), computed per row
             b8_cur_v  <= 1'b0;
@@ -557,7 +560,7 @@ module blit_stream #(
                         // an 8-bit row begins at its source byte less the
                         // destination's offset within a word
                         r_px      <= bpp8_q ? r_px_next8
-                                     : r_px + {{(AW+3-SW){1'b0}}, sstr};
+                                     : r_px + {{(AW+5-SW){1'b0}}, sstr};
                         r_rows    <= r_rows - 1'b1;
                         r_lastrow <= (r_rows == 16'd2);
                     end
@@ -593,11 +596,11 @@ module blit_stream #(
                     w_run <= 1'b0;
                     if (!w_lastrow) begin
                         w_setup   <= 1'b1;
-                        w_px      <= w_px + {{(AW+3-SW){1'b0}}, dstr};
+                        w_px      <= w_px + {{(AW+5-SW){1'b0}}, dstr};
                         // the next row's source byte address, so its window's
                         // lane offset is known when the row starts
                         if (bpp8_q)
-                            w_src <= w_src + {{(AW+3-SW){1'b0}}, sstr};
+                            w_src <= w_src + {{(AW+5-SW){1'b0}}, sstr};
                         w_rows    <= w_rows - 1'b1;
                         w_lastrow <= (w_rows == 16'd2);
                     end else begin
