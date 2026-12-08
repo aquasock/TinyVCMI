@@ -180,6 +180,9 @@ module exts_video #(
         end else if (bwait && blit_req_tog == back_s[1]) begin
             bwait <= 1'b0;
             bdone <= 1'b1;
+            // The engine has looked at the descriptor and finished with it:
+            // a reload is one blit's worth.
+            blit_pal_reload <= 1'b0;
         end
         if (vbl_s[2] ^ vbl_s[1]) begin
             frames <= frames + 1'b1;
@@ -270,7 +273,14 @@ module exts_video #(
                     end else if (write) begin
                         blit_w <= sz_w;
                         blit_h <= sz_h;
-                        blit_pal_reload <= 1'b0;   // one blit per request
+                        /* blit_pal_reload is NOT cleared here: the engine
+                           samples it at `go`, which is a couple of pclk after
+                           this write when the request toggle crosses, so
+                           clearing it now left it 0 at the only moment it is
+                           read.  With one fixed table address the engine then
+                           reused the first palette it ever loaded and every
+                           later palette blit came out in the wrong colours.
+                           It is cleared when the blit completes, below. */
                         bwait  <= 1'b1;
                         kick   <= 1'b1;
                         bdone  <= 1'b0;
