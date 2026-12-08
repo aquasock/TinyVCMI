@@ -1274,3 +1274,33 @@ Build one image carrying the `ae350_sys` port fix and deploy it as the release c
 - User Test: PASS
 
 ---
+
+## 42 COMMIT Unreleased 2026-12-07T22:23:07-07:00
+
+#### Coming From:
+
+Unreleased c4d95c0
+
+#### Purpose:
+
+Build twelve seeds of the RTL carrying the `ae350_sys` port fix and the entry 41 gate, and accept the first image that closes every clock and passes the gate.
+
+#### Outcome:
+
+Twelve seeds were placed from scratch in `build/ae350/rc12`, not reusing an earlier placement, because the question was whether the RTL is healthy or whether the earlier seed was one lucky draw. Exactly one seed was acceptable. Seed 1 closed every clock: `pclk` 100.89 against 100, `bus_clk` 78.73 against 75.01, `pix_clk` 98.08 against 74.25 and `core.rx.clk` 63.25 against 50. Of the other eleven, seven failed `pclk` at 86.53 to 97.30 and four failed on audio-chain holds, which makes the earlier 104.17 a lucky placement rather than a property of the RTL. All twelve reported no blitter port resizes, which confirms the `ae350_sys` fix of entry 41 reached a real build. The gate itself was found to be half-implemented before this sweep was judged: it read only the routed shape and passed seeds whose `pclk` was 95.14 against 100, where TOOL-083's acceptance is every clock closing and then a board gate, so it now reads each clock's post-route maximum and fails one below its period, and it also counts `packet_assembler` holds because that block builds the data islands themselves. Re-checked against the three images whose behaviour is known: `rate/s10` still passes, `w30/s13` still fails on `aud_clk`, and `f14/s13` now fails on `pclk` 99.43, which is correct since it was audible but never met the standard. Seed 1 itself carries two -0.01 ns holds on `hdmi.transmitter.true_hdmi_output.packet_assembler.counter`, so the gate refuses it as written; the operator's evidence is what accepted it. It was deployed as `/root/cores/console138k/tinyvcmi-rc1.bin`, 4,817,994 bytes, SHA-256 `ab73a921...`, trained at error 0 with lanes locked 1111 over 422 trials and handed over, and `vcmi-rate-noprof.elf` then played with the operator reporting that it looks and sounds good. That is the first image in this work to meet every clock and play correctly, and the first carrying the corrected 30-bit blit source addresses. What it does not establish is that the `packet_assembler` holds are harmless: one short play through music and battle is evidence, not proof, and the gate's rule remains the right default.
+
+#### Next Steps:
+
+Wire the blitter's 8-bit ops to the program, which is the Proposal A in `response.md` and the thing the blitter was built for: hook SDL's `Blit1to4` and `Blit1to4Key` to ops 3 and 4, add the palette-alpha blend op with a destination read, patch `blit8bppAlphaTo24bpp` to reach the driver, and replace `SBLIT_MIN_PX` 4096 with per-op thresholds measured on the board. Until that lands no program issues ops 3 or 4 and the drawing stays on the A25. Proposal B, getting `pix_clk` onto a global clock, stays open and is the durable answer to the hold class; both globally-capable PLL sites are occupied by the DDR3 PHY and the AE350, so its first step is answering TOOL-075's open chipdb question rather than moving a PLL.
+
+#### Files Modified:
+
+- tools/ae350_clock_check.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
