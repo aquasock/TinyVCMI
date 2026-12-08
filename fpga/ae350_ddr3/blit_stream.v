@@ -259,11 +259,15 @@ module blit_stream #(
     // last group starts 8 * w_end[16:3] bytes after o0 and spills usefully
     // when it crosses into the next word and the row's last needed byte
     // (o0 + w_px[2:0] + wm1) reaches that word.
-    wire [16:0]  b8_o0    = {11'd0, ((w_src - {25'd0, w_px[2:0]}) & 6'd31)};
-    wire [16:0]  b8_lb    = b8_o0 + {11'd0, w_px[2:0]} + {1'b0, wm1};
-    wire [16:0]  b8_labs  = b8_o0 + {11'd0, w_end[16:3], 3'b000};
-    wire [16:0]  b8_lwb   = {b8_labs[16:5], 5'b0} + 17'd32;
-    wire         b8_lspill = (b8_labs[4:0] > 5'd24) && (b8_lb >= b8_lwb);
+    wire [5:0]   b8_o0    = (w_src - {25'd0, w_px[2:0]}) & 6'd31;
+    // The row's last needed source byte, and the first byte of its last group.
+    // Both are counted from the row's word base, and the row's last group
+    // always holds that last byte, so the group spills usefully exactly when
+    // the two fall in different source words -- a comparison of two word
+    // indexes instead of a shift, an add and a 17-bit compare.
+    wire [16:0]  b8_lb    = {11'd0, b8_o0} + {11'd0, w_px[2:0]} + {1'b0, wm1};
+    wire [16:0]  b8_labs  = {11'd0, b8_o0} + {11'd0, w_end[16:3], 3'b000};
+    wire         b8_lspill = (b8_lb[16:5] != b8_labs[16:5]);
 
     // ---- the write side: the next word to write --------------------------
     reg          w_setup = 1'b0, w_run = 1'b0, w_lastrow = 1'b0, w_at_last = 1'b0;
@@ -362,8 +366,11 @@ module blit_stream #(
                          | (p1_last  ? p1_mlast  : 32'd0)
                          | (key_q ? alphamask(pal_rgb) : 32'd0);
 
-    wire [255:0] w_data  = fill_q  ? {8{fpix}} :
-                           bpp8_q  ? pal_rgb : hd;
+    // The 32-bit and fill word.  It must not name the palette: this word
+    // feeds keymask, and with pal_rgb in it the block RAM drove the key
+    // compares into the arbiter's write mask combinationally, which is the
+    // path that held pclk at 90 MHz.  An 8-bit write takes s2_data instead.
+    wire [255:0] w_data  = fill_q ? {8{fpix}} : hd;
     wire [31:0]  w_mask  = (w_first   ? m_first : 32'd0)
                          | (w_at_last ? m_last  : 32'd0)
                          | (key_q ? keymask(w_data, kpix) : 32'd0);
