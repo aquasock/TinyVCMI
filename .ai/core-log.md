@@ -1139,3 +1139,65 @@ None.
 - User Test: PASS
 
 ---
+
+## 38 COMMIT Unreleased 2026-12-07T19:03:53-07:00
+
+#### Coming From:
+
+Unreleased 5e47778
+
+#### Purpose:
+
+Shorten the four paths the consultant's endpoint list named, in one pass, instead of the one-reported-path-per-sweep cycle of entries 34 to 36.
+
+#### Outcome:
+
+The useful change was the instrument: `tools/ddr3_sta.py` lists every failing endpoint rather than nextpnr's single worst path per clock, and on seed 6 it found 89 failures where the per-clock report had shown one. It also disproved the premise that the palette's eight copies were the problem, since no failing path ran through them. Four changes went in. `bus_clk`: the audio frame strobe came forward out of the 44.1 kHz accumulator's carry into `frame_start`, `pop`, the level add and the `LEVEL` read-back multiplexer, about 13.5 ns against 13.33 and the worst `bus_clk` path in nine of ten seeds, so the strobe is now a register fed by that carry and every boundary moves one bus clock later, leaving the rate unchanged; `tb_i2s_rate` measures 340,137 bus clocks for 200 frames where it expects 340,136, which is exactly that clock and inside the bench's per-frame bound. `pclk`, video fetch: the Gray-to-binary conversion and the subtraction sat between the pointer's synchroniser and `v_valid`, so the binary pointer is registered beside it, which only makes the FIFO look fuller and so asks for no more reads, and `take` stopped entering two carry chains by computing both outcomes from registers and selecting at the end. `pclk`, blitter: `b8_off + 8 >= 32` became `b8_off >= 24`, two bits ANDed, because that adder's carry reached the clock enable of all 256 `hd` flops; and the key compares read the head register rather than the fill multiplexer's output, the same function since a fill is never keyed, which took a 256-bit mux off the front of them. Benches: `tb_blit8` 23 rectangles, `tb_blit_stream` 343 exact with 44,224 key pixels, `tb_i2s_rate` PASS, `tb_video` PASS on every pixel of every frame in 32-bit and 8-bit modes. Two seeds then measured `pclk` 98.13 and `bus_clk` 78.92 with seed 7 clearing `bus_clk` for the first time, which was too mixed to call. The STA list also exposed a family the per-clock reports never printed, 15 endpoints in `arb.b_addr` failing by 1.0 to 1.9 ns, which is the blitter's `d_addr` flop feeding the arbiter's own capture flop, a register-to-register hop whose 68 percent routing makes it a placement problem rather than a logic one.
+
+#### Next Steps:
+
+Run a full fourteen-seed sweep, since two seeds with six megahertz of spread between them cannot settle the result, and report the outcome.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/blit_stream.v
+- fpga/ae350_ddr3/i2s_out.sv
+- fpga/ae350_ddr3/video_ddr3.v
+
+#### Status:
+
+- Build: PASS
+- Deployment: NOT RUN
+- User Test: NOT RUN
+
+---
+
+## 39 COMMIT Unreleased 2026-12-07T19:51:49-07:00
+
+#### Coming From:
+
+Unreleased 4576041
+
+#### Purpose:
+
+Measure entry 38's four changes over fourteen seeds and decide whether `pclk` is worth more effort before wiring the 8-bit operations into `exts_video`.
+
+#### Outcome:
+
+`bus_clk` is fixed: eleven of fourteen seeds pass at 76.15 to 80.64 megahertz, where before entry 38 it failed in nine of ten, so the audio accumulator's carry was the cause and registering it settled the clock. `pclk` fails on all fourteen, from 81.00 to 99.43, with the best seed 0.57 megahertz short. The endpoint list explains the shape and it is not the palette: nine of fourteen seeds fail in `glue`, the pre-existing DDR3 controller and BIST, on a seven-level chain from `b_state` through `drdy`-style enable logic into the BIST address register's clock enable, 10.06 ns against 10.00 on the best seed with 5.06 of logic and 4.99 of routing; two fail in `arb.v_slot` and three in the blitter's own `w_at_last`, `wtake_q` and `b8_off`. Only three of fourteen failing paths are the blitter's. The consultant's placement step was then attempted and found blocked by a constraint the logs could not show: BSRAM sites exist only on rows 9, 27, 45 and 63, and row 63's all sit at x145 to x163 inside the pixel region, so every block RAM the blitter's palette needs is inside the y0 to y50 band that holds the pclk datapath already at 2.4 to 2.6 cells a site, and there is no free region below to move the blitter into. The STA list had already shown no failing path through the palette, so the eight copies are not the lever for these paths either. The operator therefore chose to stop at the constraint miss rather than pipeline the BIST's request port, and to spend the next cycle wiring ops 3 and 4 into `exts_video`, which is what makes the 8-bit path reachable from a program for the first time. No board run was made this cycle. The deployed image remains seed 6 of `build/ae350/pipe5` from entry 37 and is unaffected, since this cycle changed `i2s_out` and `video_ddr3` as well as the blitter and no image carrying them has been built or deployed.
+
+#### Next Steps:
+
+Wire ops 3 and 4 into `exts_video`: latch the full 30-bit source address rather than `hwdata[29:2]`, carry the source stride in bytes for those ops, add the palette address register, and skip the equal-lane and equal-stride-low-bits refusals for them. Then build and deploy one seed and measure the 8-bit path on the Fort screen. `pclk` at 99.43 against 100 stays open and is a known constraint miss; the cheapest untried levers are pipelining the BIST request port, which owns nine of the fourteen failing paths, or accepting placer luck over more seeds, and neither should be attempted until the 8-bit operations have been exercised, since they are the reason the blitter was built.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: PASS
+- Deployment: NOT RUN
+- User Test: NOT RUN
+
+---
