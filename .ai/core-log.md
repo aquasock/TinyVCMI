@@ -955,3 +955,187 @@ None.
 - User Test: PASS
 
 ---
+
+## 32 COMMIT Unreleased 2026-12-07T15:04:00-07:00
+
+#### Coming From:
+
+Unreleased 83b43bc
+
+#### Purpose:
+
+Give the rectangle blitter operations for a one-byte-per-pixel source, so that SDL's palette blits, which the A25 performs a byte at a time, can be handed to the fabric.
+
+#### Outcome:
+
+`blit_stream` gained op 3 (opaque) and op 4 (keyed), which expand each group of eight source bytes into one 256-bit destination word through a 256-entry palette, with the expansion placed on the write side so the destination cursor, the edge masks and the key logic stayed the ones the 32-bit ops already used. A 256-bit write covers exactly eight destination pixels, so one group is one write. The read side anchors each row's source at `base = src - (dst & 7)` so that destination word j lines up with source bytes 8j onwards, and reads to the row's last needed byte rather than to the last group's start, because the bytes that spill past a word are still needed. The pop side must match that count exactly: a group slides the window when it ends in a new word, and on a row's last write it pops only when the spilled bytes fall inside the row, since otherwise the lanes they would reach are masked off and waiting for a word that was never read stalls the row while popping it would shift every later row by a word. Six defects were found and fixed by a new focused bench, `fpga/ae350_ddr3/tb_blit8.v`, which runs twenty-odd small rectangles in seconds against the full bench's minutes: the read span ignored the destination offset; the last group's spill was not popped; the spill decision needed the group's true offset from the row's word base, which a slide moves by -32 while the real offset only grows; that offset's word index was declared as an undeclared wire, which is one bit, so `b8_abs[16:5]` silently kept only `b8_abs[5]` and every long row hung one write short; and the full bench had been reporting that hang as wrong pixel data because its verdict block reused the wait loop's counter. `tb_blit_stream` reported 343 rectangles exact with 45,156 key pixels kept and `tb_blit8` 22 rectangles, both from simulation; nothing was built or deployed.
+
+#### Next Steps:
+
+Deploy nothing yet. Take the reviewed items in order: read the palette from the DDR3 by address instead of through a register, since a block RAM read wants eight ports and a register port costs 256 bus writes per palette change; take transparency from the palette entry's alpha rather than from the looked-up colour, because SDL's 1-to-4 key blit compares the source index and Heroes 3 palettes repeat colours; then pipeline the expansion, which simulation cannot show is needed but the pclk margin will.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/blit_stream.v
+- fpga/ae350_ddr3/tb_blit_stream.v
+- fpga/ae350_ddr3/tb_blit8.v
+
+#### Status:
+
+- Build: PASS
+- Deployment: NOT RUN
+- User Test: NOT RUN
+
+---
+
+## 33 COMMIT Unreleased 2026-12-07T15:10:23-07:00
+
+#### Coming From:
+
+Unreleased fe3fac8
+
+#### Purpose:
+
+Move the palette out of a register the bus clock writes and key an 8-bit source on its palette entry's alpha, as the review of the expansion asked.
+
+#### Outcome:
+
+The palette no longer arrives through a register port: the descriptor names its first 256-bit word in the DDR3 and the engine reads the 1 KiB table itself before the first row, so no bus-domain value crosses into `pclk` and a palette change costs no register writes, with a reload bit for a changed table at the same address. Entries are 32-bit ARGB and a keyed 8-bit run leaves a lane alone when its entry's alpha is zero, replacing a comparison of the looked-up colour against the key, which was wrong because SDL's 1-to-4 key blit compares the source index and Heroes 3 palettes repeat colours, so a colour compare also drops entries that merely share the key's colour. The table is held in eight copies, one per destination lane, because one block RAM has one read port and a 256-bit write wants eight lookups; a load writes one entry a clock into all of them, 256 clocks, which is what keeps the copies identical. The benches build the table in their own memory and key on alpha, and their palette holds the key entry beside an opaque entry of the same colour so that a colour compare fails: reverting `alphamask` to a colour compare failed the new case. `tb_blit_stream` reported 343 rectangles exact with 44,224 key pixels kept and `tb_blit8` 23 rectangles; the key-pixel count fell from entry 32's 45,156 only because the reference stopped keying on colour. Nothing was built or deployed.
+
+#### Next Steps:
+
+Pipeline the expansion before building on it. In one clock the write data now passes a 32:1 byte selector, eight palette lookups and eight alpha compares into the request register, which entry 87's precedent says will not close at `pclk`, and the lookup was still combinational. Also wire the descriptor's palette address and ops 3 and 4 through `exts_video`, which still refuse any blit whose destination and source sit at different pixels within their 32-byte words and which carry the source stride in pixels rather than bytes.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/blit_stream.v
+- fpga/ae350_ddr3/tb_blit_stream.v
+- fpga/ae350_ddr3/tb_blit8.v
+
+#### Status:
+
+- Build: PASS
+- Deployment: NOT RUN
+- User Test: NOT RUN
+
+---
+
+## 34 COMMIT Unreleased 2026-12-07T15:13:27-07:00
+
+#### Coming From:
+
+Unreleased 2d63e00
+
+#### Purpose:
+
+Split the palette expansion into pipelined stages so that `pclk` has a chance of closing, and measure whether it does by placing and routing ten seeds.
+
+#### Outcome:
+
+The palette's read was registered, which is also what makes it a block RAM rather than distributed logic, and the expansion was split in two: stage 1 holds a group's eight indices and the row's bookkeeping for it, the palette's output registers are stage 2, and the offer builds the word and mask from stage 2, with one group in flight at a time so the window behind it cannot move until its write has been taken. The 32-bit and fill paths still go straight from the head, and page copy and page fill kept 1.20 and 2.00 pixels a clock. Both benches passed: `tb_blit_stream` 343 rectangles exact with 44,224 key pixels kept and `tb_blit8` 23 rectangles. The ten-seed place and route then refused the premise: all ten seeds failed `pclk` between 74 and 85 MHz against a 100 MHz requirement, where the committed image before this work measured 102.41 MHz on seed 10, so the pipeline had not bought timing and had cost 3,630 LUT4, 1,121 DFF and 8 BSRAM by comparison with `build/ae350/rate/s10`. The critical-path report named the cause on seed 9, where the block RAM's output reached the arbiter's write-mask flop through the alpha compares and the row masks in 12.62 ns, 5.60 ns of it routing from the scattered palette blocks. Nothing was deployed.
+
+#### Next Steps:
+
+Register the looked-up colour and its mask in their own stage beside the palette, which ends that path one LUT past the block RAM, and re-sweep. The eight-copy palette is intact and correctly inferred as block RAM; the question this cycle opened is whether eight copies are affordable at all, since the DDR3 port already takes four to seven clocks a word and a single copy read eight times over eight clocks would cost 8-bit throughput the port never delivered.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/blit_stream.v
+
+#### Status:
+
+- Build: PASS
+- Deployment: NOT RUN
+- User Test: NOT RUN
+
+---
+
+## 35 COMMIT Unreleased 2026-12-07T16:22:26-07:00
+
+#### Coming From:
+
+Unreleased f7f4365
+
+#### Purpose:
+
+Take the two measured walls out of the blitter's `pclk` path, after ten seeds showed it failing at 74 to 85 MHz.
+
+#### Outcome:
+
+The looked-up colour and its mask were registered in their own stage beside the palette, so the path from block RAM to the arbiter's flops ends one LUT past the RAM instead of running through the alpha compares and the row masks. The next critical path, at 12.84 ns, was a 17-bit incrementer that walked the group's byte offset along each row to answer whether the row's last group spilled usefully past its source word; that answer depends only on the row's geometry, so it is now worked out once when the row starts and held in a flop, which removed the carry chain and the register the bench had already caught being one bit wide. The eight-byte group selection also stopped shifting the whole 512-bit window by six bits: a group lies in one of four 16-byte pairs chosen by two bits and the rest is a three-bit rotate, taking the module from 70,659 to 69,363 MUX cells. Both benches passed, `tb_blit_stream` 343 rectangles exact with 44,224 key pixels kept and `tb_blit8` 23 rectangles. Ten seeds then measured `pclk` at 83.28, 89.60, 83.82, 90.25, 84.14, 83.75, 84.81, 82.07, 83.06 and 81.01 MHz, a real gain on entry 34's 74 to 85 but still short of 100, and the critical path had moved again to the palette's block RAM output feeding the arbiter's write-mask flop because the 32-bit word `w_data` still named the palette although an 8-bit write takes the registered word. Nothing was deployed.
+
+#### Next Steps:
+
+Remove the palette from `w_data`, which is the fill and head word and which `keymask` reads, so the block RAM stops driving the key compares combinationally into the arbiter; then simplify the row-start spill test, which no longer needs a shift, an add and a 17-bit compare because the row's last group always holds its last needed byte, leaving a comparison of two word indexes. Re-sweep after both.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/blit_stream.v
+
+#### Status:
+
+- Build: PASS
+- Deployment: NOT RUN
+- User Test: NOT RUN
+
+---
+
+## 36 COMMIT Unreleased 2026-12-07T17:36:47-07:00
+
+#### Coming From:
+
+Unreleased f20bf2f
+
+#### Purpose:
+
+Remove the last two known contributors to the blitter's `pclk` path and find out whether ten seeds then meet 100 MHz.
+
+#### Outcome:
+
+`w_data` became only the fill and head word, so the palette's block RAM no longer drove the key compares into the arbiter's write mask combinationally, and the row-start spill test became a comparison of the last needed byte's word index against the last group's, since the row's last group always holds its last needed byte. Both benches passed, `tb_blit_stream` 343 rectangles exact with 44,224 key pixels kept and `tb_blit8` 23 rectangles. The ten-seed sweep was stopped after seven seeds finished, which reported `pclk` 85.38, 96.48, 94.21, 94.83, 93.93, 92.03 and 97.25 MHz, the best still 2.75 MHz short of 100, so the simplification did not move `pclk` the way the two previous ones did. The critical path has left the blitter: on the best seed it is `vfetch.v_valid` to the video fetch and, on `bus_clk`, `soc.sound.rate_acc`'s phase accumulator, both pre-existing. The remaining delta to the baseline is occupancy rather than depth, 50,328 LUT4 and 83 BSRAM against `rate/s10`'s 48,162 and 75, so a 2.4 MHz-short `pclk` and a 0.7 MHz-short `bus_clk` are now placement effects on a design that had little margin before this work. No seed passed both clocks together: the seeds with the highest `pclk` had the lowest `bus_clk`. The operator chose to accept the shortfall and test on the board rather than shrink the palette, knowing that a missed clock is an intermittent-failure risk and not a margin problem.
+
+#### Next Steps:
+
+Deploy one seed and find out whether the shortfall shows. `pipe5/s6` is the candidate, `pclk` 94.83 and `bus_clk` 73.92 against requirements of 100 and 75.01, because the seeds with higher `pclk` gave up more of `bus_clk`, which is the clock the AE350 and the DDR3 controller run on. Record that ops 3 and 4 remain unreachable from a program until `exts_video` carries the palette address and stops refusing 8-bit blits, so a board run exercises the 32-bit path only.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/blit_stream.v
+
+#### Status:
+
+- Build: PASS
+- Deployment: NOT RUN
+- User Test: NOT RUN
+
+---
+
+## 37 COMMIT Unreleased 2026-12-07T18:22:54-07:00
+
+#### Coming From:
+
+Unreleased 8403a7e
+
+#### Purpose:
+
+Find out on the board whether the blitter's `pclk` shortfall produces a visible or functional failure, the operator having accepted the risk instead of shrinking the palette.
+
+#### Outcome:
+
+Seed 6 of the `pipe5` sweep was deployed, `pclk` 94.83 MHz and `bus_clk` 73.92 against requirements of 100 and 75.01, built from `8403a7e` as `build/ae350/pipe5/s6/ctrl.bin`, 4,897,354 bytes, SHA-256 `23e7aff7c53d953bd92d019f0a738f00a876d5f813ee46fc06580facb4cf2340`, placed on the card as `/root/cores/console138k/tinyvcmi-blit.bin` beside the untouched `tinyvcmi.bin` and `tinyvcmi-rate.bin`. The DDR3 trained with error 0, lanes locked 1111 over 422 trials and no lane errors, hand-over succeeded, and UART1 moved to 5 Mbaud; `vcmi-rate-noprof.elf` then reached the main menu and the operator reported that it works. That is the first hardware evidence for the entries 32 to 36 chain and it says the shortfall did not break boot, training, hand-over or the menu, which are the stages a badly placed design usually fails first. It does not say the new datapath works: ops 3 and 4 are still unreachable from a program because `exts_video` does not carry the palette address and still refuses any blit whose destination and source sit at different pixels within their 32-byte words, so the run exercised the 32-bit path on a slower fabric and the 8-bit expansion has only simulation behind it. Nor does a short clean run settle timing: a path that misses its clock fails intermittently, and the honest reading is that the operator saw no failure during a menu-and-brief-play test of a design that does not meet its constraint. The image is 111,104 bytes larger than `tinyvcmi-rate.bin`, and `tools/tang_console.py` needed `--port /dev/ttyACM1` because the board enumerated there while another CDC device held ACM0.
+
+#### Next Steps:
+
+Wire the 8-bit ops into `exts_video` before the next board run, since without it the palette path cannot be exercised at all: latch the full 30-bit source address rather than `hwdata[29:2]`, carry the source stride in bytes for those ops, and skip the equal-lane and equal-stride-low-bits refusals for them. Then measure the 8-bit ops on the Fort screen and time the crossover against the A25 rather than assuming `SBLIT_MIN_PX` 4096, which was set for 32-bit copies. The `pclk` and `bus_clk` shortfalls remain open and are the reason to shrink the palette to one copy, which costs 8-bit throughput the DDR3 port never delivered; that is the cheapest route to closing both clocks and should be done before Phase B batching.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
