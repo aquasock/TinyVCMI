@@ -1017,8 +1017,15 @@ static int pal8_load(const uint32_t *table, uint32_t key, int keyed)
     }
     if (!pal8_valid || changed || pal8_key != (keyed ? (key | 0x80000000u) : 0u)) {
         /* A table the engine has not read, or a different one at the same
-           address: bit 0 asks it to read the 1 KiB again. */
-        TV_BLIT_PAL = ((uint32_t)(uintptr_t)pal8_table >> 5) | 1u;
+           address: bit 0 asks it to read the 1 KiB again.
+           BLIT_PAL takes the table's BYTE address: exts_video extracts
+           hwdata[29:5] to form the 256-bit word address itself.  Pre-shifting
+           it here made the register shift a second time and the engine read a
+           palette from unrelated memory, which drew the menu's buttons as
+           rainbow garbage on green (core-log entry 43).  The low five bits are
+           the reload flag and an address's, so writing `byte | 1` is safe:
+           they are discarded for the address. */
+        TV_BLIT_PAL = (uint32_t)(uintptr_t)pal8_table | 1u;
     }
     pal8_valid = 1;
     pal8_key = keyed ? (key | 0x80000000u) : 0u;
