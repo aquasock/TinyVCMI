@@ -32,6 +32,9 @@
 # the script.
 set -uo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# the xPack's binutils live in Tang-Build's toolchain beside this checkout,
+# as in tools/build_vcmi_deps.sh; TANG_TOOLS moves them
+tang_tools=${TANG_TOOLS:-$(cd -- "$root/../Tang-Build/toolchain" 2>/dev/null && pwd)}
 out=${1:-$root/build/toolchain}
 ver=15.2.0
 url="https://ftp.gnu.org/gnu/gcc/gcc-$ver/gcc-$ver.tar.xz"

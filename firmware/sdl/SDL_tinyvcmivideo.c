@@ -51,10 +51,17 @@
    which it has time for because it runs while page 1 is off screen.  Drawing
    therefore never happens into the page on screen, so a part-drawn update
    cannot show.  The single buffer before this let the main menu's buttons be
-   seen erased and not yet redrawn (core-log entries 42 and 64). */
+   seen erased and not yet redrawn (core-log entries 42 and 64).
+
+   Page 1 is 4 MiB + 4 KiB on, not 4 MiB: ddr3_ctl maps {row, bank, column}
+   with 4 KiB a bank, so pages 4 MiB apart put every source word and its
+   destination word in one bank 128 rows apart, and the blitter's
+   alternating read and write opened a row on almost every request.  The
+   extra 4 KiB moves page 1 into the next bank (core-reference VIDEO-006:
+   a page copy 23.55 against 12.73 ms in simulation). */
 static uint8_t *const page[2] = {
 	(uint8_t *)TV_VIDEO_BASE,
-	(uint8_t *)(TV_VIDEO_BASE + (4u << 20)),
+	(uint8_t *)(TV_VIDEO_BASE + (4u << 20) + (4u << 10)),
 };
 static int shown = 0;   /* the raster has been started */
 static int draw = 0;    /* the page the program draws into */
@@ -848,6 +855,11 @@ static void verify_rect(const uint8_t *dst, const uint8_t *src, const SDL_Rect *
 
 /* Set by the program to keep its surface copies on the A25 (an A/B switch). */
 int tv_video_sblit_off;
+/* Set by the program to keep only its 8-bit palette blits on the A25: ops 3
+   and 4 need the palette-reload fix (entry 43), which a bitstream without it
+   answers with a wrong word count, and that one fault turns the engine off for
+   the page copies too. */
+int tv_video_pal8_off;
 volatile unsigned long tv_video_sblit_calls;
 volatile unsigned long tv_video_sblit_px;
 volatile unsigned long tv_video_sblit_small_px;
@@ -1042,7 +1054,8 @@ int SDL_TinyVCMIEnginePal8(void *dst, int dst_pitch, const void *src, int src_pi
     const uint32_t op = (key == PAL8_NO_KEY) ? TV_BLIT_OP_PAL8 : TV_BLIT_OP_PAL8KEY;
     uint32_t give_up, status = 0, want;
 
-    if (blit_dead || tv_video_sblit_off || w <= 0 || h <= 0 || table == 0) {
+    if (blit_dead || tv_video_sblit_off || tv_video_pal8_off ||
+        w <= 0 || h <= 0 || table == 0) {
         return 1;
     }
     if (px < SBLIT_MIN_PX) {

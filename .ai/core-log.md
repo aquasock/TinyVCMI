@@ -1402,3 +1402,37 @@ Move page 1 to `TV_VIDEO_BASE + 4 MiB + 4 KiB` in `SDL_tinyvcmivideo.c`, rebuild
 - User Test: N/A
 
 ---
+
+## 46 COMMIT Unreleased 2026-12-13T11:18:25-07:00
+
+#### Coming From:
+
+Unreleased 8ec79b4
+
+#### Purpose:
+
+Move page 1 one bank further on, measure the page copy on the board, and run VCMI with it on `tinyvcmi-rc1.bin`.
+
+#### Outcome:
+
+Page 1 now sits at `TV_VIDEO_BASE + 4 MiB + 4 KiB` in `SDL_tinyvcmivideo.c`, and on the board it halves a page-to-page copy, but VCMI's frames do not take that path. `firmware/apps/blit_test` gained a layout case that copies into both placements, best of five with the raster on and every pixel compared: the 1280x720 page took 26.66 ms at 4 MiB and 15.42 ms at 4 MiB + 4 KiB, and the 800x600 window 13.62 and 7.95 ms, with no wrong pixel and all 540 random rectangles and refusals passing; with the raster off the page took 23,549 us, the simulated 23.55 ms of entry 45. VCMI's present has made no page-to-page copy since entry 16: it flips, and the frame reaches the page through `SDL_TinyVCMIEngineCopy` from VCMI's private screen, whose 3,200-byte pitch drifts through the banks against the page's 5,120. The profiler's `blit=0/0/0` in this run and in both runs of 2026-12-07 shows it, and the present's own time on the adventure map, `in=` 15 to 16 ms, sits between those runs' 18 and 13, so no in-game gain is claimed and VIDEO-006 now says so. Linking VCMI first needed its inputs back: `build/toolchain`, `build/deps` and `build/vcmi` had been links into a deleted home-directory worktree, so the six such links were removed and the threaded GCC, VCMI's libraries and VCMI 1.7.5 were rebuilt into the repository's own `build/` on the project disk in about ten minutes. `tools/build_toolchain_threads.sh` read `tang_tools` without setting it and stopped unless `TANG_TOOLS` was exported, so it now finds `../Tang-Build/toolchain` itself as `tools/build_vcmi_deps.sh` does. The rebuilt VCMI carried entry 43's palette path, whose ops 3 and 4 need the palette-reload fix that `tinyvcmi-rc1.bin` lacks; on the board the first 575x585 palette blit returned a wrong word count at frame 807, and the driver's response to any fault, turning the engine off, left every later copy to the A25, which the operator saw as a slow adventure map. A `PAL8_BLIT` option in `firmware/apps/vcmi/Makefile`, carried through `main.cpp` to a new `tv_video_pal8_off` in the driver, now keeps only the palette blits on the A25, and VCMI built with `PAL8_BLIT=0` ran without a fault, its surface copies on the blitter. The operator reported the adventure map faster than the faulted run and a battle drawn correctly. The board's power cycle now goes through the operator's new relay script, whose `rnsh` call needs a terminal and so runs under `script`, and the operator's Logi M750 mouse and K950 keyboard were paired and bonded through the BL616's `blemouse` and `blekbd`. The core-syntax audit found `.ai/core.md` unchanged, this entry's header, six sections, single-sentence Purpose, prose and Status values conforming, VIDEO-006's revision added without rewriting its history, and every YAML block of `.ai/core-reference.md` parsing with 129 unique record IDs.
+
+#### Next Steps:
+
+Continue moving the drawing onto the fabric, starting with the `glue` and BIST `pclk` pipeline of entry 39, which every seed of entry 43 needs, then a 16-seed sweep through the gate; a passing seed carries the palette-reload fix and lets VCMI be built with `PAL8_BLIT=1`, after which the palette counters show whether battle drawing moves. Separately, giving VCMI's private screen the page's 5,120-byte pitch and placing it one bank away from both pages would apply VIDEO-006 to the copy the present does make; it is firmware only and can be measured with the same profiler line.
+
+#### Files Modified:
+
+- firmware/apps/blit_test/main.c
+- firmware/apps/vcmi/Makefile
+- firmware/apps/vcmi/main.cpp
+- firmware/sdl/SDL_tinyvcmivideo.c
+- tools/build_toolchain_threads.sh
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

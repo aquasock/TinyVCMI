@@ -393,6 +393,49 @@ int main(void)
 		       ms(best[2]), ms(best[3]), (double)best[2] / (double)best[3],
 		       W * H / (ms(best[3]) * 1000.0));
 	}
+
+	/* ------------------------------------------------------------- layout
+	 * The page copy and VCMI's 800x600 window at (240, 60), with the
+	 * destination 4 MiB after page0 -- 128 rows on in the same bank, as the
+	 * SDL driver's pages were -- and 4 KiB further, in the next bank
+	 * (core-reference VIDEO-006: 23.55 against 12.73 ms a page in
+	 * simulation).  The raster scans page0 as the driver's copies run, best
+	 * of five, and every copy's rectangle is checked. */
+	{
+		static const struct { const char *name; uint32_t x, y, w, h; } sz[2] = {
+			{ "page", 0, 0, W, H }, { "window", 240, 60, 800, 600 },
+		};
+
+		for (int l = 0; l < 2; l++)
+			for (int s = 0; s < 2; s++) {
+				uint32_t *const dst = (uint32_t *)((uint8_t *)page1 + (l ? 4096u : 0u));
+				const uint32_t off = sz[s].y * W + sz[s].x;
+				uint64_t best = ~0ull, c;
+				uint32_t nbad = 0;
+
+				for (int r = 0; r < 5; r++) {
+					memset(dst, 0, PAGE_BYTES);
+					tv_dcache_wbinval();
+					c = tv_cycles64();
+					tv_blit_start(TV_BLIT_OP_COPY, (uint32_t)(uintptr_t)(dst + off), STRIDE,
+					              (uint32_t)(uintptr_t)(page0 + off), STRIDE,
+					              sz[s].w, sz[s].h);
+					status = wait_blit();
+					c = status_ok(status) ? tv_cycles64() - c : ~0ull;
+					if (c < best)
+						best = c;
+					tv_dcache_wbinval();
+					for (uint32_t y = 0; y < sz[s].h; y++)
+						nbad += diff_px(page0 + off + y * W, dst + off + y * W,
+						                sz[s].w, NULL);
+				}
+				printf("layout: %s %lux%lu, page 1 at +4 MiB%s: %.2f ms, %lu bad px%s\n",
+				       sz[s].name, (unsigned long)sz[s].w, (unsigned long)sz[s].h,
+				       l ? " + 4 KiB" : "        ", best == ~0ull ? -1.0 : ms(best),
+				       (unsigned long)nbad, (nbad || best == ~0ull) ? " BAD" : "");
+				failures += (nbad || best == ~0ull) ? 1 : 0;
+			}
+	}
 	TV_VID_CTRL = 0;
 
 	if (failures) {

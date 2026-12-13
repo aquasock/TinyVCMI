@@ -18,6 +18,8 @@ RT_THREADS := 1
 # two pages at every present and log TVCHK where they differ outside what was
 # drawn (firmware/sdl/SDL_tinyvcmivideo.c); slow, for finding faults.
 # SURFACE_BLIT=0 keeps SDL's surface copies on the A25 instead of the blitter.
+# PAL8_BLIT=0 keeps only the 8-bit palette blits (ops 3 and 4) on the A25, for a
+# bitstream without entry 43's palette-reload fix, such as tinyvcmi-rc1.bin.
 # Changing any of them rebuilds main.cpp.
 VCMI_ARGS   ?= --nointro
 PROFILE_HZ  ?= 0
@@ -29,9 +31,11 @@ PROFILE_HOTSPOTS ?= 1
 PROFILE_MS  ?= 60000
 VIDEO_CHECK ?= 0
 SURFACE_BLIT ?= 1
+PAL8_BLIT   ?= 1
 CPPFLAGS    += -DTV_VCMI_ARGS='"$(VCMI_ARGS)"' -DTV_PROFILE_HZ=$(PROFILE_HZ) \
                -DTV_PROFILE_MS=$(PROFILE_MS) -DTV_VIDEO_CHECK=$(VIDEO_CHECK) \
-               -DTV_SURFACE_BLIT=$(SURFACE_BLIT) -DPROFILE_HOTSPOTS=$(PROFILE_HOTSPOTS)
+               -DTV_SURFACE_BLIT=$(SURFACE_BLIT) -DTV_PAL8_BLIT=$(PAL8_BLIT) \
+               -DPROFILE_HOTSPOTS=$(PROFILE_HOTSPOTS)
 
 app_dir := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 TOP     := $(abspath $(app_dir)/../../..)
@@ -68,7 +72,7 @@ $(BUILD)/$(APP).elf: $(VCMI_LIBS) $(DEP_LIBS)
 # main.cpp is rebuilt when the command line, profiler settings or the video
 # driver's switches change.  Every switch below must be in the stamp: a switch
 # left out leaves the previous object in place and links it, silently.
-OPTS_STAMP := $(BUILD)/obj/options-$(shell echo '$(VCMI_ARGS) $(PROFILE_HZ) $(PROFILE_MS) $(VIDEO_CHECK) $(SURFACE_BLIT) $(PROFILE_HOTSPOTS)' | md5sum | cut -c1-12)
+OPTS_STAMP := $(BUILD)/obj/options-$(shell echo '$(VCMI_ARGS) $(PROFILE_HZ) $(PROFILE_MS) $(VIDEO_CHECK) $(SURFACE_BLIT) $(PAL8_BLIT) $(PROFILE_HOTSPOTS)' | md5sum | cut -c1-12)
 $(OPTS_STAMP):
 	@mkdir -p $(dir $@)
 	@rm -f $(BUILD)/obj/options-*

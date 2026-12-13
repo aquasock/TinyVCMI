@@ -23,6 +23,7 @@ int tinyvcmi_client_main(int argc, char *argv[]);
 // (firmware/sdl/SDL_tinyvcmivideo.c).
 extern "C" int tv_video_check;
 extern "C" int tv_video_sblit_off;
+extern "C" int tv_video_pal8_off;
 
 static constexpr size_t client_stack = 16u << 20;
 static int exit_code = -1;
@@ -127,6 +128,8 @@ int main()
 		std::printf("TinyVCMI video page check on\n");
 	tv_video_sblit_off = !TV_SURFACE_BLIT;
 	std::printf("TinyVCMI surface copies on the %s\n", TV_SURFACE_BLIT ? "blitter" : "A25");
+	tv_video_pal8_off = !TV_PAL8_BLIT;
+	std::printf("TinyVCMI palette blits on the %s\n", TV_PAL8_BLIT ? "blitter" : "A25");
 	std::fflush(stdout);
 	pthread_attr_t attr;
 	pthread_t thread;
