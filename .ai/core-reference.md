@@ -229,6 +229,7 @@ Topic IDs are the `record_id` prefix. An entry reserves a namespace; it does not
 | Can the fabric scale and colour an 8-bit page instead of the A25 drawing 32 bits? | VIDEO | VIDEO-004 |
 | Why does the picture carry thin vertical lines or smear into stripes, and how is it fixed? | VIDEO | VIDEO-005 |
 | What limits the blitter's page copy, and how is it made faster? | VIDEO | VIDEO-006 |
+| Where does the A25 spend its time while the adventure map pans? | VIDEO | VIDEO-007 |
 | Why did the Gowin control miss PCLK timing? | TOOL | TOOL-028 |
 | Which sources and licenses constrain reuse? | PROV | PROV-001 |
 
@@ -364,6 +365,7 @@ TOOL-083: "A clock on general routing fails on some placements and a hold count 
 VIDEO-004: "An 8-bit indexed page that the fabric scales and colours costs the A25 a byte a pixel, 230 KB a frame at 640x360 against 3.6 MB for 32 bits, and a palette rotation 256 writes; it is the architecture behind TinyExult's speed-up, with the block RAMs launched from falling-edge registers and no_rw_check"
 VIDEO-005: "Vertical lines and smears come from the line buffers' inputs launching on pix_clk's rising edge into RAMs that pix_clk reaches late; instantiated DFFN on the falling edge plus no_rw_check removes the hold race, and the picture is unchanged clock for clock"
 VIDEO-006: "The two pages 4 MiB apart share every bank's rows, so the alternating copy opens a row each request: 23.55 ms a page in simulation, matching the board's 23.5; page 1 one bank further on (+4 KiB) gives 12.73 ms (15.42 on the board with the raster on), and the rest is the bus turning every request; VCMI's present makes no page-to-page copy, so the game does not see it"
+VIDEO-007: "Panning spends 29 per cent of the A25 in memcpy from SDL_BlitCopy, 32-bit copies the engine refuses for lane or stride alignment; source realignment in blit_stream is the next fabric saving, and a lower palette floor is not one while each blit flushes the whole D-cache"
 PROV-001: "Reuse source and interface ideas with their original license boundaries and attribution intact"
 ```
 
@@ -2066,6 +2068,19 @@ PROV-001: "Reuse source and interface ideas with their original license boundari
     - "core-log entry 1, recording entry 96's 23.5 ms page copy on the board"
   verification: "Simulated only, with Verilator 5.053 from tools/openflow_env.sh, on 2026-12-13 (core-log entry 45); the model enforces DDR3-800 timing from the devices' figures and every copied word was compared. The board figure it is checked against is entry 96's, measured before the window became 800x600. Revised 2026-12-13 (core-log entry 46): measured on the board with tinyvcmi-rc1.bin by firmware/apps/blit_test's layout case, best of five with the raster on and every pixel checked, the page copy took 26.66 ms at 4 MiB and 15.42 ms at 4 MiB + 4 KiB and the window 13.62 and 7.95 ms; with the raster off the page took 23,549 us against the simulated 23.55 ms. VCMI's profiler showed blit=0/0/0 page copies in this run and in both 2026-12-07 runs, which is how the present's path was found not to include one; the present's own time on the adventure map, in=15 to 16 ms, sits between those runs' 18 and 13, so no in-game gain is claimed."
 
+
+- record_id: VIDEO-007
+  topic_id: VIDEO
+  title: "Panning the adventure map spends a third of the A25 copying 32-bit rectangles the engine refuses for alignment"
+  status: VERIFIED
+  verified_date: 2026-12-13
+  statement: "With the engine on for every operation (build/ae350/sta12 seed 8, which carries entry 43's palette fix) and the driver's word-count check corrected, a 1,000 Hz sample of three 10-second windows of the operator panning the adventure map put 29.1 to 29.7 per cent of the A25's time in memcpy, 93 to 94 per cent of it called from SDL_BlitCopy, at 105 to 130 frames a window. The driver's TVBLT counters show why: of each panning frame's roughly 490,000 pixels copied by the engine (the private screen to the page), about 65,000 to 100,000 more were 32-bit copies refused because source and destination sit at different pixels of their 32-byte words (lane) and 22,000 to 60,000 because their pitches differ within one (stride), with nothing refused for any other reason; about 45,000 to 60,000 were palette blits under the 4,096-pixel floor (32x32 terrain tiles). Next were VCMI's own CSDL_Ext::blit8bppAlphaTo24bpp at 6.5 to 7.6 per cent, which never reaches SDL's blit hooks, and Blit1to4Key at 3.8 to 4.0."
+  consequence: "Source realignment for the 32-bit ops in blit_stream, which the 8-bit path already has, is the largest fabric saving left in panning; a lower palette floor is not one while every engine blit writes back and invalidates the whole D-cache and waits for the engine, since at 1,024 pixels the tiles went to the engine about 55 a frame and panning was no faster. The runtime's own overheads were 11 per cent and are fixed: check_guard read a 64-word stack guard on every yield (8.3 per cent) and past and nanosleep did two 64-bit divisions a test (2.8 per cent); with one guard word and deadlines in cycles, panning rose from 105 to 110 frames a window to 119 to 130."
+  sources:
+    - "TinyVCMI firmware/sdl/SDL_tinyvcmivideo.c (engine_rect, SDL_TinyVCMIEnginePal8, rect_words, the TVBLT counters) and firmware/rt/profile.c (the TVBLT line)"
+    - "TinyVCMI firmware/rt/pthread.c (check_guard, ts_cycles, past, nanosleep)"
+    - "TinyVCMI tools/profile_report.py and tools/profile_hotspots.py against build/firmware/apps/vcmi/vcmi.map"
+  verification: "Measured on the board on 2026-12-13 (core-log entry 47) with the operator panning, three windows a configuration and no blitter fault in any run; the figures are per 10-second window or per frame from frames presented. The pixel counts are the driver's own counters, and the profile's 1,000 Hz sampling costs a hitch every window, so absolute frame rates without the profiler are somewhat higher."
 ```
 
 ---

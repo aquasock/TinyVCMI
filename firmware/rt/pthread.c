@@ -122,8 +122,20 @@ static void park_off(void)
 }
 static struct tv_thread *zombies;	/* finished and detached: to free */
 
-/* Stops the program if t has run past the bottom of its stack. */
+/* Stops the program if t has run past the bottom of its stack.  Every yield
+   checks it, so only the guard's top word is read here: a stack growing down
+   into the guard reaches that word first, and the whole guard, 64 words in
+   eight cache lines that are seldom cached, cost 8.3 per cent of the adventure
+   map's CPU time while panning (core-log entry 47).  The whole guard is still
+   checked when the thread finishes. */
+static void check_guard_all(const struct tv_thread *t);
 static void check_guard(const struct tv_thread *t)
+{
+	if (t->guard && t->guard[GUARD_WORDS - 1] != GUARD_WORD)
+		check_guard_all(t);
+}
+
+static void check_guard_all(const struct tv_thread *t)
 {
 	if (!t->guard)
 		return;
@@ -189,7 +201,7 @@ static void __attribute__((noreturn)) finish(struct tv_thread *t, void *ret)
 	uint32_t scratch[TV_CTX_WORDS] __attribute__((aligned(8)));
 
 	run_key_destructors(t);
-	check_guard(t);
+	check_guard_all(t);
 	/* Release every mutex this thread still owns.  A thread that exits holding
 	   a lock used to leave mx->owner pointing at a thread that will never run
 	   again, and pthread_cond_wait's re-acquire spins on `while (mx->owner)`
@@ -374,17 +386,28 @@ static uint64_t now_ns(void)
 	       c % TV_CORE_HZ * 1000000000ull / TV_CORE_HZ;
 }
 
-static uint64_t ts_ns(const struct timespec *ts)
+/* A timespec as A25 cycles, absolute or relative alike.  The wait loops test
+   their deadline on every pass, and doing it in nanoseconds cost two 64-bit
+   divisions a test (__udivdi3 and __umoddi3, 2.8 per cent of the adventure
+   map's CPU time while panning, core-log entry 47); this needs one 64-bit
+   multiply and 32-bit divisions, which the A25 does in hardware. */
+_Static_assert(TV_CORE_HZ % 1000000u == 0, "ts_cycles needs whole MHz");
+static uint64_t ts_cycles(const struct timespec *ts)
 {
+	const uint32_t per_us = TV_CORE_HZ / 1000000u;
+	uint32_t ns;
+
 	if (ts->tv_sec < 0)
 		return 0;
-	return (uint64_t)ts->tv_sec * 1000000000ull + (uint64_t)ts->tv_nsec;
+	ns = (uint32_t)ts->tv_nsec;
+	return (uint64_t)ts->tv_sec * TV_CORE_HZ +
+	       (uint64_t)(ns / 1000u * per_us + ns % 1000u * per_us / 1000u);
 }
 
 /* True once the absolute time ts has passed (a NULL ts never does). */
 static int past(const struct timespec *ts)
 {
-	return ts && now_ns() >= ts_ns(ts);
+	return ts && tv_cycles64() >= ts_cycles(ts);
 }
 
 int clock_gettime(clockid_t clock, struct timespec *ts)
@@ -409,9 +432,9 @@ int clock_getres(clockid_t clock, struct timespec *res)
 
 int nanosleep(const struct timespec *req, struct timespec *rem)
 {
-	uint64_t until = now_ns() + ts_ns(req);
+	uint64_t until = tv_cycles64() + ts_cycles(req);
 
-	while (now_ns() < until)
+	while (tv_cycles64() < until)
 		tv_thread_yield();
 	if (rem)
 		rem->tv_sec = rem->tv_nsec = 0;

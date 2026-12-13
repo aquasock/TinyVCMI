@@ -49,6 +49,13 @@ extern volatile unsigned long tv_video_blit_px __attribute__((weak));
 extern volatile unsigned long tv_video_blit_fail __attribute__((weak));
 extern volatile unsigned long tv_video_blit_slow __attribute__((weak));
 extern volatile unsigned long tv_video_blit_busy_skips __attribute__((weak));
+extern volatile unsigned long tv_video_pal8_calls __attribute__((weak));
+extern volatile unsigned long tv_video_pal8_px __attribute__((weak));
+extern volatile unsigned long tv_video_ref_lane_px __attribute__((weak));
+extern volatile unsigned long tv_video_ref_stride_px __attribute__((weak));
+extern volatile unsigned long tv_video_ref_other_px __attribute__((weak));
+extern volatile unsigned long tv_video_pal8_small_px __attribute__((weak));
+extern volatile unsigned long tv_video_pal8_align_px __attribute__((weak));
 extern volatile unsigned long tinyvcmi_marks_seen __attribute__((weak));
 extern volatile unsigned long tinyvcmi_marks_ok __attribute__((weak));
 extern volatile unsigned long tinyvcmi_marks_bad __attribute__((weak));
@@ -270,6 +277,28 @@ static void dump(void)
 		end_line();
 		au_frames_last = frames;
 		au_level_min = TV_AUDIO_DEPTH;
+	}
+	/* The blitter's surface work on its own line, since the line above is past
+	   the 320 characters TinyTang's ae350run keeps of a line: palette blits
+	   drawn (calls/px), left small and refused, then the 32-bit refusals by
+	   cause -- source and destination at different pixels of their 32-byte
+	   words, pitches that differ there, or any other check. */
+	if (&tv_video_pal8_calls) {
+		tv_put_str("TVBLT pal8=");
+		tv_put_dec((uint32_t)tv_video_pal8_calls);
+		tv_put_char('/');
+		tv_put_dec((uint32_t)tv_video_pal8_px);
+		tv_put_str(" p8small=");
+		tv_put_dec((uint32_t)tv_video_pal8_small_px);
+		tv_put_str(" p8ref=");
+		tv_put_dec((uint32_t)tv_video_pal8_align_px);
+		tv_put_str(" lane=");
+		tv_put_dec((uint32_t)tv_video_ref_lane_px);
+		tv_put_str(" stride=");
+		tv_put_dec((uint32_t)tv_video_ref_stride_px);
+		tv_put_str(" other=");
+		tv_put_dec((uint32_t)tv_video_ref_other_px);
+		end_line();
 	}
 	/* Present cadence on its own line: the interval buckets in ms
 	   (<40,40-59,60-79,80-89,90-99,100-119,120-159,160-249,250+), the mean,

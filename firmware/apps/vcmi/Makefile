@@ -69,12 +69,15 @@ include ../../rt/rt.mk
 
 $(BUILD)/$(APP).elf: $(VCMI_LIBS) $(DEP_LIBS)
 
-# main.cpp is rebuilt when the command line, profiler settings or the video
-# driver's switches change.  Every switch below must be in the stamp: a switch
-# left out leaves the previous object in place and links it, silently.
+# main.cpp and the runtime's profile.c are rebuilt when the command line,
+# profiler settings or the video driver's switches change.  Every switch below
+# must be in the stamp: a switch left out leaves the previous object in place
+# and links it, silently.  profile.c reads PROFILE_HOTSPOTS itself, and without
+# it here a hotspot build kept a profile.c.o compiled with sampling off and
+# reported samples=0 (core-log entry 47).
 OPTS_STAMP := $(BUILD)/obj/options-$(shell echo '$(VCMI_ARGS) $(PROFILE_HZ) $(PROFILE_MS) $(VIDEO_CHECK) $(SURFACE_BLIT) $(PAL8_BLIT) $(PROFILE_HOTSPOTS)' | md5sum | cut -c1-12)
 $(OPTS_STAMP):
 	@mkdir -p $(dir $@)
 	@rm -f $(BUILD)/obj/options-*
 	@touch $@
-$(call objects,main.cpp): $(OPTS_STAMP)
+$(call objects,main.cpp) $(call objects,profile.c): $(OPTS_STAMP)

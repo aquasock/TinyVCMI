@@ -1436,3 +1436,36 @@ Continue moving the drawing onto the fabric, starting with the `glue` and BIST `
 - User Test: PASS
 
 ---
+
+## 47 COMMIT Unreleased 2026-12-13T13:22:18-07:00
+
+#### Coming From:
+
+Unreleased a6d13ae
+
+#### Purpose:
+
+Find an image that closes timing with entry 43's palette fix, put VCMI's palette blits on it, and measure where panning the adventure map spends the A25.
+
+#### Outcome:
+
+A twelve-seed sweep of the current RTL with every seed's routed graph dumped (`TINYVCMI_SWEEP_STA=1`, `build/ae350/sta12`, 45 minutes) gave one seed that closes every clock, seed 8 at `pclk` 101.52, `bus_clk` 76.93, `pix_clk` 93.72 and `core.rx.clk` 63.49 megahertz, and the gate refused all twelve: seed 8 and seven others on a -0.01 ns hold in `packet_picker.audio_sample_word`, the rest on `pclk` or `bus_clk`, so that hold is systematic and not a placement accident. Across the twelve dumps `tools/ddr3_sta.py` placed the failing `pclk` endpoints in the blitter (784), the DDR3 checker `core.check` (679), the BIST (629) and the arbiter (627), with `blit.pl_px`, `blit.p1_rad`, `blit.pl_wait` and `arb.b_addr` failing in every seed, so entry 39's BIST pipeline alone is no longer the lever; the tool runs about one nanosecond pessimistic against nextpnr on seed 8 and flags `soc.fb_char` on `bus_clk` in seeds nextpnr passes, which is taken as its artefact. The operator approved deploying seed 8 despite the hold, as with `tinyvcmi-rc1.bin`, and it is on the card as `tinyvcmi-pal8-s8.bin`, 4,900,116 bytes, SHA-256 `07ea7a51...`, beside rc1, and trained at error 0 with lanes locked 1111 on every load. VCMI with the palette blits on the engine faulted on a 575x585 blit on both images, and the fault line, extended to print the count and geometry, showed the engine right: it wrote 42,558 words where the driver expected 42,120, because the driver multiplied the first row's word count by the height, which holds only for a pitch that is a multiple of 32 bytes, and this surface's 2,300-byte pitch puts 73 words in six rows of every eight. `rect_words` now counts every row, reproduces 42,558 exactly, matches the old figure on aligned pitches, and replaces the check in both the palette path and `engine_rect`, which had the same flaw. With it the engine stayed on through the menus, the adventure map and a battle, which the operator reported a bit faster and drawn correctly. `ae350run` keeps 320 characters of a line, which had been truncating the profiler's summary, so the blitter's counters now go on their own `TVBLT` line, with the 32-bit refusals split into lane, stride and other and the palette blits' small and refused pixels counted. While the operator panned, about 150,000 pixels a frame were 32-bit copies refused for lane or stride and about 50,000 were palette tiles under the 4,096-pixel floor; lowering that floor to 1,024 sent the tiles to the engine and left panning no faster, so it was reverted. The 1,000 Hz sampler first reported no samples because the app's makefile rebuilt only `main.cpp` when the profiler's options changed and linked a `profile.c` compiled with sampling off, which the options stamp now covers; the working profile put 29.7 per cent of the A25 in `memcpy` from `SDL_BlitCopy`, 8.3 per cent in the runtime's `check_guard` and 2.8 per cent in 64-bit divisions in its wait loops. `check_guard` now reads only the guard's top word on every yield and the whole guard when a thread finishes, and `past` and `nanosleep` compare A25 cycles, converted with 32-bit divisions and checked against exact arithmetic on the host; panning rose from 105 to 110 frames a 10-second window to 119 to 130, with no fault. VIDEO-007 records the profile. The core-syntax audit found `.ai/core.md` unchanged, this entry's header, six sections, single-sentence Purpose, prose and Status values conforming, VIDEO-007 added with its routing row and index line, and every YAML block of `.ai/core-reference.md` parsing with 130 unique record IDs.
+
+#### Next Steps:
+
+Design source realignment for the 32-bit operations in `blit_stream`, as the 8-bit path already anchors its source per row, so that copies whose source and destination differ in lane or stride go to the engine; it is the largest saving left in panning at 29 per cent of the A25. Carry with it the timing work the sweep points to, pipelining the palette loader (`pl_px`, `pl_wait`, `pl_left`, `p1_rad`) and the arbiter's `b_addr`, and the `packet_picker` hold, then verify in simulation and sweep twelve seeds. A lower palette floor needs per-blit cache maintenance and no wait first, and VCMI's own `blit8bppAlphaTo24bpp`, at 7 per cent, needs a blend operation and a VCMI patch.
+
+#### Files Modified:
+
+- firmware/apps/vcmi/Makefile
+- firmware/rt/profile.c
+- firmware/rt/pthread.c
+- firmware/sdl/SDL_tinyvcmivideo.c
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

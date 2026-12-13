@@ -852,6 +852,12 @@ static void verify_rect(const uint8_t *dst, const uint8_t *src, const SDL_Rect *
  * same reasons as the page copies above, and it is a whole-cache operation, so
  * a copy below SBLIT_MIN_PX stays on the A25, where it is cheaper. */
 #define SBLIT_MIN_PX 4096u
+/* A palette blit's floor.  At 1,024 the adventure map's 32x32 terrain tiles
+   went to the engine, about 55 a frame while panning, and panning was no
+   faster (105 to 110 frames in 10 s against 107 to 135 at 4,096): each blit's
+   whole-cache write-back and its wait cost what converting the tile on the A25
+   does (core-log entry 47).  A lower floor needs those made per blit first. */
+#define PAL8_MIN_PX SBLIT_MIN_PX
 
 /* Set by the program to keep its surface copies on the A25 (an A/B switch). */
 int tv_video_sblit_off;
@@ -864,7 +870,36 @@ volatile unsigned long tv_video_sblit_calls;
 volatile unsigned long tv_video_sblit_px;
 volatile unsigned long tv_video_sblit_small_px;
 volatile unsigned long tv_video_sblit_align_px;
+/* The same refusals split by cause, for the profiler's TVBLT line: 32-bit
+   copies whose source and destination sit at different pixels of their 32-byte
+   words (lane), whose pitches do (stride), or that fail another check (other);
+   and the palette blits left to the A25 as too small or refused. */
+volatile unsigned long tv_video_ref_lane_px;
+volatile unsigned long tv_video_ref_stride_px;
+volatile unsigned long tv_video_ref_other_px;
+volatile unsigned long tv_video_pal8_small_px;
+volatile unsigned long tv_video_pal8_align_px;
 volatile unsigned long tv_video_skey_px;
+
+/* The words the engine writes for a w x h rectangle of 32-bit destination
+   pixels starting at byte address d with a pitch of `pitch` bytes: each row
+   covers the 32-byte words from its first pixel's to its last's.  A row's
+   offset inside its word moves by the pitch, so the rows only all cost the same
+   when the pitch is a multiple of 32 bytes; a packed 575-pixel surface (pitch
+   2,300) puts 73 words in six rows of every eight and 72 in the other two, and
+   counting every row as the first one wrongly called the engine's 42,558 words
+   for 575x585 a fault against 42,120 and turned it off (core-log entry 47). */
+static uint32_t rect_words(uint32_t d, uint32_t pitch, uint32_t w, uint32_t h)
+{
+    const uint32_t step = (pitch >> 2) & 7u;
+    uint32_t o = (d >> 2) & 7u, total = 0, row;
+
+    for (row = 0; row < h; row++) {
+        total += (o + w - 1u) / 8u + 1u;
+        o = (o + step) & 7u;
+    }
+    return total;
+}
 
 /* Blit w x h 32-bit pixels with the engine, COPY or COLORKEY.  Returns 0
    when the blit is in the DDR3, nonzero when the caller must make it. */
@@ -883,12 +918,22 @@ static int engine_rect(uint32_t op, uint32_t key, void *dst, int dst_pitch,
         return 1;
     }
     if ((d & 0xc0000003u) != 0x40000000u || (s & 0xc0000003u) != 0x40000000u ||
-        ((d ^ s) & 0x1cu) != 0 || w > 0xffff || h > 0xffff ||
+        w > 0xffff || h > 0xffff ||
         dst_pitch <= 0 || src_pitch <= 0 || dst_pitch > 0xfffc || src_pitch > 0xfffc ||
         ((dst_pitch | src_pitch) & 3) != 0 ||
-        (h > 1 && ((dst_pitch ^ src_pitch) & 0x1c) != 0) ||
         TV_VID_ID != TV_VID_ID_VALUE) {
         tv_video_sblit_align_px += px;
+        tv_video_ref_other_px += px;
+        return 1;
+    }
+    if (((d ^ s) & 0x1cu) != 0) {
+        tv_video_sblit_align_px += px;
+        tv_video_ref_lane_px += px;
+        return 1;
+    }
+    if (h > 1 && ((dst_pitch ^ src_pitch) & 0x1c) != 0) {
+        tv_video_sblit_align_px += px;
+        tv_video_ref_stride_px += px;
         return 1;
     }
     /* The engine takes a start only when idle, so a surface blit that finds it
@@ -923,8 +968,8 @@ static int engine_rect(uint32_t op, uint32_t key, void *dst, int dst_pitch,
         tv_video_blit_reason = 1;
         goto failed;
     }
-    want = (((d >> 2) & 7u) + (uint32_t)w - 1u) / 8u + 1u;
-    if (TV_BLIT_COUNT != want * (uint32_t)h) {
+    want = rect_words(d, (uint32_t)dst_pitch, (uint32_t)w, (uint32_t)h);
+    if (TV_BLIT_COUNT != want) {
         tv_video_blit_reason = 3;
         goto failed;
     }
@@ -1052,14 +1097,15 @@ int SDL_TinyVCMIEnginePal8(void *dst, int dst_pitch, const void *src, int src_pi
     const uint32_t d = (uint32_t)(uintptr_t)dst, s = (uint32_t)(uintptr_t)src;
     const unsigned long px = (unsigned long)w * (unsigned long)h;
     const uint32_t op = (key == PAL8_NO_KEY) ? TV_BLIT_OP_PAL8 : TV_BLIT_OP_PAL8KEY;
-    uint32_t give_up, status = 0, want;
+    uint32_t give_up, status = 0, want = 0;
 
     if (blit_dead || tv_video_sblit_off || tv_video_pal8_off ||
         w <= 0 || h <= 0 || table == 0) {
         return 1;
     }
-    if (px < SBLIT_MIN_PX) {
+    if (px < PAL8_MIN_PX) {
         tv_video_sblit_small_px += px;
+        tv_video_pal8_small_px += px;
         return 1;
     }
     /* The destination is 32-bit pixels, so its address and stride keep the
@@ -1073,6 +1119,7 @@ int SDL_TinyVCMIEnginePal8(void *dst, int dst_pitch, const void *src, int src_pi
         (dst_pitch & 3) != 0 ||
         TV_VID_ID != TV_VID_ID_VALUE) {
         tv_video_sblit_align_px += px;
+        tv_video_pal8_align_px += px;
         return 1;
     }
     if (!engine_wait_idle(ENGINE_IDLE_WAIT_CYCLES)) {
@@ -1100,8 +1147,8 @@ int SDL_TinyVCMIEnginePal8(void *dst, int dst_pitch, const void *src, int src_pi
         tv_video_blit_reason = 1;
         goto failed;
     }
-    want = (((d >> 2) & 7u) + (uint32_t)w - 1u) / 8u + 1u;
-    if (TV_BLIT_COUNT != want * (uint32_t)h) {
+    want = rect_words(d, (uint32_t)dst_pitch, (uint32_t)w, (uint32_t)h);
+    if (TV_BLIT_COUNT != want) {
         tv_video_blit_reason = 3;
         goto failed;
     }
@@ -1114,9 +1161,12 @@ int SDL_TinyVCMIEnginePal8(void *dst, int dst_pitch, const void *src, int src_pi
 failed:
     tv_video_blit_fail++;
     if (!blit_dead) {
-        printf("TVBLITFAIL pal8 reason=%lu status=%08lx rect=%dx%d frame=%lu\n",
+        printf("TVBLITFAIL pal8 reason=%lu status=%08lx rect=%dx%d frame=%lu "
+               "count=%lu want=%lu dst=%08lx dpitch=%d src=%08lx spitch=%d key=%lx\n",
                (unsigned long)tv_video_blit_reason, (unsigned long)status,
-               w, h, tv_video_frames);
+               w, h, tv_video_frames, (unsigned long)TV_BLIT_COUNT,
+               (unsigned long)want, (unsigned long)d, dst_pitch,
+               (unsigned long)s, src_pitch, (unsigned long)key);
     }
     blit_dead = 1;
     return 1;
