@@ -8,7 +8,11 @@ release_invalid() frees bound cells that are illegal in the new netlist, and
 GowinImpl::prePlace() records the cells bound while the JSON loaded, which it
 used to forget, so slice_valid() could not see them (a null ALU dereference,
 or silently illegal slices).  Build: make nextpnr-himbaechel/fast in the
-toolchain's nextpnr-mathieufro build tree.
+toolchain's nextpnr-mathieufro build tree, copy the binary to
+toolchain/nextpnr-reuse, then patchelf --set-rpath
+'$ORIGIN/../oss-cad-suite/lib' on the copy so it finds the suite's
+libpython from wherever the toolchain sits (tools/openflow_env.sh refuses
+a binary that cannot).
 
 diff --git a/common/place/placer_heap.cc b/common/place/placer_heap.cc
 index 517660de..6c3a5b33 100644

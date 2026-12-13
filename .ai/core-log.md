@@ -1337,3 +1337,35 @@ Read `response.md` first; it carries Proposal A and Proposal B in full plus the 
 - User Test: PASS
 
 ---
+
+## 44 COMMIT Unreleased 2026-12-13T09:16:23-07:00
+
+#### Coming From:
+
+Unreleased 49c99d2
+
+#### Purpose:
+
+Record and verify the unlogged review of 2026-12-08 and the newly public open-flow GW2A DDR3 design, so the reference library is current before any further RTL work.
+
+#### Outcome:
+
+A review session on 2026-12-08 left its findings in an uncommitted report outside the repository and found entry 43's `response.md`, with Proposals A and B, emptied; its proposals survive only as that report's summary and as entry 43's Next Steps. Two of its findings were re-measured here before being recorded. The reuse fault of entries 30 to 43 was a RUNPATH in the `nextpnr-reuse` binary still naming the pre-move `/home/vash/oss-cad-suite/lib`, which the review repaired with `patchelf` to `$ORIGIN/../oss-cad-suite/lib`; `ldd` resolves it now, and recomputing the review's reuse of `rc12` seed 1 onto entry 43's netlist gave 0.7975 coverage, while its seed 21 in `build/ae350/reuse_smoke2` reached `pclk` 66.06 and `bus_clk` 68.44 MHz with two `terc4_coding` holds, so reuse remains for unchanged netlists only (TOOL-082). The review proposed exporting `LD_LIBRARY_PATH` from `tools/openflow_env.sh`, which was not done because the suite's `lib/` carries its own `libc.so.6`, `libssl` and `libstdc++` and would load them into every program the shell runs; the script now refuses a nextpnr with an unresolved library and prints the `patchelf` repair, checked both ways on the repaired binary and on a copy with the stale runpath, and `tools/nextpnr_reuse.patch`'s preamble names the step. The review's second finding, that `PLL_R[3]` carries the same plane pip as `PLL_R[0]` and that row 27 against row 81 decides the global route, was tested with the new `tools/pll_global_probe.sh`, one PLL per site clocking 600 registers through the sweep's own Yosys, nextpnr and chipdb: only `PLL_L[0]` and `PLL_R[0]` route globally of all twelve sites, rows 45 and 63 fail as row 81 does, and a second PLL at `PLL_R[0]` changes nothing, so neither the row nor contention is the cause. The Apicula fork's node table joins `TLPLL0CLK0` and `TRPLL0CLK0` to the centre mux only from `(27,1)` and `(27,177)`, because `_gw5a_pll_clk_wires` in `apycula/chipdb.py` holds only vendor-measured links, and the centre mux carries `BLPLL0CLK0` and `BRPLL0CLK0` with spine pips and no driver; TOOL-075 is rewritten with that cause and TOOL-083's reason follows it. Separately, Juste-Leo2's SpinalHDL DDR3 controller for the GW2A Tang Primer 20K, which DDR3-005 listed as needing the Gowin IDE, has run in the open flow since 2026-12-06 at 607.5 MT/s on an x16 device; DDR3-005 now records it as the second known open-flow Gowin DDR3 on the hard primitives, after this project's DDR3-800 of 2026-11-24, and as a reference for ideas only, since its source is SpinalHDL and its Apicula work is GW2A. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, found `.ai/core.md` unchanged, checked this entry's header, numbering, six sections, single-sentence Purpose, prose and Status values, and parsed every YAML block of `.ai/core-reference.md` with 128 unique record IDs. Nothing was built for the board and nothing was deployed; the board still holds entry 42's `tinyvcmi-rc1.bin`.
+
+#### Next Steps:
+
+The approved order continues with a measurement of the DDR3 controller's native-port throughput from a fabric master, in simulation first, to find whether entry 96's 23.5 ms page copy, about 314 MB/s against 3.2 GB/s raw, is bounded by the controller, the arbiter or the blitter. After that comes the `glue` and BIST enable-chain pipeline that entry 39 named for nine of fourteen `pclk` failures, since all twelve seeds of entry 43 miss `pclk`, verified in simulation and then swept over 16 fresh seeds through the gate; if a seed passes, deploy it and read `tv_video_pal8_calls` and `tv_video_sblit_small_px` against `SBLIT_MIN_PX`. The pixel clock's global route is now a cheap, board-free question: one Gowin IDE compile with a PLL at `PLL_R[3]` driving a global clock names the centre-mux wire, an entry in `_gw5a_pll_clk_wires` and a chipdb rebuild add it, and `tools/pll_global_probe.sh PLL_R[3]` shows whether the open router takes it; it addresses the hold class, not `pclk`.
+
+#### Files Modified:
+
+- tools/nextpnr_reuse.patch
+- tools/openflow_env.sh
+- tools/pll_global_probe.sh
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---

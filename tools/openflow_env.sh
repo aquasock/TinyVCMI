@@ -45,6 +45,19 @@ export TANG_TOOLS="$tang_tools" GOWINHOME="$gowin_home"
     echo "missing nextpnr-himbaechel: $nextpnr_himbaechel" >&2
     return 2
 }
+# A nextpnr built in another tree keeps that tree's RUNPATH, and the suite's
+# environment script does not export LD_LIBRARY_PATH, so after a move it
+# fails on libpython3.11.so.1.0 although the library is in the suite (TOOL-082,
+# core-log entries 30 to 43).  Exporting the suite's lib/ is not the fix: it
+# carries its own libc, libssl and libstdc++, which would then load into git,
+# the compilers and everything else this shell runs.  Refuse instead and name
+# the repair, which survives the next move because it is relative.
+if missing=$(ldd "$nextpnr_himbaechel" 2>/dev/null | grep "not found"); then
+    echo "nextpnr-himbaechel cannot load its libraries: $nextpnr_himbaechel" >&2
+    echo "$missing" >&2
+    echo "  repair: patchelf --set-rpath '\$ORIGIN/../oss-cad-suite/lib' $nextpnr_himbaechel" >&2
+    return 2
+fi
 [[ -f "$apicula_fork/apycula/$gowin_family.msgpack.xz" ]] || {
     echo "missing Apicula database: $apicula_fork/apycula/$gowin_family.msgpack.xz" >&2
     return 2
