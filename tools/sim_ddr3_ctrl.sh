@@ -67,6 +67,17 @@ if grep -q "^PASS" "$out/hand_mut.log"; then
 fi
 echo "PASS  the hand-over mutant fails: $(grep -m1 -E '^FAIL|ddr3_arb|%Error' "$out/hand_mut.log")"
 
+# the blitter's page copy through ddr3_arb into the real controller (TB_BLIT):
+# the whole page and VCMI's 800x600 window, with the pages 4 MiB apart as
+# SDL_tinyvcmivideo.c lays them out and then one bank further apart, every
+# copied word checked; it reports each copy's time and the ACTIVATEs per
+# request, which say whether source and destination fight over a bank's row
+run blit +define+TB_CPU +define+TB_VIDEO +define+TB_BLIT +define+MODEL_ROWS_LOG2=8 \
+    "$root/fpga/ae350_ddr3/ddr3_arb.v" "$root/fpga/ae350_ddr3/video_ddr3.v" \
+    "$root/fpga/ae350_ddr3/ahb_ddr3.v" "$root/fpga/ae350_ddr3/blit_stream.v"
+grep -E '^PASS|^FAIL|(page|window) [0-9]' "$out/blit.log"
+grep -q "^PASS" "$out/blit.log"
+
 # the test's diagnostics against a word written wrong and a word read wrong
 run faults +define+MODEL_FAULTS
 grep -E '^PASS|^FAIL' "$out/faults.log"

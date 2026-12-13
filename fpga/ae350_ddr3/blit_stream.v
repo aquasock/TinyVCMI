@@ -256,7 +256,20 @@ module blit_stream #(
     wire [AW-1:0] r_addr0 = bpp8_q ? r_px[AW+4:5] : r_px[AW+2:3];
     wire [13:0]   r_left0 = bpp8_q ? r_end[16:5]  : r_end[16:3];
 
+    // ---- the write side: the next word to write --------------------------
+    reg          w_setup = 1'b0, w_run = 1'b0, w_lastrow = 1'b0, w_at_last = 1'b0;
+    reg          w_first = 1'b0;
+    reg [AW+4:0] w_px = {(AW+5){1'b0}};
+    reg [AW+4:0] w_src = {(AW+5){1'b0}};   // 8-bit source: this row's byte address
+    reg [15:0]   w_rows = 16'd0;
+    reg [AW-1:0] w_addr = {AW{1'b0}};
+    reg [13:0]   w_left = 14'd0;
+    reg [31:0]   m_first = 32'd0, m_last = 32'd0;
+    wire [16:0]  w_end = {14'd0, w_px[2:0]} + {1'b0, wm1};
+
     // ---- the 8-bit row's geometry, worked out once per row --------------
+    // (after the write side's declarations, which it reads: a use before
+    // the declaration is not Verilog, and Icarus 14 refuses it)
     // o0 is the row's first source byte's offset within its source word, and
     // the row covers w_end[16:3] + 1 destination words, one group each.  The
     // last group starts 8 * w_end[16:3] bytes after o0 and spills usefully
@@ -271,17 +284,6 @@ module blit_stream #(
     wire [16:0]  b8_lb    = {11'd0, b8_o0} + {11'd0, w_px[2:0]} + {1'b0, wm1};
     wire [16:0]  b8_labs  = {11'd0, b8_o0} + {11'd0, w_end[16:3], 3'b000};
     wire         b8_lspill = (b8_lb[16:5] != b8_labs[16:5]);
-
-    // ---- the write side: the next word to write --------------------------
-    reg          w_setup = 1'b0, w_run = 1'b0, w_lastrow = 1'b0, w_at_last = 1'b0;
-    reg          w_first = 1'b0;
-    reg [AW+4:0] w_px = {(AW+5){1'b0}};
-    reg [AW+4:0] w_src = {(AW+5){1'b0}};   // 8-bit source: this row's byte address
-    reg [15:0]   w_rows = 16'd0;
-    reg [AW-1:0] w_addr = {AW{1'b0}};
-    reg [13:0]   w_left = 14'd0;
-    reg [31:0]   m_first = 32'd0, m_last = 32'd0;
-    wire [16:0]  w_end = {14'd0, w_px[2:0]} + {1'b0, wm1};
 
     // ---- the return FIFO: a RAM behind a head register --------------------
     localparam integer QA = $clog2(DEPTH);

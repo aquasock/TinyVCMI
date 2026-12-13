@@ -104,6 +104,15 @@ module tb_blit8;
         pget = mem[(p >> 3) % MW][32*(p & 7) +: 32];
     endfunction
 
+    // Read addresses the engine issued, so the source address's width can be
+    // checked directly.  The aliased memory cannot show it: truncating a byte
+    // address to 28 bits and then taking it modulo the bench's small memory
+    // drops the same bits either way, so the two look identical.
+    reg         cap_on = 1'b0;
+    integer     nreads = 0;
+    integer     rds [0:4095];
+    integer     max_rd = 0;
+
     integer fails = 0, tests = 0;
     integer want_words = 0;
 
@@ -223,14 +232,6 @@ module tb_blit8;
         end
     endtask
 
-    // Read addresses the engine issued, so the source address's width can be
-    // checked directly.  The aliased memory cannot show it: truncating a byte
-    // address to 28 bits and then taking it modulo the bench's small memory
-    // drops the same bits either way, so the two look identical.
-    reg         cap_on = 1'b0;
-    integer     nreads = 0;
-    integer     rds [0:4095];
-    integer     max_rd = 0;
     // The palette's own load reads PAL_W..PAL_W+31 and is not the blit's
     // source, so its addresses are left out.
     always @(posedge clk) if (cap_on && d_valid && d_ready && !d_we) begin

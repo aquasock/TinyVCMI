@@ -70,6 +70,14 @@ module tb_ctrl;
 `endif
     localparam integer WB = 2;          // the board's d 1, b 2
     localparam integer NL = 12;         // rows 0..3 of every bank
+    // The model's array: rows 0 .. 2^MR - 1 of every bank, 2^(MR + 10) words.
+    // The memory test needs rows 0 to 3; TB_BLIT's page copy needs the two
+    // pages' 225 rows, 128 apart as on the board.
+`ifdef MODEL_ROWS_LOG2
+    localparam integer MR = `MODEL_ROWS_LOG2;
+`else
+    localparam integer MR = 2;
+`endif
 
     integer errors = 0;
     task fail(input [8*96-1:0] msg);
@@ -140,11 +148,40 @@ module tb_ctrl;
     wire         v_valid, v_ready, v_rvalid;
     wire [24:0]  v_addr;
     wire [255:0] a_rdata;
+`ifdef TB_BLIT
+    // TB_BLIT: the AE350 image's blit_stream on the arbiter's b_ port, as
+    // top.v connects it (DEPTH 8), copying the pages the bench lays out
+    // below; the CPU's traffic and the video are left out, so what is
+    // measured is the engine against the real controller alone.
+    wire         bk_valid, bk_ready, bk_we, bk_rvalid;
+    wire [24:0]  bk_addr;
+    wire [255:0] bk_wdata;
+    wire [31:0]  bk_wmask;
+    reg          bk_req_tog = 1'b0;
+    reg  [29:0]  bk_dst = 30'd0, bk_src = 30'd0;
+    reg  [13:0]  bk_ds = 14'd0, bk_ss = 14'd0;
+    reg  [15:0]  bk_w = 16'd0, bk_h = 16'd0;
+    wire         bk_ack_tog, bk_busy, bk_done;
+    wire [31:0]  bk_words, bk_clocks;
+    blit_stream #(.AW(25), .DEPTH(8)) blit (
+        .clk(pclk), .rst(x_rst), .req_tog(bk_req_tog),
+        .dst_px(bk_dst), .src_px(bk_src), .dst_stride(bk_ds), .src_stride(bk_ss),
+        .width(bk_w), .height(bk_h), .op(3'd0), .fill_pix(32'd0), .key_pix(32'd0),
+        .ack_tog(bk_ack_tog), .busy(bk_busy), .done(bk_done),
+        .words(bk_words), .clocks(bk_clocks),
+        .d_valid(bk_valid), .d_ready(bk_ready), .d_we(bk_we), .d_addr(bk_addr),
+        .d_wdata(bk_wdata), .d_wmask(bk_wmask), .d_rvalid(bk_rvalid), .d_rdata(a_rdata));
+`endif
     ddr3_arb arb (
         .pclk(pclk), .rst(x_rst),
         .v_valid(v_valid), .v_ready(v_ready), .v_addr(v_addr), .v_rvalid(v_rvalid),
+`ifdef TB_BLIT
+        .b_valid(bk_valid), .b_ready(bk_ready), .b_we(bk_we), .b_addr(bk_addr),
+        .b_wdata(bk_wdata), .b_wmask(bk_wmask), .b_rvalid(bk_rvalid),
+`else
         .b_valid(1'b0), .b_ready(), .b_we(1'b0), .b_addr(25'd0),
         .b_wdata(256'd0), .b_wmask(32'd0), .b_rvalid(),
+`endif
         .c_valid(x_valid), .c_ready(x_ready), .c_we(x_we), .c_addr(x_addr),
         .c_wdata(x_wdata), .c_wmask(x_wmask), .c_rvalid(x_rvalid), .rdata(a_rdata),
         .x_valid(g_valid), .x_ready(g_ready), .x_we(g_we), .x_addr(g_addr),
@@ -218,7 +255,7 @@ module tb_ctrl;
 `endif
 
     // ---- the model --------------------------------------------------------
-    reg [255:0] mem [0:(1 << NL) - 1];  // {row[1:0], bank, column burst}
+    reg [255:0] mem [0:(1 << (MR + 10)) - 1];  // {row[MR-1:0], bank, column burst}
     reg         open [0:7];
     reg [14:0]  orow [0:7];
     integer     cyc = 0;
@@ -234,7 +271,7 @@ module tb_ctrl;
     reg [31:0]  dm_hist [0:15];         // and the DM pads' words
     integer     n_mbytes = 0, n100 = 0;
     reg [15:0]  drv_hist = 16'd0;
-    integer     n_reads = 0, n_writes = 0, n_bad_pin = 0, n_refs = 0;
+    integer     n_reads = 0, n_writes = 0, n_bad_pin = 0, n_refs = 0, n_acts = 0, n_pres = 0;
     reg         fault_w = 1'b0, fault_r = 1'b0;
     // timing, in memory clocks; -1000 is long ago
     integer     t_act [0:7], t_pre [0:7], t_rd [0:7], t_wr [0:7];
@@ -263,7 +300,7 @@ module tb_ctrl;
             t_act[i] = -1000; t_pre[i] = -1000; t_rd[i] = -1000; t_wr[i] = -1000;
         end
         for (i = 0; i < 4; i = i + 1) t_act4[i] = -1000;
-        for (i = 0; i < (1 << NL); i = i + 1) mem[i] = 256'd0;
+        for (i = 0; i < (1 << (MR + 10)); i = i + 1) mem[i] = 256'd0;
         for (i = 0; i < 16; i = i + 1) begin
             wdq_hist[i] = 256'd0;
             dm_hist[i] = 32'd0;
@@ -303,6 +340,7 @@ module tb_ctrl;
                     need(ck - t_ref, 104, "tRFC before an ACTIVATE");
                     open[cb] = 1'b1;
                     orow[cb] = ca[14:0];
+                    n_acts = n_acts + 1;
                     t_act[cb] = ck; t_act_any = ck;
                     t_act4[3] = t_act4[2]; t_act4[2] = t_act4[1]; t_act4[1] = t_act4[0];
                     t_act4[0] = ck;
@@ -318,6 +356,7 @@ module tb_ctrl;
                     if (ca[10]) for (i = 0; i < 8; i = i + 1) t_pre[i] = ck;
                     else t_pre[cb] = ck;
                     t_pre_any = ck;
+                    n_pres = n_pres + 1;
                 end else if (cmd_ras && cmd_cas && !cmd_we) begin   // REFRESH
                     for (i = 0; i < 8; i = i + 1)
                         if (open[i]) fail("REFRESH with a bank open");
@@ -329,7 +368,7 @@ module tb_ctrl;
                 end else if (!cmd_ras && cmd_cas) begin             // READ or WRITE
                     if (ph != 0) fail("a READ or WRITE off memory clock 0");
                     if (!open[cb]) fail("a READ or WRITE to a closed bank");
-                    if (orow[cb] > 15'd3) fail("a READ or WRITE outside rows 0 to 3");
+                    if ({17'd0, orow[cb]} >= (32'd1 << MR)) fail("a READ or WRITE outside the model's rows");
                     need(ck - t_act[cb], 6, "tRCD");
                     need(ck - t_cas_any, 4, "tCCD");
                     // not a DDR3 rule but this PHY's: on the board a READ two
@@ -347,7 +386,7 @@ module tb_ctrl;
                         for (rb = ck + 5; rb < ck + 11; rb = rb + 1)
                             if (rb / 4 - cyc - 1 < 64) rd_busy[rb / 4 - cyc - 1] = 1'b1;
                     end
-                    key = {orow[cb][1:0], cb, ca[9:3]};
+                    key = {orow[cb][MR-1:0], cb, ca[9:3]};
                     if (cmd_we) begin
                         if (!p_odt) fail("ODT low at a WRITE");
                         wr_cyc[wr_n] = cyc;
@@ -594,6 +633,18 @@ module tb_ctrl;
             repeat (40) @(posedge sys_clk);
             if (!ext_status[0]) fail("the status frame does not show the hand-over");
             @(negedge pclk);
+`ifdef TB_BLIT
+            // Page 0 at word 0 and page 1 4 MiB after it, 128 rows on in the
+            // same bank, as SDL_tinyvcmivideo.c lays them out from 0x7f000000
+            // (a multiple of 2^17 words, so the bank and row pattern is the
+            // board's); then page 1 one bank further on, 4 MiB + 4 KiB.  The
+            // whole page, as entry 96 measured at 23.5 ms on the board, and
+            // VCMI's 800x600 window at (240, 60), as it is copied now.
+            blit_case("page 1280x720, 4 MiB apart        ", 25'h00000, 25'h20000, 0, 1280, 720);
+            blit_case("window 800x600, 4 MiB apart       ", 25'h00000, 25'h20000, 77040, 800, 600);
+            blit_case("page 1280x720, 4 MiB + 4 KiB apart", 25'h00000, 25'h20080, 0, 1280, 720);
+            blit_case("window 800x600, 4 MiB + 4 KiB     ", 25'h00000, 25'h20080, 77040, 800, 600);
+`else
 `ifdef TB_VIDEO
             // the video's two lines, then the video beside the CPU's traffic
             for (xi = 0; xi < 320; xi = xi + 1)
@@ -623,13 +674,67 @@ module tb_ctrl;
             if (dut.bist.state != 0) fail("the test ran after the hand-over");
             $display("      the CPU port after the hand-over: %0d WRITEs, %0d READs, %0d wrong",
                      5 * XW, x_reads, x_bad);
+`endif
+        end
+    endtask
+`endif
+
+`ifdef TB_BLIT
+    // One copy: the source rows filled with their own word addresses through
+    // the model's array, the destination rows cleared, the engine started and
+    // waited for, every destination word checked, and the cost reported from
+    // the engine's own clock count and the model's command counts.  Rows are
+    // 1280 pixels, 160 words; offsets and widths here are whole words.
+    function [255:0] bpat(input integer a);
+        bpat = {8{a[23:0] ^ 24'hc3a55a, 8'(a[7:0] + 8'd91)}};
+    endfunction
+    task blit_case(input [8*34-1:0] name, input [24:0] sw, input [24:0] dw,
+                   input integer offpx, input integer w, input integer h);
+        integer r, c, sa, da, nbad, rq, a0, p0, rd0, wr0, rf0;
+        real    ms;
+        begin
+            for (r = 0; r < h; r = r + 1)
+                for (c = 0; c < w / 8; c = c + 1) begin
+                    sa = sw + offpx / 8 + r * 160 + c;
+                    da = dw + offpx / 8 + r * 160 + c;
+                    mem[sa] = bpat(sa);
+                    mem[da] = 256'd0;
+                end
+            @(negedge pclk);
+            bk_src = {5'd0, sw} * 30'd8 + offpx; bk_dst = {5'd0, dw} * 30'd8 + offpx;
+            bk_ss = 14'd1280; bk_ds = 14'd1280;
+            bk_w = w[15:0]; bk_h = h[15:0];
+            repeat (4) @(negedge pclk);
+            a0 = n_acts; p0 = n_pres; rd0 = n_reads; wr0 = n_writes; rf0 = n_refs;
+            bk_req_tog = ~bk_req_tog;
+            wait (bk_ack_tog == bk_req_tog);
+            repeat (40) @(negedge pclk);
+            nbad = 0;
+            for (r = 0; r < h; r = r + 1)
+                for (c = 0; c < w / 8; c = c + 1) begin
+                    sa = sw + offpx / 8 + r * 160 + c;
+                    da = dw + offpx / 8 + r * 160 + c;
+                    if (mem[da] !== bpat(sa)) nbad = nbad + 1;
+                end
+            if (nbad != 0) fail("a copied word differed from its source");
+            if (bk_words != (w / 8) * h) fail("the engine counted other than the rectangle's words");
+            rq = n_reads - rd0 + n_writes - wr0;
+            ms = bk_clocks / 100000.0;
+            $display("      %0s: %0d words in %0d PCLK, %0.2f ms, %0.2f PCLK a request; %0d ACTIVATEs (%0.2f a request), %0d PRECHARGEs, %0d READs, %0d WRITEs, %0d REFRESHes; %0d wrong",
+                     name, bk_words, bk_clocks, ms, 1.0 * bk_clocks / rq,
+                     n_acts - a0, 1.0 * (n_acts - a0) / rq, n_pres - p0,
+                     n_reads - rd0, n_writes - wr0, n_refs - rf0, nbad);
         end
     endtask
 `endif
 
     // progress, so a stall shows at once
     always begin
+`ifdef TB_BLIT
+        #2000000;
+`else
         #20000;
+`endif
         $display("      t=%0t state %0d passes %0d written %0d checked %0d; pads %0d WRITE %0d READ; cmd valid %b ready %b",
                  $time, dut.bist.state, dut.bist.passes, dut.bist.n_written, dut.bist.n_checked,
                  n_writes, n_reads, dut.bist.cmd_valid, dut.cmd_ready);
@@ -640,7 +745,11 @@ module tb_ctrl;
     end
 
     initial begin
+`ifdef TB_BLIT
+        #400000000;
+`else
         #5000000;
+`endif
         $display("FAIL  timeout: test state %0d, passes %0d", dut.bist.state, dut.bist.passes);
         $finish;
     end

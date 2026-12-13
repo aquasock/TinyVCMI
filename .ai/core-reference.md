@@ -228,6 +228,7 @@ Topic IDs are the `record_id` prefix. An entry reserves a namespace; it does not
 | Are a clock's hold failures and the picture acceptable, and how is an image accepted? | TOOL | TOOL-083 |
 | Can the fabric scale and colour an 8-bit page instead of the A25 drawing 32 bits? | VIDEO | VIDEO-004 |
 | Why does the picture carry thin vertical lines or smear into stripes, and how is it fixed? | VIDEO | VIDEO-005 |
+| What limits the blitter's page copy, and how is it made faster? | VIDEO | VIDEO-006 |
 | Why did the Gowin control miss PCLK timing? | TOOL | TOOL-028 |
 | Which sources and licenses constrain reuse? | PROV | PROV-001 |
 
@@ -362,6 +363,7 @@ TOOL-082: "nextpnr restores each cell's bel from NEXTPNR_BEL and never moves it,
 TOOL-083: "A clock on general routing fails on some placements and a hold count predicts nothing, so an image is accepted by closing every clock and passing a board gate that checks picture and audio, then the operator's eye and ear"
 VIDEO-004: "An 8-bit indexed page that the fabric scales and colours costs the A25 a byte a pixel, 230 KB a frame at 640x360 against 3.6 MB for 32 bits, and a palette rotation 256 writes; it is the architecture behind TinyExult's speed-up, with the block RAMs launched from falling-edge registers and no_rw_check"
 VIDEO-005: "Vertical lines and smears come from the line buffers' inputs launching on pix_clk's rising edge into RAMs that pix_clk reaches late; instantiated DFFN on the falling edge plus no_rw_check removes the hold race, and the picture is unchanged clock for clock"
+VIDEO-006: "The two pages 4 MiB apart share every bank's rows, so the alternating copy opens a row each request: 23.55 ms a page in simulation, matching the board's 23.5; page 1 one bank further on (+4 KiB) gives 12.73 ms, and the rest is the bus turning every request"
 PROV-001: "Reuse source and interface ideas with their original license boundaries and attribution intact"
 ```
 
@@ -2050,6 +2052,19 @@ PROV-001: "Reuse source and interface ideas with their original license boundari
     - "TinyExult .ai/core-reference.md VIDEO-007 and core-log entry 11, which found the same race and the same two changes for its three RAMs"
     - "build/ae350/h1/s9, h1/s13 and u2/s2 nextpnr hold reports; tools/sim_ae350_ddr3.sh's skew and poslaunch cases"
   verification: "Proved in simulation and on the board. fpga/ae350_ddr3/tb_video.v with VID_RAM_SKEW, which clocks the RAMs 1 ns late as the board's routing does, passes with the fix and fails with MUT_POSLAUNCH, the old rising-edge launch, at 10 pixel errors; the base bench and the pre-existing tag, pair, disparity and load mutants are unchanged. On the board, build/ae350/n1/s6 — the fix, seed 6, built against the patched chipdb — closes every clock and reports zero hold violations of any kind, trains d 1 b 2 in 422 trials, hands over with 25 memory-test passes and zero lane errors, and the operator reported the picture correct with no distortion beyond the flicker this port has always shown."
+
+- record_id: VIDEO-006
+  topic_id: VIDEO
+  title: "A page copy costs 10 PCLK a request because its two pages share every bank's rows; one bank of offset halves it"
+  status: VERIFIED
+  verified_date: 2026-12-13
+  statement: "ddr3_ctl maps a 256-bit word address as {row, bank, column burst[6:0]}, so 128 words run along a row and 1,024 words, 32 KiB, cover all eight banks once. SDL_tinyvcmivideo.c puts page 1 4 MiB after page 0, 131,072 words, which is exactly 128 rows on in the same bank, so every source word and its destination word share a bank on different rows; blit_stream alternates one read and one write, ddr3_ctl serves requests in order and keeps one row open a bank, so each request closes the row the last opened. tools/sim_ddr3_ctrl.sh's TB_BLIT run, blit_stream (DEPTH 8) through ddr3_arb into the real ddr3_ctl and dfi_phy against tb_ctrl.v's DDR3-800 model, measured a 1280x720 page copy at 23.55 ms, 10.22 PCLK a request with 0.96 ACTIVATEs a request, and VCMI's 800x600 window at 12.10 ms, 10.08 PCLK and 0.93; with page 1 4 MiB + 4 KiB after page 0, one bank further on, the page took 12.73 ms, 5.53 PCLK and 0.07 ACTIVATEs a request, and the window 6.83 ms, 5.69 and 0.10. Every copied word was checked. The remaining 5.5 PCLK a request is the bus turning at every request, ddr3_ctl's T_WTR and T_RTW of 4 PCLK each, against ddr3_arb's limit of one request every 2 PCLK."
+  consequence: "Entry 96's 23.5 ms on the board is this bank conflict, reproduced to within 0.2 per cent, not the arbiter or the controller's peak. Moving page 1 by 4 KiB is a firmware change to SDL_tinyvcmivideo.c's page table that needs no FPGA build and should roughly halve every present's copy; the 16 MiB reserved at TV_VIDEO_BASE holds it, and exts_video's BASE needs only 32-byte alignment. The next factor of about two is in blit_stream: issuing reads and writes in runs of DEPTH instead of alternating would turn the bus once per run instead of once per request, an RTL change that has to close pclk. The video's scanout and the CPU's traffic beside a copy were not in the run, so the board will be somewhat slower than these figures."
+  sources:
+    - "TinyVCMI fpga/ddr3_ctrl/tb_ctrl.v (TB_BLIT, MODEL_ROWS_LOG2, blit_case) run by tools/sim_ddr3_ctrl.sh; fpga/ddr3_ctrl/ddr3_ctl.v header (address map, T_WTR, T_RTW); fpga/ae350_ddr3/blit_stream.v header (a copy alternates kinds); fpga/ae350_ddr3/ddr3_arb.v header (a request every two PCLK)"
+    - "TinyVCMI firmware/sdl/SDL_tinyvcmivideo.c page[]; firmware/include/tinyvcmi.h TV_VIDEO_BASE; fpga/ae350_ddr3/exts_video.sv BASE"
+    - "core-log entry 1, recording entry 96's 23.5 ms page copy on the board"
+  verification: "Simulated only, with Verilator 5.053 from tools/openflow_env.sh, on 2026-12-13 (core-log entry 45); the model enforces DDR3-800 timing from the devices' figures and every copied word was compared. The board figure it is checked against is entry 96's, measured before the window became 800x600. Not yet measured on the board with the 4 KiB offset."
 
 ```
 

@@ -1369,3 +1369,36 @@ The approved order continues with a measurement of the DDR3 controller's native-
 - User Test: N/A
 
 ---
+
+## 45 COMMIT Unreleased 2026-12-13T10:18:03-07:00
+
+#### Coming From:
+
+Unreleased 841a517
+
+#### Purpose:
+
+Measure in simulation where the blitter's page copy loses its time against the DDR3, before any further RTL work.
+
+#### Outcome:
+
+The page copy is bound by a bank conflict between the two video pages. `tools/sim_ddr3_ctrl.sh` gained a `TB_BLIT` run in `fpga/ddr3_ctrl/tb_ctrl.v`: `blit_stream` at the board's DEPTH 8 on `ddr3_arb`'s blitter port, through the real `ctrl_glue`, `ddr3_ctl` and `dfi_phy` into the bench's DDR3-800 model, whose array `MODEL_ROWS_LOG2` widens to 256 rows a bank (the default stays at four, so every other run is unchanged); the model now counts ACTIVATEs and PRECHARGEs, and each copy checks every destination word. With the pages 4 MiB apart as `SDL_tinyvcmivideo.c` places them, which is exactly 128 rows on in the same bank under `ddr3_ctl`'s `{row, bank, column}` map, a 1280x720 copy took 23.55 ms at 10.22 PCLK and 0.96 ACTIVATEs a request, reproducing entry 96's 23.5 ms on the board, and the 800x600 window VCMI uses now took 12.10 ms; with page 1 one bank further on, 4 MiB + 4 KiB, the page took 12.73 ms at 5.53 PCLK and 0.07 ACTIVATEs a request and the window 6.83 ms, because `blit_stream` alternates one read and one write and `ddr3_ctl` keeps one row open a bank, so shared banks cost a row per request and the remainder is the bus turning at every request, `T_WTR` and `T_RTW` of 4 PCLK each. VIDEO-006 records it. On the way, `blit_stream.v` and `tb_blit8.v` would not compile under the toolchain's Icarus 14, which refuses a signal used before its declaration; entry 36 had put the 8-bit row geometry above the write side's registers it reads, and the bench's address capture below the task that uses it. Both declarations were moved, with no logic change: the two versions' netlists after `proc`, `opt` and `wreduce` are line for line identical once source locations are stripped, and only ABC's mapping differs by three cells. A full formal equivalence run did not finish within 15 minutes on the palette RAM and is not claimed. `tools/sim_ddr3_ctrl.sh` passes whole with every mutant failing, and `tools/sim_ae350_ddr3.sh`'s benches all pass with every mutant failing, the last seven run in parallel, including `tb_blit_stream` at 343 rectangles, `tb_blit_arb`, and `tb_blit8`'s 26 rectangles, which the script does not run. The core-syntax audit found `.ai/core.md` unchanged, this entry's header, six sections, single-sentence Purpose, prose and Status values conforming, and every YAML block of `.ai/core-reference.md` parsing with 129 unique record IDs. Nothing was built for the board and nothing was deployed.
+
+#### Next Steps:
+
+Move page 1 to `TV_VIDEO_BASE + 4 MiB + 4 KiB` in `SDL_tinyvcmivideo.c`, rebuild VCMI, and run it on the current `tinyvcmi-rc1.bin`, which needs no FPGA build, then read the copy's time on the board against the simulated 6.83 ms for the window, with the video and the CPU's traffic beside it. Beyond that, `blit_stream` issuing reads and writes in runs of DEPTH rather than alternating would turn the bus once a run and approach `ddr3_arb`'s 2 PCLK a request; it is an RTL change and waits for the `glue` and BIST `pclk` pipeline of entry 39, which all twelve seeds of entry 43 need, and then a 16-seed sweep through the gate.
+
+#### Files Modified:
+
+- fpga/ae350_ddr3/blit_stream.v
+- fpga/ae350_ddr3/tb_blit8.v
+- fpga/ddr3_ctrl/tb_ctrl.v
+- tools/sim_ddr3_ctrl.sh
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---
