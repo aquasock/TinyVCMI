@@ -29,15 +29,17 @@
 //   0x24  BLIT_SIZE, read and write: bits 15 to 0 the width in pixels, 31 to
 //         16 the height in rows.  Writing it with both nonzero starts a blit;
 //         writing zero clears the done and error flags.  A start is refused,
-//         and sets the error flag instead, while a blit is running, when only
-//         one of the two is zero, and -- unless the op is FILL, which reads
-//         nothing -- when DST and SRC sit at different pixels within their
-//         32-byte words (DST bits 4 to 2 differ from SRC's), or the height is
-//         above 1 and the two strides' bits 4 to 2 differ: the engine moves
-//         256-bit words and has no lane shifter (blit_stream.v).
+//         and sets the error flag instead, while a blit is running or when
+//         only one of the two is zero.  DST and SRC may sit at different
+//         pixels within their 32-byte words and their strides may differ
+//         there: the engine realigns such a COPY or COLORKEY itself (R32,
+//         blit_stream.v, core-log entry 48).  An image before R32 refused
+//         them, and BLIT_CTRL bit 8 says which this is.
 //   0x28  BLIT_CTRL, read and write: bit 0-2 the op (0 copy, 1 fill,
 //         2 colour-key, 3 an 8-bit source through the palette, 4 the same
-//         keyed on the palette entry's alpha), the rest reserved.  Ops 3 and
+//         keyed on the palette entry's alpha); bit 8, read only, is 1 when
+//         the engine realigns 32-bit blits (R32), and reads 0 on an image
+//         without it, whose reserved bits read 0; the rest reserved.  Ops 3 and
 //         4 read one byte a pixel and are anchored by the engine itself, so
 //         the lane rules below do not apply to them, their source address is
 //         a byte address rather than a pixel address, and their source stride
@@ -153,19 +155,15 @@ module exts_video #(
     // write and the request toggle moving.
     (* async_reg = "true" *) reg [1:0] back_s = 2'd0;
     reg        bwait = 1'b0, kick = 1'b0, bdone = 1'b0, berr = 1'b0;
-    wire       bfill = (blit_op == 3'd1);
-    // An 8-bit source (ops 3 and 4) reads one byte a pixel and is anchored by
-    // the engine itself, so the 32-bit ops' lane rules do not apply to it: its
-    // destination and source need not share a pixel offset, and its source
-    // stride is a byte count whose low bits are real.  Applying them would
-    // refuse every palette blit.
+    // An 8-bit source (ops 3 and 4) reads one byte a pixel, so its source
+    // address is a byte address and its source stride a byte count whose low
+    // bits are real.
     wire       b8op  = (blit_op == 3'd3) || (blit_op == 3'd4);
     // what a SIZE write would start, checked as it is written
     wire [15:0] sz_w = hwdata[15:0], sz_h = hwdata[31:16];
-    wire       sz_bad = bwait || sz_w == 16'd0 || sz_h == 16'd0
-                     || (!bfill && !b8op && blit_dst[2:0] != blit_src[2:0])
-                     || (!bfill && !b8op && sz_h != 16'd1 &&
-                         blit_dstride[2:0] != blit_sstride[2:0]);
+    // The 32-bit ops' lane rules are gone: blit_stream realigns a copy whose
+    // sides or strides differ in lane (R32).
+    wire       sz_bad = bwait || sz_w == 16'd0 || sz_h == 16'd0;
 
     always @(posedge clk) begin
         vbl_s <= {vbl_s[1:0], vbl_tog};
@@ -291,7 +289,7 @@ module exts_video #(
                 R_BCTL: begin
                     if (write && !bwait)
                         blit_op <= hwdata[2:0];
-                    hrdata <= {29'd0, blit_op};
+                    hrdata <= {23'd0, 1'b1, 5'd0, blit_op};   // bit 8: R32
                 end
                 R_BSTAT: hrdata <= {29'd0, berr, bdone, bwait};
                 R_BPAL: begin

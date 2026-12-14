@@ -873,7 +873,8 @@ volatile unsigned long tv_video_sblit_align_px;
 /* The same refusals split by cause, for the profiler's TVBLT line: 32-bit
    copies whose source and destination sit at different pixels of their 32-byte
    words (lane), whose pitches do (stride), or that fail another check (other);
-   and the palette blits left to the A25 as too small or refused. */
+   and the palette blits left to the A25 as too small or refused.  On an image
+   that realigns (R32) lane and stride stay 0. */
 volatile unsigned long tv_video_ref_lane_px;
 volatile unsigned long tv_video_ref_stride_px;
 volatile unsigned long tv_video_ref_other_px;
@@ -889,6 +890,10 @@ volatile unsigned long tv_video_skey_px;
    2,300) puts 73 words in six rows of every eight and 72 in the other two, and
    counting every row as the first one wrongly called the engine's 42,558 words
    for 575x585 a fault against 42,120 and turned it off (core-log entry 47). */
+/* Whether the engine realigns misaligned 32-bit blits itself: -1 until the
+   first surface blit reads BLIT_CTRL bit 8. */
+static int engine_r32 = -1;
+
 static uint32_t rect_words(uint32_t d, uint32_t pitch, uint32_t w, uint32_t h)
 {
     const uint32_t step = (pitch >> 2) & 7u;
@@ -926,12 +931,15 @@ static int engine_rect(uint32_t op, uint32_t key, void *dst, int dst_pitch,
         tv_video_ref_other_px += px;
         return 1;
     }
-    if (((d ^ s) & 0x1cu) != 0) {
+    if (engine_r32 < 0) {
+        engine_r32 = (TV_BLIT_CTRL & TV_BLIT_CTRL_R32) != 0;
+    }
+    if (!engine_r32 && ((d ^ s) & 0x1cu) != 0) {
         tv_video_sblit_align_px += px;
         tv_video_ref_lane_px += px;
         return 1;
     }
-    if (h > 1 && ((dst_pitch ^ src_pitch) & 0x1c) != 0) {
+    if (!engine_r32 && h > 1 && ((dst_pitch ^ src_pitch) & 0x1c) != 0) {
         tv_video_sblit_align_px += px;
         tv_video_ref_stride_px += px;
         return 1;

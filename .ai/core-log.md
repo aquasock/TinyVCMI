@@ -1469,3 +1469,42 @@ Design source realignment for the 32-bit operations in `blit_stream`, as the 8-b
 - User Test: PASS
 
 ---
+
+## 48 COMMIT Unreleased 2026-12-13T17:38:59-07:00
+
+#### Coming From:
+
+Unreleased ef24ee9
+
+#### Purpose:
+
+Move the 32-bit copies that the engine refused for lane or stride onto the fabric by realigning their source in `blit_stream` (R32), with the timing pipelines entry 47's sweep pointed to, verified in simulation before any sweep.
+
+#### Outcome:
+
+R32 is implemented and correct in simulation but no image closes timing, so nothing was deployed. A COPY or COLORKEY whose source and destination differ in lane, or over more than one row in their strides' lanes, now sets `al_q` at go; the read side anchors each source row at the destination's lane as the 8-bit path does, which for an aligned blit reads exactly the same words, so the read side now uses the anchored formulas for every 32-bit blit, and the write side takes each destination word as eight pixels shifted by the row's lane `al_r` out of a two-word window (`al_cur` and the queue head) with its own write stage (`al_data`, `al_mask`). The colour key is compared once as each word leaves the queue (`hd_k`) and both paths build their masks from those registered bits. `exts_video` no longer refuses the two lane cases and reports R32 in BLIT_CTRL bit 8, which the driver reads once and only then sends misaligned blits to the engine, so the new VCMI stays safe on rc1 and seed 8; `blit_test` covers every lane pair and random misaligned rectangles when the bit is set. The palette loader's cursor moves a clock after the take, the 8-bit byte select is split over `p0`/`p1`, the offer tests its own pending request instead of the arbiter's grant, a row's read setup takes a prep clock with the next row's start precomputed, the payload registers load on `free_now` alone, and the stall report's character function moved into the three-stage `report_char_pipe` with a five-bus-clock character, since it had become the worst `bus_clk` path on eleven seeds of twelve. In simulation `tb_blit_stream` passed 712 rectangles exact including 240 random R32 rectangles and all 64 lane pairs copied and keyed, a misaligned 800x600 copy ran at 1.17 pixels a clock against 1.20 aligned, the page copy and the arbiter bench took the same clocks as before, the new `MUT_NOALIGN` failed as did the key and edge mutants, `tb_blit8` passed 26 of 26, `tb_report_char` passed with the pipeline checked against the function for all 222 characters, `tools/sim_ddr3_ctrl.sh` passed, and `tools/sim_ae350_ddr3.sh` passed 27 of 27 on the fourth revision, with the fifth revision's run at 12 passes and no failure when this entry was written. Five twelve-seed sweeps with STA dumps (`build/ae350/r32` to `r32e`) reached a best `pclk` of 97.41, 96.70, 98.73, 97.25 and 98.55 megahertz, every seed failing `pclk` and most also the systematic -0.01 ns audio hold; `bus_clk` passed on all twelve seeds of the fourth sweep after the report pipeline. Each revision fixed the paths it aimed at and the failure moved: on the fifth sweep the best seed misses by about 0.7 ns, while the worst seeds miss by 3 to 5 ns on short blitter paths from `hd_v` through the window slide into `pipe_q` and `al_cur`'s enables, made long by 2.5 to 2.8 ns routes, because the blitter now holds about eight 256-bit registers and its placement scatters from seed to seed. `vcmi-r32.elf` was built with the driver change and not run. The Tang still holds `tinyvcmi-pal8-s8.bin` from entry 47. The operator ended the session before the next revision was approved. The core-syntax audit found `.ai/core.md` unchanged, this entry's header, six sections in order, single-sentence Purpose, prose and Status values conforming, and 48 entries in the active log.
+
+#### Next Steps:
+
+The proposal awaiting approval is one more targeted revision, `pipe_q` releasing its credit a clock later and the window's row-start slide taken from a register rather than from `hd_v`, swept over sixteen seeds; if no seed closes, add a build parameter that removes R32 entirely while keeping the other timing fixes and sweep that, to learn whether those fixes alone close more often than entry 47's one seed in twelve and can ship, with R32 returning in a smaller form such as a two-clock shift. A passing image is then deployed with `blit_test` and VCMI's `vcmi-r32.elf` for the operator to pan against entry 47's 119 to 130 frames a 10-second window, and the `packet_picker` hold remains open.
+
+#### Files Modified:
+
+- firmware/apps/blit_test/main.c
+- firmware/include/tinyvcmi.h
+- firmware/sdl/SDL_tinyvcmivideo.c
+- fpga/ae350_ddr3/ae350_sys.sv
+- fpga/ae350_ddr3/blit_stream.v
+- fpga/ae350_ddr3/exts_video.sv
+- fpga/ae350_ddr3/report_char.sv
+- fpga/ae350_ddr3/tb_blit_stream.v
+- fpga/ae350_ddr3/tb_report_char.v
+- tools/sim_ae350_ddr3.sh
+
+#### Status:
+
+- Build: FAIL
+- Deployment: NOT RUN
+- User Test: NOT RUN
+
+---

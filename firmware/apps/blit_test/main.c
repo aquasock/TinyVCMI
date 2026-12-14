@@ -198,6 +198,11 @@ int main(void)
 		return 1;
 	}
 	TV_VID_CTRL = 0;                 /* the raster off until the video case */
+	/* R32 (core-log entry 48): the engine realigns misaligned 32-bit blits,
+	   so the random rectangles draw their source lanes and strides freely
+	   and the two lane refusals become copies that must be right. */
+	const int r32 = (TV_BLIT_CTRL & TV_BLIT_CTRL_R32) != 0;
+	printf("realignment (R32): %s\n", r32 ? "yes" : "no");
 
 	/* ---------------------------------------------------------- page copy */
 	fill_pattern(page0, W * H, 0u);
@@ -254,6 +259,15 @@ int main(void)
 					                      w, 3, 0xff000000u | rnd(1u << 24), 0);
 					n++;
 				}
+		/* R32: every destination lane against every source lane, over rows
+		   whose source stride's lane differs from the destination's */
+		for (uint32_t op = 0; r32 && op < 3; op += 2)
+			for (uint32_t off = 0; off < 64; off++)
+				for (uint32_t w = 1; w <= 17; w += 8) {
+					rect_bad += rect_case(op, 64u + (off & 7u), 3, 128u + (off >> 3), 5,
+					                      W + 3u, w, 3, 0, 0);
+					n++;
+				}
 		for (int i = 0; i < 300; i++) {
 			const uint32_t op = rnd(3);
 			const uint32_t dx = rnd(W);
@@ -261,14 +275,20 @@ int main(void)
 			uint32_t w = r == 0 ? 1u + rnd(16) : r == 1 ? 1u + rnd(80)
 			           : r == 2 ? 1u + rnd(400) : 1u + rnd(W);
 			uint32_t h = rnd(4) == 0 ? 1u : 1u + rnd(64);
-			const uint32_t sstride = W + 8u * rnd(9);
+			const uint32_t sstride = r32 ? W + rnd(65) : W + 8u * rnd(9);
 			uint32_t sx, span;
 
 			if (dx + w > W)
 				w = W - dx;
-			/* the source at the same pixel of its words, inside its row */
-			span = (sstride - w - (dx & 7u)) / 8u + 1u;
-			sx = 8u * rnd(span) + (dx & 7u);
+			if (r32) {
+				/* any pixel inside the row, a word in: the engine reads
+				   from up to seven pixels before the source */
+				sx = 8u + rnd(sstride - 8u - w + 1u);
+			} else {
+				/* the source at the same pixel of its words, inside its row */
+				span = (sstride - w - (dx & 7u)) / 8u + 1u;
+				sx = 8u * rnd(span) + (dx & 7u);
+			}
 			rect_bad += rect_case(op, dx, rnd(65u - h), sx, rnd(65u - h), sstride,
 			                      w, h, 0xff000000u | rnd(1u << 24), i < 3);
 			n++;
@@ -289,7 +309,7 @@ int main(void)
 			{ "height zero",     5, 5, STRIDE,       40, 0 },
 		};
 
-		for (unsigned i = 0; i < sizeof c / sizeof c[0]; i++) {
+		for (unsigned i = r32 ? 2u : 0u; i < sizeof c / sizeof c[0]; i++) {
 			fill_pattern(page1, BAND_ROWS * W, 0x99000u + i);
 			memcpy(page2, page1, BAND_ROWS * W * 4u);
 			tv_dcache_wbinval();

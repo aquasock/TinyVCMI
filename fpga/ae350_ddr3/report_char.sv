@@ -69,4 +69,67 @@ module report_char (
         NOBOOT_TEXT[8 * (7'd108 - index) +: 8];
 endmodule
 
+// The same characters through three registers, for ae350_sys: the function
+// above in one clock was 15.6 ns against bus_clk's 13.3 (core-log entry 48).
+// Stage A decodes the index into a field, a nibble position, whether the
+// character is hex, and the text character; stage B selects the nibble; stage
+// C forms the character.  `data` is right three clocks after the inputs last
+// changed; ae350_sys loads it only then.  tb_report_char checks it against
+// report_char for every index of both lines.
+module report_char_pipe (
+    input  wire        clk,
+    input  wire [6:0]  index,
+    input  wire        stall,
+    input  wire [31:0] rom, last, ram, ext, raml, state, e1, el,
+    output reg  [7:0]  data = 8'd0
+);
+    localparam [8*109-1:0] NOBOOT_TEXT =
+        {"NOBOOT ROM=........ LAST=........ RAM=........ EXT=........ ",
+         "RAML=........ ST=........ S1=........ SL=........"};
+    localparam [8*6-1:0] STALL_TEXT = "STALL:";
+
+    reg  [2:0] a_field = 3'd0, a_pos = 3'd0;
+    reg        a_hex = 1'b0;
+    reg  [7:0] a_text = 8'd0;
+    reg  [3:0] b_nib = 4'd0;
+    reg        b_hex = 1'b0;
+    reg  [7:0] b_text = 8'd0;
+
+    wire [6:0] first =
+        (index >= 7'd11  && index <= 7'd18)  ? 7'd11 :
+        (index >= 7'd25  && index <= 7'd32)  ? 7'd25 :
+        (index >= 7'd38  && index <= 7'd45)  ? 7'd38 :
+        (index >= 7'd51  && index <= 7'd58)  ? 7'd51 :
+        (index >= 7'd65  && index <= 7'd72)  ? 7'd65 :
+        (index >= 7'd77  && index <= 7'd84)  ? 7'd77 :
+        (index >= 7'd89  && index <= 7'd96)  ? 7'd89 :
+        (index >= 7'd101 && index <= 7'd108) ? 7'd101 : 7'd0;
+    wire [2:0] field =
+        (first == 7'd11) ? 3'd0 : (first == 7'd25) ? 3'd1 :
+        (first == 7'd38) ? 3'd2 : (first == 7'd51) ? 3'd3 :
+        (first == 7'd65) ? 3'd4 : (first == 7'd77) ? 3'd5 :
+        (first == 7'd89) ? 3'd6 : 3'd7;
+    wire [6:0] pos = index - first;
+    wire [31:0] value = (a_field == 3'd0) ? rom  : (a_field == 3'd1) ? last :
+                        (a_field == 3'd2) ? ram  : (a_field == 3'd3) ? ext  :
+                        (a_field == 3'd4) ? raml : (a_field == 3'd5) ? state :
+                        (a_field == 3'd6) ? e1   : el;
+
+    always @(posedge clk) begin
+        a_field <= field;
+        a_pos   <= pos[2:0];
+        a_hex   <= (first != 7'd0);
+        a_text  <= (index == 7'd109) ? 8'h0d :
+                   (index == 7'd110) ? 8'h0a :
+                   (stall && index <= 7'd5) ? STALL_TEXT[8 * (7'd5 - index) +: 8] :
+                   NOBOOT_TEXT[8 * (7'd108 - index) +: 8];
+        b_nib  <= value[4 * (3'd7 - a_pos) +: 4];
+        b_hex  <= a_hex;
+        b_text <= a_text;
+        data   <= b_hex ? ((b_nib < 4'd10) ? ("0" + {4'd0, b_nib})
+                                           : ("a" + {4'd0, b_nib} - 8'd10))
+                        : b_text;
+    end
+endmodule
+
 `default_nettype wire

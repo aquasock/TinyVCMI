@@ -25,7 +25,10 @@
 // as exts_video's does on the board.
 //
 // MUT_NOKEY (the key never masks) and MUT_NOEDGE (the edge masks left off)
-// must fail: tools/sim_ae350_ddr3.sh runs them.
+// must fail: tools/sim_ae350_ddr3.sh runs them.  So must MUT_NOALIGN, which
+// sends misaligned 32-bit blits down the direct path: the R32 runs below put
+// the source and the destination at independent lanes with strides whose
+// lanes differ (core-log entry 48).
 `timescale 1ns/1ps
 
 module tb_blit_stream;
@@ -381,6 +384,34 @@ module tb_blit_stream;
         end
     endtask
 
+    // An R32 rectangle: COPY or COLORKEY with the source's and the
+    // destination's lanes drawn independently and strides with independent
+    // lanes, so rows drift against each other.  The source starts at least a
+    // word in, because the engine reads from up to seven pixels before it.
+    integer sl, dl;
+    task random_al;
+        begin
+            o = rnd(2) ? 2 : 0;
+            case (rnd(4))
+                0: w = 1 + rnd(8);
+                1: w = 1 + rnd(40);
+                2: w = 1 + rnd(300);
+                default: w = 1 + rnd(1280);
+            endcase
+            h = (rnd(4) == 0) ? 1 : 1 + rnd(20);
+            if (w * h > 12000) h = 1 + 12000 / w;
+            ds = w + rnd(64);
+            ss = w + rnd(64);
+            setup(16384, o[2:0]);
+            wlo = 8192; whi = 16384;
+            rlo = 0; rhi = 8192;
+            blit(o[2:0], 28'd65536 + 8 * rnd(64) + rnd(8),
+                 28'd8 + 8 * rnd(64) + rnd(8),
+                 ds[13:0], ss[13:0], w[15:0], h[15:0],
+                 o == 0 ? "r32 copy" : "r32 key");
+        end
+    endtask
+
     integer cfg, n;
     integer lats [0:1];
     integer thrs [0:3];
@@ -402,7 +433,31 @@ module tb_blit_stream;
             LAT = lats[cfg / 4]; THR = thrs[cfg % 4];
             for (n = 0; n < 40; n = n + 1)
                 random_run;
+            for (n = 0; n < 30; n = n + 1)
+                random_al;
         end
+
+        // Every pair of lanes, over rows whose strides' lanes differ, so each
+        // row starts at another shift: copy, then keyed.
+        LAT = 44; THR = 0;
+        for (dl = 0; dl < 8; dl = dl + 1)
+            for (sl = 0; sl < 8; sl = sl + 1) begin
+                setup(16384, 3'd0);
+                wlo = 8192; whi = 16384; rlo = 0; rhi = 8192;
+                blit(3'd0, 28'd65536 + 28'(dl), 28'd64 + 28'(sl), 14'd45, 14'd38,
+                     16'd19, 16'd9, "r32 lanes");
+                setup(16384, 3'd2);
+                wlo = 8192; whi = 16384; rlo = 0; rhi = 8192;
+                blit(3'd2, 28'd65536 + 28'(dl), 28'd64 + 28'(sl), 14'd45, 14'd38,
+                     16'd19, 16'd9, "r32 lanes key");
+            end
+
+        // a misaligned 800x600 copy, for the rate R32 gives
+        LAT = 44; THR = 2;
+        setup(MW, 3'd0); wlo = 131072; whi = MW; rlo = 0; rhi = 115200;
+        blit(3'd0, 28'd131072 * 8 + 3, 28'd8 + 5, 14'd1280, 14'd1280, 16'd800, 16'd600, "r32 window");
+        $display("  r32 copy 800x600, lanes 3 and 5, lat 44, port free 1 in 2: %0d words in %0d clocks, %.2f px/clk",
+                 words, clocks, 800.0 * 600.0 / (clocks + 1));
 
         // a page copy and a page fill, 1280x720 with no padding, for the rate
         LAT = 44; THR = 2;

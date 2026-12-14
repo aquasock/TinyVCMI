@@ -590,14 +590,14 @@ module ae350_sys #(
     reg line_stall = 1'b0;
 
 
-    // The character the report's index wants, as a pure function in
-    // report_char.sv.  It reaches the UART through the register below rather
+    // The character the report's index wants, from report_char.sv.  It reaches the UART through the register below rather
     // than combinationally: the mux that selects one byte from the report text
     // was the longest bus_clk path in the design, and as an input to
     // exts_uart's holding register it carried that block's route as well.  The
     // report leaves at the UART's rate, so a bus clock per character is free.
     wire [7:0] fb_char_now;
-    report_char rep (
+    report_char_pipe rep (
+        .clk(bus_clk),
         .index(noboot_index),
         .stall(noboot_index == 7'd0 ? cpu_owns : line_stall),
         .rom(line_rom), .last(line_last), .ram(line_ram), .ext(line_ext),
@@ -616,18 +616,30 @@ module ae350_sys #(
     // keeps the load from having to read the index the FSM is about to advance:
     // 111 characters cost 222 bus clocks against a UART that sends them in
     // 9,600, so the bubble is invisible.
+    //
+    // The character function is now report_char_pipe, three registers deep,
+    // and a take holds the load off for three clocks (fb_moved) so that what
+    // is loaded was computed from the index and line registers the take left;
+    // those change only on a take.  From noboot_index to fb_char in one clock
+    // was 15.6 ns against bus_clk's 13.3 on the second R32 sweep (core-log
+    // entry 48), the worst bus_clk path on eleven seeds of twelve, and one
+    // register after the whole function still failed by 2.6 ns.  A character
+    // costs five bus clocks, 555 a line against 9,600.
     reg  [7:0] fb_char = 8'd0;
     reg        fb_char_valid = 1'b0;
+    reg  [2:0] fb_moved = 3'b111;
     assign fb_valid = fb_char_valid;
     assign fb_data  = fb_char;
 
     always @(posedge bus_clk) begin
+        fb_moved <= {fb_moved[1:0], fb_valid && fb_ready};
         if (!resetn) begin
             fb_char <= 8'd0;
             fb_char_valid <= 1'b0;
+            fb_moved <= 3'b111;
         end else if (fb_valid && fb_ready) begin
             fb_char_valid <= 1'b0;          // the UART has it; the index moves
-        end else if (fb_offer && !fb_char_valid) begin
+        end else if (fb_offer && !fb_char_valid && fb_moved == 3'b000) begin
             fb_char <= fb_char_now;
             fb_char_valid <= 1'b1;
         end

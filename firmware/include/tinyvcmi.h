@@ -135,6 +135,10 @@
  * is how SDL's key entry is expressed. */
 #define TV_BLIT_OP_PAL8     3u
 #define TV_BLIT_OP_PAL8KEY  4u
+/* BLIT_CTRL bit 8, read only: the engine realigns a COPY or COLORKEY whose
+ * source and destination differ in lane or in their strides' lanes (R32,
+ * core-log entry 48).  An image without it refuses those, and reads 0. */
+#define TV_BLIT_CTRL_R32    0x100u
 
 /* Read-latency counters (fpga/ae350_ddr3/exts_perf.sv, ddr3_perf.v), read
  * only but for TV_PERF_PF_DEPTH, counting from reset and wrapping; see

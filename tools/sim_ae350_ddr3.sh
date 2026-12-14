@@ -114,8 +114,10 @@ line=$(rrun base); echo "$line"; [[ $line == PASS* ]] || rc=1
 # tb_blit_stream.v, random rectangles of every op at read latencies 4 and 44
 # with the port refusing never, one in two, one in three and at random, each
 # region compared word for word against a reference worked out from the
-# descriptor, then a 1280x720 page copy and fill; it must pass, and the
-# colour key left out and the edge masks left out must each fail.  Then
+# descriptor, R32 rectangles at independent lanes and stride lanes, every
+# lane pair, then a 1280x720 page copy and fill; it must pass, and the
+# colour key left out, the edge masks left out and the realignment left out
+# (misaligned blits sent down the direct path) must each fail.  Then
 # tb_blit_arb.v, a page copy through the real ddr3_arb beside scanout and CPU
 # traffic, which must pass and reports the rate.
 brun() {    # name, bench, extra sources and defines...
@@ -127,8 +129,8 @@ brun() {    # name, bench, extra sources and defines...
     grep -E "^(PASS|FAIL)" "$out/blit_$name.log" | tail -1
 }
 line=$(brun base tb_blit_stream); echo "$line"; [[ $line == PASS* ]] || rc=1
-grep -E "^  page" "$out/blit_base.log"
-for m in nokey:MUT_NOKEY noedge:MUT_NOEDGE; do
+grep -E "^  (page|r32)" "$out/blit_base.log"
+for m in nokey:MUT_NOKEY noedge:MUT_NOEDGE noalign:MUT_NOALIGN; do
     line=$(brun "${m%%:*}" tb_blit_stream "-D${m##*:}")
     if [[ $line == FAIL* ]]; then echo "PASS  the blitter's ${m%%:*} mutant fails: $line"
     else echo "FAIL  the blitter's ${m%%:*} mutant passes: $line"; rc=1; fi

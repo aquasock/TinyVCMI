@@ -24,7 +24,15 @@ module tb_report_char;
     reg  [31:0] rom = 32'h12345678, last = 32'h9abcdef0, ram = 32'hdeadbeef,
                 ext = 32'h0f0f0f0f, raml = 32'h11111111, state = 32'h22222222,
                 e1 = 32'h33333333, el = 32'h44444444;
-    wire [7:0]  data;
+    wire [7:0]  data, pdata;
+    reg         clk = 1'b0;
+    always #5 clk = ~clk;
+    report_char_pipe pipe (
+        .clk(clk), .index(index), .stall(stall),
+        .rom(rom), .last(last), .ram(ram), .ext(ext),
+        .raml(raml), .state(state), .e1(e1), .el(el),
+        .data(pdata)
+    );
 
     report_char dut (
         .index(index), .stall(stall),
@@ -132,8 +140,26 @@ module tb_report_char;
             end
         end
 
+        // ---- the pipelined copy: three clocks after the index moves, the same
+        // character as the function, for every index of both lines
+        for (k = 0; k < 2; k = k + 1) begin
+            stall = k[0];
+            for (i = 0; i <= 110; i = i + 1) begin
+                @(negedge clk);
+                index = i[6:0];
+                repeat (3) @(posedge clk);
+                #1;
+                if (pdata !== data) begin
+                    bad = bad + 1;
+                    $display("FAIL  pipe stall %0d index %0d: got %02x want %02x",
+                             k, i, pdata, data);
+                end
+            end
+        end
+        $display("      pipelined copy: 222 characters checked");
+
         if (bad == 0)
-            $display("PASS  report_char: every character of both lines, fields in order");
+            $display("PASS  report_char: every character of both lines, fields in order, pipelined too");
         else
             $display("FAIL  report_char: %0d wrong", bad);
         $finish;
