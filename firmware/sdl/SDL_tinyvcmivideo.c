@@ -882,6 +882,65 @@ volatile unsigned long tv_video_pal8_small_px;
 volatile unsigned long tv_video_pal8_align_px;
 volatile unsigned long tv_video_skey_px;
 
+/* Which surfaces the lane and stride refusals come from, for the profiler's
+   TVREF lines: one entry a cause and pitch pair, since a surface's pitch names
+   it, with the widest rectangle seen.  The last entry takes whatever no longer
+   finds a free one, with its pitches left 0. */
+#define REF_ENTRIES 16
+static struct ref_entry {
+    uint32_t calls, px, w, h;
+    uint16_t dst_pitch, src_pitch;
+    char cause;                           /* 'l' lane, 's' stride, '+' the rest */
+} ref_table[REF_ENTRIES];
+
+static void ref_note(char cause, uint32_t w, uint32_t h, uint32_t dst_pitch,
+                     uint32_t src_pitch)
+{
+    struct ref_entry *e = ref_table;
+    int i;
+
+    for (i = 0; i < REF_ENTRIES - 1; i++, e++) {
+        if (e->calls == 0) {
+            e->cause = cause;
+            e->dst_pitch = (uint16_t)dst_pitch;
+            e->src_pitch = (uint16_t)src_pitch;
+            break;
+        }
+        if (e->cause == cause && e->dst_pitch == dst_pitch && e->src_pitch == src_pitch) {
+            break;
+        }
+    }
+    if (i == REF_ENTRIES - 1) {
+        e->cause = '+';
+    }
+    e->calls++;
+    e->px += w * h;
+    if (w * h > e->w * e->h) {
+        e->w = w;
+        e->h = h;
+    }
+}
+
+/* Entry i as cause, calls, pixels, width, height, destination and source pitch;
+   0 when there is no such entry. */
+int tv_video_ref_entry(int i, uint32_t out[7])
+{
+    const struct ref_entry *e;
+
+    if (i < 0 || i >= REF_ENTRIES || ref_table[i].calls == 0) {
+        return 0;
+    }
+    e = &ref_table[i];
+    out[0] = (uint32_t)e->cause;
+    out[1] = e->calls;
+    out[2] = e->px;
+    out[3] = e->w;
+    out[4] = e->h;
+    out[5] = e->dst_pitch;
+    out[6] = e->src_pitch;
+    return 1;
+}
+
 /* The words the engine writes for a w x h rectangle of 32-bit destination
    pixels starting at byte address d with a pitch of `pitch` bytes: each row
    covers the 32-byte words from its first pixel's to its last's.  A row's
@@ -937,11 +996,13 @@ static int engine_rect(uint32_t op, uint32_t key, void *dst, int dst_pitch,
     if (!engine_r32 && ((d ^ s) & 0x1cu) != 0) {
         tv_video_sblit_align_px += px;
         tv_video_ref_lane_px += px;
+        ref_note('l', (uint32_t)w, (uint32_t)h, (uint32_t)dst_pitch, (uint32_t)src_pitch);
         return 1;
     }
     if (!engine_r32 && h > 1 && ((dst_pitch ^ src_pitch) & 0x1c) != 0) {
         tv_video_sblit_align_px += px;
         tv_video_ref_stride_px += px;
+        ref_note('s', (uint32_t)w, (uint32_t)h, (uint32_t)dst_pitch, (uint32_t)src_pitch);
         return 1;
     }
     /* The engine takes a start only when idle, so a surface blit that finds it

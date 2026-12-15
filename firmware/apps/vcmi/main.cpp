@@ -24,6 +24,8 @@ int tinyvcmi_client_main(int argc, char *argv[]);
 extern "C" int tv_video_check;
 extern "C" int tv_video_sblit_off;
 extern "C" int tv_video_pal8_off;
+// The adventure map's pan snap (client/mapView/MapViewModel.cpp in the patch).
+extern "C" int tinyvcmi_map_snap;
 
 static constexpr size_t client_stack = 16u << 20;
 static int exit_code = -1;
@@ -130,6 +132,8 @@ int main()
 	std::printf("TinyVCMI surface copies on the %s\n", TV_SURFACE_BLIT ? "blitter" : "A25");
 	tv_video_pal8_off = !TV_PAL8_BLIT;
 	std::printf("TinyVCMI palette blits on the %s\n", TV_PAL8_BLIT ? "blitter" : "A25");
+	tinyvcmi_map_snap = TV_MAP_SNAP;
+	std::printf("TinyVCMI map pans in steps of %d pixels\n", TV_MAP_SNAP > 1 ? TV_MAP_SNAP : 1);
 	std::fflush(stdout);
 	pthread_attr_t attr;
 	pthread_t thread;

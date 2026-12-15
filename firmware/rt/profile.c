@@ -56,6 +56,7 @@ extern volatile unsigned long tv_video_ref_stride_px __attribute__((weak));
 extern volatile unsigned long tv_video_ref_other_px __attribute__((weak));
 extern volatile unsigned long tv_video_pal8_small_px __attribute__((weak));
 extern volatile unsigned long tv_video_pal8_align_px __attribute__((weak));
+extern int tv_video_ref_entry(int i, uint32_t out[7]) __attribute__((weak));
 extern volatile unsigned long tinyvcmi_marks_seen __attribute__((weak));
 extern volatile unsigned long tinyvcmi_marks_ok __attribute__((weak));
 extern volatile unsigned long tinyvcmi_marks_bad __attribute__((weak));
@@ -299,6 +300,30 @@ static void dump(void)
 		tv_put_str(" other=");
 		tv_put_dec((uint32_t)tv_video_ref_other_px);
 		end_line();
+	}
+	/* Where the lane and stride refusals come from, a line a pitch pair:
+	   cause (l, s, or + for the overflow entry), calls/pixels since the start,
+	   the largest rectangle, and the destination and source pitches. */
+	if (tv_video_ref_entry) {
+		uint32_t ref[7];
+
+		for (int i = 0; tv_video_ref_entry(i, ref); i++) {
+			tv_put_str("TVREF ");
+			tv_put_char((char)ref[0]);
+			tv_put_char(' ');
+			tv_put_dec(ref[1]);
+			tv_put_char('/');
+			tv_put_dec(ref[2]);
+			tv_put_char(' ');
+			tv_put_dec(ref[3]);
+			tv_put_char('x');
+			tv_put_dec(ref[4]);
+			tv_put_str(" dp=");
+			tv_put_dec(ref[5]);
+			tv_put_str(" sp=");
+			tv_put_dec(ref[6]);
+			end_line();
+		}
 	}
 	/* Present cadence on its own line: the interval buckets in ms
 	   (<40,40-59,60-79,80-89,90-99,100-119,120-159,160-249,250+), the mean,

@@ -277,6 +277,18 @@ index 921d171..a297073 100644
  
  	return -1;
  }
+diff --git a/client/mapView/MapView.cpp b/client/mapView/MapView.cpp
+index 9ee7095..b723c29 100644
+--- a/client/mapView/MapView.cpp
++++ b/client/mapView/MapView.cpp
+@@ -61,6 +61,7 @@ BasicMapView::BasicMapView(const Point & offset, const Point & dimensions)
+ void BasicMapView::render(Canvas & target, bool fullUpdate)
+ {
+ 	Canvas targetClipped(target, pos);
++	model->setViewScreenX(pos.x);
+ 	tilesCache->update(controller->getContext());
+ 	tilesCache->render(controller->getContext(), targetClipped, fullUpdate);
+ 
 diff --git a/client/mapView/MapViewCache.cpp b/client/mapView/MapViewCache.cpp
 index e8bf91e..63f0e5d 100644
 --- a/client/mapView/MapViewCache.cpp
@@ -384,6 +396,101 @@ index 4689920..139a177 100644
  
  	updateState();
  }
+diff --git a/client/mapView/MapViewModel.cpp b/client/mapView/MapViewModel.cpp
+index fd2ec6b..1f48427 100644
+--- a/client/mapView/MapViewModel.cpp
++++ b/client/mapView/MapViewModel.cpp
+@@ -23,6 +23,37 @@ void MapViewModel::setViewCenter(const Point & newValue)
+ 	viewCenter = newValue;
+ }
+ 
++// TinyVCMI: the pan snap, in pixels, a power of two; 0 or 1 turns it off.
++// firmware/apps/vcmi/main.cpp sets it (MAP_SNAP in its Makefile).
++extern "C" int tinyvcmi_map_snap;
++int tinyvcmi_map_snap = 8;
++
++void MapViewModel::setViewScreenX(int newValue)
++{
++	viewScreenX = newValue;
++}
++
++Point MapViewModel::getTopLeftOffset() const
++{
++	Point offset = getMapViewCenter() - getPixelsVisibleDimensions() / 2;
++
++	// TinyVCMI: the DDR3 blitter copies between 32-byte words, eight pixels, and
++	// takes a copy only when source and destination start at the same pixel of
++	// their words.  Every run of cached tiles starts on such a word, so all of a
++	// frame's runs are accepted or all are refused by where the view's left edge
++	// falls.  Drawing the view at the nearest accepted column keeps them on the
++	// blitter while the map pans; the view's centre itself is not rounded, so
++	// scrolling never drifts, and a view centred on a tile at 800x600 is already
++	// on such a column.  The clicked tile is found from the same offset.
++	const int snap = tinyvcmi_map_snap;
++	if(snap > 1 && getSingleTileSize().x % snap == 0)
++	{
++		const int past = (((offset.x - viewScreenX) % snap) + snap) % snap;
++		offset.x += past * 2 < snap ? -past : snap - past;
++	}
++	return offset;
++}
++
+ void MapViewModel::setViewDimensions(const Point & newValue)
+ {
+ 	viewDimensions = newValue;
+@@ -87,7 +118,7 @@ Rect MapViewModel::getTilesTotalRect() const
+ 
+ int3 MapViewModel::getTileAtPoint(const Point & position) const
+ {
+-	Point topLeftOffset = getMapViewCenter() - getPixelsVisibleDimensions() / 2;
++	Point topLeftOffset = getTopLeftOffset();
+ 
+ 	Point absolutePosition = position + topLeftOffset;
+ 
+@@ -102,7 +133,14 @@ int3 MapViewModel::getTileAtPoint(const Point & position) const
+ 
+ Point MapViewModel::getCacheDimensionsPixels() const
+ {
+-	return getPixelsVisibleDimensions() + getSingleTileSizeUpperLimit() * 2;
++	Point dimensions = getPixelsVisibleDimensions() + getSingleTileSizeUpperLimit() * 2;
++
++	// TinyVCMI: a whole number of the DDR3 blitter's 32-byte words a row, eight
++	// pixels.  The blitter refuses a copy whose two pitches differ within a word,
++	// and at 800x600 this surface came out 1,106 pixels wide, so every copy of
++	// the map from here to the screen was made by the A25 (core-log entry 49).
++	dimensions.x = (dimensions.x + 7) & ~7;
++	return dimensions;
+ }
+ 
+ Rect MapViewModel::getCacheTileArea(const int3 & coordinates) const
+@@ -121,7 +159,7 @@ Rect MapViewModel::getCacheTileArea(const int3 & coordinates) const
+ 
+ Rect MapViewModel::getTargetTileArea(const int3 & coordinates) const
+ {
+-	Point topLeftOffset = getMapViewCenter() - getPixelsVisibleDimensions() / 2;
++	Point topLeftOffset = getTopLeftOffset();
+ 	Point tilePosAbsolute = Point(coordinates) * getSingleTileSize();
+ 	Point tilePosRelative = tilePosAbsolute - topLeftOffset;
+ 
+diff --git a/client/mapView/MapViewModel.h b/client/mapView/MapViewModel.h
+index b8e3a92..f1e9d95 100644
+--- a/client/mapView/MapViewModel.h
++++ b/client/mapView/MapViewModel.h
+@@ -19,7 +19,14 @@ class MapViewModel
+ 
+ 	int mapLevel = 0;
+ 
++	/// TinyVCMI: screen x of the view's left edge, which the pan snap aligns to
++	int viewScreenX = 0;
++
++	/// map coordinates of the view's top left pixel
++	Point getTopLeftOffset() const;
++
+ public:
++	void setViewScreenX(int newValue);
+ 	void setTileSize(const Point & newValue);
+ 	void setViewCenter(const Point & newValue);
+ 	void setViewDimensions(const Point & newValue);
 diff --git a/client/render/CBitmapHandler.cpp b/client/render/CBitmapHandler.cpp
 index 1318ca1..6dbac7e 100644
 --- a/client/render/CBitmapHandler.cpp

@@ -1508,3 +1508,37 @@ The proposal awaiting approval is one more targeted revision, `pipe_q` releasing
 - User Test: NOT RUN
 
 ---
+
+## 49 COMMIT Unreleased 2026-12-14T22:38:44-07:00
+
+#### Coming From:
+
+Unreleased b8a31c6
+
+#### Purpose:
+
+Put the adventure map's panning copies on the blitter from firmware, on the existing seed 8 image, instead of realigning them in the fabric.
+
+#### Outcome:
+
+Every lane and stride refusal is gone and panning is faster, with no FPGA change. The operator approved this in place of entry 48's next R32 revision, after a review of its sweeps put the median `pclk` at 95.2 MHz before R32 and 92.0 on the fifth revision. `MapViewCache::render` copies runs of tiles that each start on a 32-byte word of the cache, so a frame's runs share one destination lane; `MapViewModel` now draws the view at the nearest column that makes that lane zero, with the centre itself left unrounded so scrolling does not drift, and `MAP_SNAP` in `firmware/apps/vcmi/Makefile` sets the step, 8 by default and 1 for the old behaviour. The planned padding of every SDL surface's pitch was not built, because VCMI's outline, transform, fill, blur and xBRZ code index pixels as `y * width + x` and would have corrupted their images; the driver instead records each refusal by cause and pitch pair and `firmware/rt/profile.c` prints them as `TVREF` lines. The first build, `vcmi-snap8.elf`, removed the lane refusals but the operator reported no improvement, and the new lines showed why: the one surface involved, the map's tile cache, is 1,106 pixels wide, not the 640 the agent had assumed from the visible tiles, so the same copies were then refused for stride. With the cache's width rounded up to 1,112, `vcmi-snap8w.elf` (`build/runs/vcmi-snap8w.log`) counted no lane or stride refusal, and its three panning windows ran at 14.9 to 18.4 presents a second, 160 to 192 frames a window, against 119 to 130 in entry 47; the route was panned by hand and not repeated exactly, so the ratio is approximate. The operator reported panning better but not perfect, and did not comment on the 8-pixel steps, misplaced tiles or clicks. The same log shows what remains: on a still map the presents alternate exactly between under 40 ms and 80 to 119 ms, 66 of each in a window, because `animationTime` advances 90 ms a present against a 180 ms frame and so every animated tile is redrawn on every second present. The profiled build's audio FIFO ran dry in every map window, which entry 31 attributes to the profiler and which was not measured without it. All runs were on `tinyvcmi-pal8-s8.bin`, trained at error 0 with lanes locked 1111, with no blitter fault; the unprofiled build, `vcmi-pan8.elf`, 22,974,440 bytes, SHA-256 `31d04248...`, was then deployed and reached the menu in 95.4 s but has not been played. The VCMI patch matches the tree and applies to the pristine release. One correction to entry 48: its fifth revision's `tools/sim_ae350_ddr3.sh` run never finished, `build/sim/r32e-ae350.log` ending at 12 passes of 27, so the `blit_stream.v` in the tree has no complete regression behind it. The core-syntax audit found `.ai/core.md` unchanged, this entry's header, six sections in order, single-sentence Purpose, prose and Status values conforming, VIDEO-007 revised with its index line, and every YAML block of `.ai/core-reference.md` parsing with 130 unique record IDs.
+
+#### Next Steps:
+
+Even out the map's presents by staggering the animation, so that about half the animated objects and the terrain change frame on each present instead of all of them on every second one, which should turn alternating 33 and 80 to 119 ms presents into a steady interval between them; it is a change to `objectImageIndex` and `terrainImageIndex` in `MapRendererContext.cpp`, needs the operator's approval, and should be judged against this entry's `TVPH` buckets, since a tile holding objects of both halves would be redrawn twice as often. Then make the RTL in the tree shippable: put R32 behind a build parameter that is off by default, keep entry 48's other timing fixes, run the whole simulation and sweep twelve seeds. R32 has no measured work left in panning, so it should return only if another screen's `TVREF` lines show a surface that cannot be aligned. The systematic -0.01 ns audio hold stays open.
+
+#### Files Modified:
+
+- firmware/apps/vcmi/Makefile
+- firmware/apps/vcmi/main.cpp
+- firmware/rt/profile.c
+- firmware/sdl/SDL_tinyvcmivideo.c
+- firmware/vcmi/vcmi-1.7.5-ae350.patch
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
