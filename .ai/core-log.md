@@ -1542,3 +1542,33 @@ Even out the map's presents by staggering the animation, so that about half the 
 - User Test: PASS
 
 ---
+
+## 50 COMMIT Unreleased 2026-12-14T22:42:23-07:00
+
+#### Coming From:
+
+Unreleased 85f693b
+
+#### Purpose:
+
+Record the operator's test of entry 49's unprofiled build and hand the project off to the next agent.
+
+#### Outcome:
+
+The operator played `vcmi-pan8.elf`, the unprofiled build entry 49 left at the menu unplayed, on `tinyvcmi-pal8-s8.bin` and reported that it works and is a bit faster; they were asked about visible 8-pixel steps, misplaced tiles and clicks landing on the wrong tile and did not answer those separately, so they are unconfirmed rather than passed. `build/runs/vcmi-pan8.log` shows the game entering a scenario with no blitter fault or trap, and it carries no frame rate or audio counters because the profiler was off, so the gain without the profiler and whether the audio FIFO still runs dry are both unmeasured. Nothing was rebuilt and no source changed in this cycle. The state handed over is this: the deployed program is `build/rebuild-20261214/vcmi-pan8.elf`, SHA-256 `31d04248...`, built from 85f693b with the Makefile's defaults; the profiled equivalent is `vcmi-snap8w.elf` beside it, built with `PROFILE_HZ=1000 PROFILE_MS=10000`; and `win.py` and `fn.py` in the same directory turn a profiled log into per-frame window figures and full demangled function names, which `tools/profile_hotspots.py` cuts to their last word. That directory is under the ignored `build/` tree and is not in git. The Tang was left powered with the game loaded and the host's console reader stopped, so the next run needs a power cycle and `tools/tang_vcmi_up.sh tinyvcmi-pal8-s8.bin` first; both fail under `tools/openflow_env.sh`, whose Python has no `pyserial`, so deploy from a clean shell. The RTL in the tree includes R32, for which no seed closes timing and no complete regression exists, so the working image is the seed 8 one on the card and not one built from the tree. The core-syntax audit found `.ai/core.md` unchanged and this entry's header, sections, prose and Status values conforming.
+
+#### Next Steps:
+
+Ask the operator to approve staggering the map animation, which was proposed at the end of entry 49's cycle and neither approved nor started: in `objectImageIndex` and `terrainImageIndex` of `MapRendererContext.cpp`, let about half the animated objects and the terrain change frame on each present instead of all of them on every second one, then compare `TVPH` buckets and frames per window with `build/runs/vcmi-snap8w.log`, watching for tiles that hold objects of both halves being redrawn twice as often. During that test also ask directly about the 8-pixel steps, misplaced tiles and clicks, which `MAP_SNAP=1` can rule in or out. After it, with approval, make the RTL shippable by putting R32 behind a build parameter that is off by default while keeping entry 48's other timing fixes, running the whole simulation and sweeping twelve seeds. The systematic -0.01 ns audio hold stays open.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: PASS
+- User Test: PASS
+
+---
