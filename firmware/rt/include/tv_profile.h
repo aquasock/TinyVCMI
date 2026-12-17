@@ -13,6 +13,7 @@
  *                                  (where a frame's time goes, below)
  *   TVHF at=<ms> n=<ms> <phase>=a/b/c/d ...   (each heavy frame, when it ended)
  *   TVSP <name> at=<ms> n=<ms> own=<ms> t=<thread>   (each span, below)
+ *   TVSA <name> c=<count> n=<ms> own=<ms> max=<ms>   (spans added up by name)
  *   TVAUF min=<level> now=<level> under=<n> frames=<n> drops=<n>
  *                                  (the audio FIFO, when the image has one:
  *                                  lowest level a tick saw, the level now,
@@ -74,7 +75,8 @@ extern volatile uint32_t tv_prof_tiles[4];	/* map tiles checked, changed, of
 /* With PROFILE_TIMELINE=1: named spans of the program's work, for a timeline of one event: a span of 2 ms
    or more is kept from its start to its end, with the ticks its own thread spent
    working in it, and printed with the window as a TVSP line.  Spans nest and are
-   printed in the order they ended.  name must outlive the program's run. */
+   printed in the order they ended.  PROFILE_TIMELINE=2 adds them up by name instead
+   and lists singly only those of a second or more.  name must outlive the program's run. */
 struct tv_prof_span { uint32_t start, own, thread; };
 void tv_prof_span_begin(struct tv_prof_span *s);
 void tv_prof_span_end(const struct tv_prof_span *s, const char *name);

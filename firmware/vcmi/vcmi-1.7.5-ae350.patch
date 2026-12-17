@@ -1,3 +1,162 @@
+diff --git a/AI/BattleAI/BattleAI.cpp b/AI/BattleAI/BattleAI.cpp
+index 766049e..1f88c4b 100644
+--- a/AI/BattleAI/BattleAI.cpp
++++ b/AI/BattleAI/BattleAI.cpp
+@@ -8,6 +8,7 @@
+  *
+  */
+ #include "StdInc.h"
++#include <tinyvcmi_phase.h>
+ #include "BattleAI.h"
+ #include "BattleEvaluator.h"
+ #include "BattleExchangeVariant.h"
+@@ -129,6 +130,7 @@ int getSimulationTurnsCount(const StartInfo * startInfo)
+ 
+ void CBattleAI::activeStack(const BattleID & battleID, const CStack * stack )
+ {
++	TinyVCMISpan span("battle.ai");
+ 	LOG_TRACE_PARAMS(logAi, "stack: %s", stack->nodeName());
+ 
+ 	auto timeElapsed = [](std::chrono::time_point<std::chrono::high_resolution_clock> start) -> uint64_t
+diff --git a/AI/Nullkiller2/AIGateway.cpp b/AI/Nullkiller2/AIGateway.cpp
+index 05c8daa..30872c9 100644
+--- a/AI/Nullkiller2/AIGateway.cpp
++++ b/AI/Nullkiller2/AIGateway.cpp
+@@ -8,6 +8,7 @@
+  *
+  */
+ #include "StdInc.h"
++#include <tinyvcmi_phase.h>
+ 
+ #include "../../lib/AsyncRunner.h"
+ #include "../../lib/UnlockGuard.h"
+@@ -777,7 +778,11 @@ void AIGateway::makeTurn()
+ 		memorizeRevisitableObjs(nullkiller->memory, playerID, cc);
+ 
+ 		const auto start = std::chrono::high_resolution_clock::now();
+-		nullkiller->makeTurn();
++		{
++			TinyVCMISpan span("ai.turn");
++			TinyVCMIEvent event;
++			nullkiller->makeTurn();
++		}
+ 		const auto timeElapsedMs = timeElapsed(start);
+ 		if(timeElapsedMs > 5000)
+ 			logAi->warn("PERFORMANCE: NK2 makeTurn took %ld ms", timeElapsedMs);
+diff --git a/AI/Nullkiller2/Engine/Nullkiller.cpp b/AI/Nullkiller2/Engine/Nullkiller.cpp
+index 13a97dc..c75abc4 100644
+--- a/AI/Nullkiller2/Engine/Nullkiller.cpp
++++ b/AI/Nullkiller2/Engine/Nullkiller.cpp
+@@ -8,6 +8,7 @@
+ *
+ */
+ #include "StdInc.h"
++#include <tinyvcmi_phase.h>
+ #include "Nullkiller.h"
+ 
+ #include "../../../lib/CPlayerState.h"
+@@ -224,7 +225,11 @@ void Nullkiller::decompose(Goals::TGoalVec & results, const Goals::TSubgoal& beh
+ 	makingTurnInterruption.interruptionPoint();
+ 	logAi->debug("Decomposing behavior %s", behavior->toString());
+ 	const auto start = std::chrono::high_resolution_clock::now();
+-	decomposer->decompose(results, behavior, decompositionMaxDepth);
++	{
++		const auto & b = *behavior;
++		TinyVCMISpan span(typeid(b).name());
++		decomposer->decompose(results, behavior, decompositionMaxDepth);
++	}
+ 
+ 	makingTurnInterruption.interruptionPoint();
+ 	logAi->debug("Decomposing behavior %s done in %ld", behavior->toString(), timeElapsed(start));
+@@ -255,6 +260,7 @@ void Nullkiller::invalidatePathfinderData()
+ 
+ void Nullkiller::updateState()
+ {
++	TinyVCMISpan span("ai.updateState");
+ 	const auto start = std::chrono::high_resolution_clock::now();
+ 	auto startMethod = start;
+ 	std::map<std::string, uint64_t> methodToElapsedMs = {};
+@@ -267,7 +273,10 @@ void Nullkiller::updateState()
+ 	setTargetObject(-1);
+ 	decomposer->reset();
+ 
+-	buildAnalyzer->update();
++	{
++		TinyVCMISpan span("ai.build");
++		buildAnalyzer->update();
++	}
+ 	methodToElapsedMs.emplace("buildAnalyzer->update", timeElapsed(startMethod));
+ 
+ 	if(!pathfinderInvalidated && dangerHitMap->isHitMapUpToDate() && dangerHitMap->isTileOwnersUpToDate())
+@@ -278,10 +287,16 @@ void Nullkiller::updateState()
+ 		memory->removeInvisibleOrDeletedObjects(*cc);
+ 		methodToElapsedMs.emplace("memory->removeInvisibleOrDeletedObjects(*cc)", timeElapsed(startMethod));
+ 		startMethod = std::chrono::high_resolution_clock::now();
+-		dangerHitMap->updateHitMap();
++		{
++			TinyVCMISpan span("ai.hitmap");
++			dangerHitMap->updateHitMap();
++		}
+ 		methodToElapsedMs.emplace("dangerHitMap->updateHitMap()", timeElapsed(startMethod));
+ 		startMethod = std::chrono::high_resolution_clock::now();
+-		dangerHitMap->calculateTileOwners();
++		{
++			TinyVCMISpan span("ai.owners");
++			dangerHitMap->calculateTileOwners();
++		}
+ 		methodToElapsedMs.emplace("dangerHitMap->calculateTileOwners()", timeElapsed(startMethod));
+ 
+ 		startMethod = std::chrono::high_resolution_clock::now();
+@@ -304,7 +319,10 @@ void Nullkiller::updateState()
+ 		const auto heroes = getHeroesForPathfinding();
+ 		methodToElapsedMs.emplace("getHeroesForPathfinding()", timeElapsed(startMethod));
+ 		startMethod = std::chrono::high_resolution_clock::now();
+-		pathfinder->updatePaths(heroes, cfg);
++		{
++			TinyVCMISpan span("ai.paths");
++			pathfinder->updatePaths(heroes, cfg);
++		}
+ 		methodToElapsedMs.emplace("pathfinder->updatePaths(heroes, cfg)", timeElapsed(startMethod));
+ 
+ 		if(isObjectGraphAllowed())
+@@ -319,13 +337,19 @@ void Nullkiller::updateState()
+ 
+ 		makingTurnInterruption.interruptionPoint();
+ 		startMethod = std::chrono::high_resolution_clock::now();
+-		objectClusterizer->clusterize();
++		{
++			TinyVCMISpan span("ai.cluster");
++			objectClusterizer->clusterize();
++		}
+ 		methodToElapsedMs.emplace("objectClusterizer->clusterize()", timeElapsed(startMethod));
+ 		pathfinderInvalidated = false;
+ 	}
+ 
+ 	startMethod = std::chrono::high_resolution_clock::now();
+-	armyManager->update();
++	{
++		TinyVCMISpan span("ai.army");
++		armyManager->update();
++	}
+ 	methodToElapsedMs.emplace("armyManager->update()", timeElapsed(startMethod));
+ 
+ 	if(const auto timeElapsedMs = timeElapsed(start); timeElapsedMs > 250)
+@@ -418,6 +442,7 @@ void Nullkiller::makeTurn()
+ 		for(int prio = PriorityEvaluator::PriorityTier::INSTAKILL; prio <= PriorityEvaluator::PriorityTier::MAX_PRIORITY_TIER; ++prio)
+ 		{
+ 			prioOfTask = prio;
++			TinyVCMISpan span("ai.plan");
+ 			selectedTasks = buildPlanAndFilter(tasks, prio);
+ 			if (!selectedTasks.empty() || settings->isUseFuzzy())
+ 			{
+@@ -612,6 +637,7 @@ HeroRole Nullkiller::getTaskRole(const Goals::TTask & task) const
+ 
+ bool Nullkiller::executeTask(const Goals::TTask & task) const
+ {
++	TinyVCMISpan span("ai.execute");
+ 	auto start = std::chrono::high_resolution_clock::now();
+ 	std::string taskDescr = task->toString();
+ 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index 2aee250..59be751 100644
 --- a/CMakeLists.txt
@@ -34,10 +193,26 @@ index ade9050..55563cc 100644
  #  error "This platform isn't supported"
  #endif
 diff --git a/client/CPlayerInterface.cpp b/client/CPlayerInterface.cpp
-index 81f2505..fffe9ba 100644
+index 81f2505..29ae001 100644
 --- a/client/CPlayerInterface.cpp
 +++ b/client/CPlayerInterface.cpp
-@@ -1362,6 +1362,11 @@ void CPlayerInterface::objectPropertyChanged(const SetObjectProperty * sop)
+@@ -8,6 +8,7 @@
+  *
+  */
+ #include "StdInc.h"
++#include <tinyvcmi_phase.h>
+ #include "CPlayerInterface.h"
+ 
+ #include <vcmi/Artifact.h>
+@@ -249,6 +250,7 @@ void CPlayerInterface::playerStartsTurn(PlayerColor player)
+ 
+ void CPlayerInterface::performAutosave()
+ {
++	TinyVCMISpan span("autosave");
+ 	int frequency = static_cast<int>(settings["general"]["saveFrequency"].Integer());
+ 	if(frequency > 0 && cb->getDate() % frequency == 0)
+ 	{
+@@ -1362,6 +1364,11 @@ void CPlayerInterface::objectPropertyChanged(const SetObjectProperty * sop)
  
  void CPlayerInterface::initializeHeroTownList()
  {
@@ -63,7 +238,7 @@ index 3a6928a..d3b9447 100644
  	serverRunner.reset(new ServerThreadRunner());
  #else
 diff --git a/client/Client.cpp b/client/Client.cpp
-index adad66c..e244e51 100644
+index adad66c..23b2c73 100644
 --- a/client/Client.cpp
 +++ b/client/Client.cpp
 @@ -8,6 +8,7 @@
@@ -87,6 +262,14 @@ index adad66c..e244e51 100644
  		std::unique_lock lock(CGameState::mutex);
  		gameState().apply(pack);
  	}
+@@ -386,6 +389,7 @@ int CClient::sendRequest(const CPackForServer & request, PlayerColor player, boo
+ 	{
+ 		logGlobal->trace("We'll wait till request %d is answered.\n", requestID);
+ 		auto gsUnlocker = vstd::makeUnlockSharedGuard(CGameState::mutex);
++		TinyVCMISpan span("req.wait");
+ 		waitingRequest.waitWhileContains(requestID);
+ 	}
+ 
 diff --git a/client/GameEngine.cpp b/client/GameEngine.cpp
 index ba059b1..3cab6de 100644
 --- a/client/GameEngine.cpp

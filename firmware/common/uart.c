@@ -13,6 +13,9 @@
 static uint32_t last_start;
 #endif
 
+/* Nonzero while the text sent so far stops short of a line's end (uart.h). */
+int tv_uart_line_open;
+
 void tv_put_char(char c)
 {
 	while (!(TV_UART_STATUS & TV_UART_TX_READY))
@@ -21,6 +24,7 @@ void tv_put_char(char c)
 	while (tv_cycles() - last_start < PACE_CYCLES)
 		;
 	last_start = tv_cycles();
+	tv_uart_line_open = c != '\n';
 #endif
 	TV_UART_DATA = (uint8_t)c;
 }

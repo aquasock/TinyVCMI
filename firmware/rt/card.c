@@ -253,12 +253,16 @@ static int request(const char *op, const uint32_t *nums, int n,
 	tv_wait_tx_idle();
 	for (int attempt = 0; attempt < TRIES; attempt++) {
 		rx_clear();
-		/* A retry ends whatever part of the last request arrived, so
-		 * that TinyTang reads this one as a line of its own. */
-		if (attempt) {
+		/* The request must be a line of its own: TinyTang looks for it
+		 * at a line's start.  The text before it may have left one open
+		 * -- VCMI's log sends its colour reset after the newline, and a
+		 * request behind that was printed as text, went unanswered and
+		 * stopped the game for REPLY_WAIT -- and a retry ends whatever
+		 * part of the last request arrived. */
+		if (attempt)
 			stats.retries++;
+		if (attempt || tv_uart_line_open)
 			tv_put_str("\r\n");
-		}
 		tv_put_str("TinyVCMI FILE ");
 		tv_put_str(op);
 		tv_put_char(' ');
@@ -276,6 +280,7 @@ static int request(const char *op, const uint32_t *nums, int n,
 		int got = receive(reply_buf, room);
 		if (got < (int)REPLY_HEADER || le32(reply_buf) != TVF1)
 			continue;
+		tv_uart_line_open = 0;	/* the last byte out was an ACK */
 		int status = (int)le32(reply_buf + 4);
 		*size = le32(reply_buf + 8);
 		*count = le32(reply_buf + 12);

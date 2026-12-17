@@ -44,7 +44,9 @@
 #endif
 /* 1 keeps the heavy frames and named spans and prints them with each window
    (tv_profile.h); printing them stops the program for up to 0.2 s, so the audio
-   underruns of such a run are its own.  The app's makefile sets it. */
+   underruns of such a run are its own.  2 instead adds the spans up by name, as
+   TVSA lines, and lists singly only those of SPAN_LONG_MS.  The app's makefile
+   sets it. */
 #ifndef PROFILE_TIMELINE
 #define PROFILE_TIMELINE 0
 #endif
@@ -138,6 +140,11 @@ static uint16_t heavy_ticks[HEAVY_KEPT][TV_PHASES][KINDS];
 static uint32_t heavy_at[HEAVY_KEPT], heavy_ms[HEAVY_KEPT], heavy_n;
 static struct { const char *name; uint32_t start, ms, own, thread; } spans[SPANS_KEPT];
 static volatile uint32_t spans_n, spans_lost;
+/* PROFILE_TIMELINE=2: the window's spans added up by name (the same pointer). */
+#define SPAN_LONG_MS 1000u
+#define SUMS_KEPT 192u
+static struct { const char *name; uint32_t count, ms, own, max; } sums[SUMS_KEPT];
+static uint32_t sums_n;
 static volatile uint32_t own_ticks[OWN_THREADS];
 
 static void count_phase(void)
@@ -174,12 +181,29 @@ void tv_prof_span_end(const struct tv_prof_span *s, const char *name)
 	if (!PROFILE_TIMELINE || !table)
 		return;
 	uint32_t ms = now_ms() - s->start;
-	if (ms < 2u)
+	if (PROFILE_TIMELINE < 2 && ms < 2u)
 		return;
 	/* the dump, which reads and empties the list, runs in the interrupt */
 	uint32_t was;
 	__asm__ volatile("csrrci %0, mstatus, 8" : "=r"(was));
-	if (spans_n < SPANS_KEPT) {
+	if (PROFILE_TIMELINE > 1) {
+		uint32_t i = 0;
+
+		while (i < sums_n && sums[i].name != name)
+			i++;
+		if (i < SUMS_KEPT) {
+			if (i == sums_n)
+				sums[sums_n++].name = name;
+			sums[i].count++;
+			sums[i].ms += ms;
+			sums[i].own += own_ticks[s->thread % OWN_THREADS] - s->own;
+			if (ms > sums[i].max)
+				sums[i].max = ms;
+		}
+	}
+	if (PROFILE_TIMELINE > 1 && ms < SPAN_LONG_MS) {
+		;	/* only added up */
+	} else if (spans_n < SPANS_KEPT) {
 		spans[spans_n].name = name;
 		spans[spans_n].start = s->start;
 		spans[spans_n].ms = ms;
@@ -198,7 +222,7 @@ void tv_prof_frame(uint32_t ms)
 	uint32_t c = ms >= 60u;
 
 	render_thread = tv_thread_sample ? tv_thread_sample() >> 1 : 0;
-	if (PROFILE_TIMELINE && c && table && heavy_n < HEAVY_KEPT) {
+	if (PROFILE_TIMELINE == 1 && c && table && heavy_n < HEAVY_KEPT) {
 		for (uint32_t p = 0; p < TV_PHASES; p++)
 			for (uint32_t k = 0; k < KINDS; k++)
 				heavy_ticks[heavy_n][p][k] = (uint16_t)frame_ticks[p][k];
@@ -302,6 +326,21 @@ static void dump_timeline(void)
 		tv_put_dec(spans[i].thread);
 		end_line();
 	}
+	for (uint32_t i = 0; i < sums_n; i++) {
+		tv_put_str("TVSA ");
+		tv_put_str(sums[i].name);
+		tv_put_str(" c=");
+		tv_put_dec(sums[i].count);
+		tv_put_str(" n=");
+		tv_put_dec(sums[i].ms);
+		tv_put_str(" own=");
+		tv_put_dec(sums[i].own);
+		tv_put_str(" max=");
+		tv_put_dec(sums[i].max);
+		end_line();
+		sums[i].count = sums[i].ms = sums[i].own = sums[i].max = 0;
+	}
+	sums_n = 0;
 	if (spans_lost) {
 		tv_put_str("TVSP lost=");
 		tv_put_dec(spans_lost);

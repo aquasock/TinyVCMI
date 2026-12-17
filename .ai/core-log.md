@@ -1683,3 +1683,42 @@ Propose to the operator the rest of the walking frame: checking all 380 tiles, 1
 - User Test: PASS
 
 ---
+
+## 54 COMMIT Unreleased 2026-12-17T01:08:16-07:00
+
+#### Coming From:
+
+Unreleased 4726aee
+
+#### Purpose:
+
+Find what makes the computer players' turns take so long, remove the freezes found to cause most of it, and hand the project off.
+
+#### Outcome:
+
+A computer player's turn now averages 9.8 s against 32.2 over the same first 14 turns of the default scenario, and the operator played the build and reported it better. About 70 per cent of a turn had been the whole game stopped for 4 s at a time: TinyTang recognises a file request only at the start of a line, VCMI's log sends its colour reset after the newline, and the mouse poll that followed was printed as text and never answered until it timed out (PROT-008). `firmware/rt/card.c` now ends an open line before a request, using a flag kept in `firmware/common/uart.c`; the boot ROM's image is unchanged. The run before the fix lost 101 requests and the run after it none in 33 turns over 11 days, with no fault, and its first turn began 48 s sooner because loading lost requests too. What remains of a turn is about 80 per cent AI computation and it grows, from 9.4 s a turn in days 1 to 5 to 13.9 in days 6 to 11 (VCMI-006); this corrects the agent's first reading, from days 1 to 4 alone, that the AI's thinking was only 1.6 s of a turn. The screen still shows about 2 frames a second during these turns. The profiler gained `PROFILE_TIMELINE=2`, which adds named spans up by name, VCMI gained spans for each stage of the AI's turn, its requests, battle decisions and the autosave, the driver's input script gained a second route that stops once the game has started, and `tools/profile_turns.py` reads a run. The measuring program was built with `TV_INPUT_SCRIPT=2 SDL_MARCH=rv32imfdc_zicsr_zifencei tools/build_sdl2.sh "$PWD/build/sdl-ai"`, the three companion libraries linked into that folder from `build/sdl-fpu`, then `make -C firmware/apps/vcmi SDL_DIR=$PWD/build/sdl-ai VCMI_ARGS="--nointro --autoSkip" PROFILE_HZ=1000 PROFILE_MS=10000 PROFILE_HOTSPOTS=0 PROFILE_TIMELINE=2 BUILD=$PWD/build/firmware/apps/vcmi-prof`, where `--autoSkip` ends the human's turns. A planned hotspot run was not made, since the freezes explained most of the time. The deployed program is `build/rebuild-20261216/vcmi-line.elf`, 22,996,220 bytes, SHA-256 `2bdcff38...`, built with the Makefile's defaults and no profiler, on `tinyvcmi-pal8-s8.bin`. The operator was asked whether battles are smoother and whether turns get worse late in a game and did not answer those separately, so both are unconfirmed. The VCMI patch matches the tree and applies to the pristine release. The core-syntax audit found `.ai/core.md` unchanged, this entry's header, six sections in order, single-sentence Purpose, prose and Status values conforming, and every YAML block of `.ai/core-reference.md` parsing with unique record IDs.
+
+#### Next Steps:
+
+For an agent picking this up, the Tang holds the accepted build and nothing is pending on the board. The operator's main worry is whether the AE350 is fast enough for the computer players, so look inside the two largest costs first, after proposing it: rebuild the measuring program above with `PROFILE_HOTSPOTS=1 PROFILE_PHASE=-2 PROFILE_TIMELINE=0 PROFILE_MS=30000`, whose samples carry 32 in the tag while an AI's turn runs, and read which functions `ObjectClusterizer::clusterize` and BattleAI's decisions spend their time in; allocation, copied containers and repeated bonus lookups are what walking turned out to be. Letting the AI yield now and then would bring the screen back during its turns and is separate. The operator also asked about https://github.com/sushi-shi/homm3-decomp, a reconstruction of the original game in C++: it would replace VCMI and not speed it up, its README says it does not yet produce a playable game, and its CC0 mark probably does not cover the game's own code, so it must stay out of this repository unless the operator decides otherwise; the agent suggested compiling its AI for the AE350 as a first test only if VCMI stays too slow, and the operator has not decided. Still open from entry 53: checking and drawing map tiles while a hero walks, 15 to 45 and 15 to 48 ms a frame, loading the hoofbeats and ambient sounds before the map is shown, and the hero panel's updates after battles and recruiting, unconfirmed. Still open from entry 52: a shippable RTL with R32 off by default and the systematic -0.01 ns audio hold. Two traps: `tools/build_vcmi.sh` resets the VCMI tree to the patch, so run it with `save-patch` first after any edit, and a test program is about 880 MB, so keep them on this drive and not in `/tmp`, which has a quota.
+
+#### Files Modified:
+
+- firmware/apps/vcmi/Makefile
+- firmware/common/uart.c
+- firmware/common/uart.h
+- firmware/rt/card.c
+- firmware/rt/include/tv_profile.h
+- firmware/rt/profile.c
+- firmware/sdl/SDL_tinyvcmivideo.c
+- firmware/vcmi/tinyvcmi_phase.h
+- firmware/vcmi/vcmi-1.7.5-ae350.patch
+- tools/profile_turns.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

@@ -219,6 +219,8 @@ static const struct script_step_t input_script[] = {
 	{ -138, 483, 0, 100 },	/* move onto its button at 733,615 */
 	{ 0, 0, 1, 100 },	/* third click, which starts the scenario */
 	{ 0, 0, 0, 60000 },	/* and give the map a minute to come up */
+#if TV_INPUT_SCRIPT != 2	/* 2 stops here: --autoSkip ends the player's turns,
+				   so the computer players' are what runs */
 	{ -86, -140, 0, 100 },	/* onto the map's own button at 647,475 */
 	{ 0, 0, 1, 100 },	/* click: this is what starts the animations */
 	{ 0, 0, 0, 30000 },	/* let the map settle before touching it */
@@ -242,6 +244,7 @@ static const struct script_step_t input_script[] = {
 	{ 800, 0, 0, 12000 },	/* the right edge, which pans the map */
 	{ -800, 0, 0, 12000 },	/* back along it from the left edge */
 	{ 400, 0, 0, 30000 },	/* and a still map again */
+#endif
 	{ 0, 0, 0, 0 },		/* script over */
 };
 static int script_at;

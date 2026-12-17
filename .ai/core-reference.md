@@ -135,12 +135,14 @@ Topic IDs are the `record_id` prefix. An entry reserves a namespace; it does not
 | How does a TinyVCMI program read files from the SD card, and how fast? | PROT | PROT-005 |
 | Why can bytes from the core be lost on the BL616, and what guards a file request? | PROT | PROT-006 |
 | How fast can the core link run, and what limits its rate? | PROT | PROT-007 |
+| Why must a program's file request start a line, and what does a lost one cost? | PROT | PROT-008 |
 | Which VCMI revision did the MiSTer port use? | VCMI | VCMI-001 |
 | How much memory did that port consume? | VCMI | VCMI-002 |
 | Why is 64 MiB not yet a qualified VCMI capacity? | VCMI | VCMI-002 |
 | Does a single-player VCMI session need sockets or a TCP stack? | VCMI | VCMI-003 |
 | How does VCMI get a drawn frame to the screen? | VCMI | VCMI-004 |
 | What does VCMI 1.7.5 demand of the AE350 runtime? | VCMI | VCMI-005 |
+| Where does the time of a computer player's turn go? | VCMI | VCMI-006 |
 | Which open-flow gaps block DDR3 today? | TOOL | TOOL-001 |
 | Which required DDR3 PHY primitives are currently placeable? | TOOL | TOOL-002 |
 | What has been measured for the GW5AST DDRDLL? | TOOL | TOOL-003 |
@@ -274,11 +276,13 @@ PROT-004: "In 2-wire mode TinyTang tangloads the card's tinyvcmi.bin (seed 8 of 
 PROT-005: "TinyTang 44353b6's card file service answers TinyVCMI FILE READ, STAT and LIST lines with a TVF1 header and data in the TNL1 protocol; card_test read H3bitmap.lod's table and entries byte-exact and its first MiB at 240 KB/s, 121 ms from the cache"
 PROT-006: "The desk layer's emulator ran with interrupts off, overflowing UART1's receive FIFO (taken as 32 bytes) at 2 Mbaud and losing the A25's bytes; 44353b6 holds the scheduler instead, counts overflows and refuses a damaged file request; at 5 Mbaud about one request in 130 still overflowed until the A25 spaced its bytes 10 us apart, after which 2,400 requests lost none"
 PROT-007: "The core's bus clock must be at least eight times the link's baud rate, a precondition on the core image; at TinyVCMI's 75 MHz bus_clk that makes 5 Mbaud (15x) the ceiling, since 10 Mbaud is 7.5x and needs bus_clk at or above 80 MHz, and the 10 Mbaud image loaded on 2026-11-28 delivered nothing"
+PROT-008: "TinyTang takes a file request only at the start of a line; VCMI's log sends its colour reset after the newline, so a request behind it went unanswered and stopped the whole game for 4 s, 101 times in a run of AI turns, until card.c ended an open line first"
 VCMI-001: "MiSTer-VCMI pins VCMI 1.7.5 at commit 6901839ae9760dfcd1d5ff2c4aa4ef6968fee752"
 VCMI-002: "The MiSTer port measured roughly 100-115 MB resident at 800x600, so 64 MiB is not a qualified full-engine target"
 VCMI-003: "Single-player VCMI 1.7.5 runs the client and local server over an in-memory InternalConnection; TCP exists only for multiplayer, and boost::asio::io_context is the event loop"
 VCMI-004: "VCMI draws into a streaming ARGB8888 texture through a persistent screen surface that aliases its pixels and is updated in place, and presents with RenderCopy and RenderPresent; TinyVCMI makes that texture the shown page so the copy is skipped, 183.4 to 57.1 ms for a full redraw and 3.05 ms for a small update"
 VCMI-005: "VCMI 1.7.5 uses 14 std::thread sites in 13 files, oneTBB in 26, boost::filesystem in 92, 260 distinct SDL_ symbols, and double or float in most of client and lib; Boost.Locale and Boost.DateTime appear in one file each"
+VCMI-006: "With lost requests gone a Nullkiller2 turn averages 11.8 s over days 1 to 11, about 80 per cent of it AI computation on the A25: planning grows from 1 to 3 s a turn to 4 to 15, object clustering about 40 per cent of it, and BattleAI takes 0.4 s a decision and up to 10.8"
 TOOL-001: "The current open flow supports the AE350 and SDR SDRAM design but not the complete Gowin DDR3 PHY/controller netlist"
 TOOL-002: "Yosys declares all required PHY cells; the GW5AST backend places and routes static IODELAY, CLKDIV, the bottom-left DDRDLL with LOCK, and the DQS, OSER8_MEM and IDES8_MEM of all four lanes, and all of them pack to the vendor's fuses, but only in-process because the DDR3-bank guard refuses any image with a bank 6/7 pad"
 TOOL-003: "DDRDLL is a two-cell macro: ports in the column-1 tile, configuration fuses in the corner, LOCK on a dedicated row-99 escape now modelled as a fuse-free node, CLKIN from CLK0 (feature 5) or HCLK lane n (features 21 and 4-n); open flow covers the bottom-left master only"
@@ -357,7 +361,7 @@ TOOL-075: "Only PLL_L[0] and PLL_R[0] CLKOUT0 route globally, of all twelve site
 TOOL-076: "The xPack toolchain is single-threaded; GCC 15.2.0 rebuilt with POSIX threads on a private newlib sysroot, over firmware/rt/pthread.c's cooperative threads, runs every C++ thread facility VCMI uses on the A25; crtbegin.o must precede every object for the unwinder"
 TOOL-077: "zlib, minizip-ng, libsquish, Boost 1.90 (without Locale) and oneTBB 2022.3 build and run on the A25 with the threaded toolchain, given firmware/rt's POSIX supplements, a forced Boost platform, atomics declared always lock-free (true on one hart) and a four-place oneTBB patch"
 TOOL-079: "VCMI on the A25 waits on the card while loading (86%) and in the AI's first turns (95%), spends its drawing in SDL blits (battle 16 fps, 57% Blit1to4), and its AI computation is under 0.2%; profiled at 1 kHz from the PLMT timer"
-TOOL-080: "Keyed by path with STATs kept and 384 MiB of blocks, the card cache cut VCMI's start and first map from 253 MB to 28 MB and 734 s to 153 s; the AI's turns, about a minute each, are now bound by drawing (card 6%, AI 3%)"
+TOOL-080: "Keyed by path with STATs kept and 384 MiB of blocks, the card cache cut VCMI's start and first map from 253 MB to 28 MB and 734 s to 153 s; the AI's turns, about a minute each, are now bound by drawing (card 6%, AI 3%); superseded for the turns by VCMI-006"
 TOOL-078: "VCMI 1.7.5 builds static with MiSTer's options and reaches its main menu on HDMI in about 12 minutes, given int32_t as int in the toolchain, its own code-page converter and event loop, /card and /ram directories, video-only SDL and 8 MiB thread stacks"
 TOOL-031: "LiteDRAM's control layer alone generates, synthesises and places in the open flow at ~1% of the LUTs, with none of TOOL-025's three gaps"
 TOOL-030: "Closed-page scatter READs do not reach the read capture in the open or the vendor build of the same RTL; no cadence, gate position or shared RCLKSEL recovers them, and failing READs return other rows' patterns"
@@ -811,6 +815,19 @@ PROV-001: "Reuse source and interface ideas with their original license boundari
     - "TinyVCMI fpga/ae350_ddr3/ae350_sys.sv (UART_DIV2, which sets a bit to UART_DIV2/2 bus clocks), fpga/ae350_ddr3/open.sdc (bus_clk at 13.333 ns); core-log entry 55"
   verification: "The eight-times rule is SOURCED from Tang-PSX's measurements via TinyNES's PSX-006, and the arithmetic was checked against this project's own numbers: 75 MHz against 5 Mbaud is 15x and against 10 Mbaud is 7.5x. The 10 Mbaud exclusion was confirmed on the board on 2026-11-28, when the UART_DIV2 = 15 image (build/ae350/u1/s3) was loaded and answered neither text nor register reads, while the same board and the same session answered at 5 Mbaud with 483 KB/s on card_test. The rule was not independently measured by sweeping bus_clk, so the boundary is the cited one and not this project's own sweep."
 
+- record_id: PROT-008
+  topic_id: PROT
+  title: "A file request that does not start a line is printed as text and never answered"
+  status: VERIFIED
+  verified_date: 2026-12-17
+  statement: "TinyTang's ae350run collects the program's text a line at a time and looks for TinyVCMI FILE at the start of the line (ae350_text and the request parser in ports/bl616/tang_fpga_uart.c). VCMI's console log (lib/logging/CLogger.cpp, CConsoleHandler.cpp) writes its colour reset, ESC [0m, after the newline, so any request sent next began ESC [0mTinyVCMI FILE and was printed on the console instead of answered. card.c then waited REPLY_WAIT, 4 s, with the threads cooperative and so the whole game stopped, and its retry, which begins with a line end, succeeded. In a run of 14 computer players' turns 101 requests were lost, all 101 behind a colour reset, most of them INPUT, the mouse poll of each frame; every profiled run before it lost 12 or 13 while loading, and builds without the profiler did too. On a map with nothing logged thousands of polls lost none."
+  consequence: "firmware/common/uart.c keeps tv_uart_line_open, set by every byte that is not a newline, and card.c's request ends an open line before its first attempt and clears the flag after a good reply, whose last byte out is an acknowledgement. With it a run of 33 turns lost nothing and retried nothing, and the first turn began 48 s sooner. A request line seen on ae350run's console is always a lost one, since TinyTang does not echo INPUT and answers the rest. The flag is kept only in paced programs (TV_UART_PACE_NS, every rt.mk program by default); the boot ROM's image did not change."
+  sources:
+    - "TinyVCMI firmware/rt/card.c (request, receive, REPLY_WAIT), firmware/common/uart.c and uart.h (tv_uart_line_open)"
+    - "TinyTang ports/bl616/tang_fpga_uart.c (ae350_text, the TinyVCMI FILE parser)"
+    - "VCMI 1.7.5 lib/CConsoleHandler.cpp (the colour codes)"
+  verification: "Measured on the board on 2026-12-17 (core-log entry 54) in build/runs/vcmi-aiturn-before.log and vcmi-aifix.log, not committed, with tools/profile_turns.py; the request lines on the console equalled the retry count of the last window in every log compared, allowing for those after it."
+
 - record_id: VCMI-001
   topic_id: VCMI
   title: "MiSTer-VCMI source baseline"
@@ -870,6 +887,18 @@ PROV-001: "Reuse source and interface ideas with their original license boundari
     - "MiSTer-VCMI commit 76e1e1c, scripts/env.sh (dependency versions) and scripts/build-vcmi.sh (CMake options)"
     - "MiSTer-VCMI commit 76e1e1c, README.md: Performance (30 fps menus, 43 to 59 fps on the map at 800x600)"
   verification: "Counted on 2026-11-25 against the pinned tree, whose VCMI commit 6901839e matches VCMI-001. The counts are file and symbol counts, not call-path analysis; the thread sites that a single-player run actually starts were read individually."
+
+- record_id: VCMI-006
+  topic_id: VCMI
+  title: "A computer player's turn is now mostly AI computation, and it grows with the game"
+  status: VERIFIED
+  verified_date: 2026-12-17
+  statement: "On the default New Game scenario, one human whose turns were skipped against three Nullkiller2 players, with PROFILE_TIMELINE=2 and the hotspot table off, the first 14 turns averaged 32.2 s before PROT-008's fix and 9.8 s after it. The 33 turns of days 1 to 11 averaged 11.8 s: 9.4 in days 1 to 5 and 13.9 in days 6 to 11, the longest 33.8. Of their 377 s, the AI's turn threads worked 182 s and BattleAI 125 s (301 decisions, 0.41 s each, the longest 10.8 s). Of the planning, ObjectClusterizer::clusterize was 74 s in 154 calls, ExplorationBehavior 37, buildPlanAndFilter 21, calculateTileOwners 16 and the pathfinder 16. A turn's planning was 1.1 to 2.9 s in the first three days and 4 to 15 from the seventh. The screen presented about 2 frames a second meanwhile, since the threads are cooperative and the AI yields only where it waits."
+  consequence: "The card and the drawing are no longer what a turn costs, against TOOL-079 and TOOL-080, which watched two days of spectated turns. What is left is the A25's own work, most of it in two places not yet looked inside: the object clusterer and the battle evaluator. A fabric pathfinder would remove at most the 16 s of 377 the pathfinder took. MiSTer-VCMI reports 4 to 8 s a turn."
+  sources:
+    - "TinyVCMI firmware/vcmi/vcmi-1.7.5-ae350.patch (the TinyVCMISpan timers in Nullkiller.cpp, AIGateway.cpp, BattleAI.cpp and Client.cpp), firmware/rt/profile.c (PROFILE_TIMELINE=2, the TVSA lines), tools/profile_turns.py"
+    - "VCMI 1.7.5 AI/Nullkiller2/Engine/Nullkiller.cpp (makeTurn, updateState), Analyzers/ObjectClusterizer.cpp, AI/BattleAI/BattleAI.cpp"
+  verification: "Measured on the board on 2026-12-17 (core-log entry 54), one run before and one after the fix on tinyvcmi-pal8-s8.bin. The AI's choices are not the same from run to run, so single turns do not compare. Not measured: which functions the time goes to, a game the human plays, other maps and difficulties, and days after the eleventh."
 
 - record_id: TOOL-001
   topic_id: TOOL

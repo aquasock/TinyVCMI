@@ -41,6 +41,7 @@ PROFILE_HOTSPOTS ?= 1
 PROFILE_PHASE ?= -1
 # PROFILE_TIMELINE=1 adds each slow frame and named span of work, for following one
 # event such as a hero's step; its printing stops the game, so not for judging sound.
+# 2 adds the spans up by name, for something long such as an AI's turn.
 PROFILE_TIMELINE ?= 0
 PROFILE_MS  ?= 60000
 VIDEO_CHECK ?= 0

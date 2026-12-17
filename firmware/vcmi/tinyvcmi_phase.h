@@ -8,7 +8,7 @@
 #include <cstdint>
 
 extern "C" volatile uint32_t tv_prof_phase;
-extern "C" volatile uint32_t tv_prof_event;	// nonzero while a hero walks
+extern "C" volatile uint32_t tv_prof_event;	// nonzero while a hero walks or an AI takes its turn
 extern "C" volatile uint32_t tv_prof_tiles[4];	// tiles checked, changed, of those kept ones used, and of those wrong
 
 // Keep in step with TV_PHASE_* in tv_profile.h.
@@ -45,4 +45,14 @@ public:
 	~TinyVCMISpan() { tv_prof_span_end(&data, name); }
 	TinyVCMISpan(const TinyVCMISpan &) = delete;
 	TinyVCMISpan & operator=(const TinyVCMISpan &) = delete;
+};
+
+// Sets tv_prof_event for its scope, to tag the profiler's samples.
+class TinyVCMIEvent
+{
+public:
+	TinyVCMIEvent() { tv_prof_event = tv_prof_event + 1; }
+	~TinyVCMIEvent() { tv_prof_event = tv_prof_event - 1; }
+	TinyVCMIEvent(const TinyVCMIEvent &) = delete;
+	TinyVCMIEvent & operator=(const TinyVCMIEvent &) = delete;
 };
