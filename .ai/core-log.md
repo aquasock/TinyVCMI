@@ -1572,3 +1572,40 @@ None.
 - User Test: PASS
 
 ---
+
+## 51 COMMIT Unreleased 2026-12-16T20:10:49-07:00
+
+#### Coming From:
+
+Unreleased 9fe610c
+
+#### Purpose:
+
+Find where a still adventure map's frame time goes, and whether the time the profiler showed in thread switching is lost or spare, before changing how the map is drawn.
+
+#### Outcome:
+
+The frame rate is bound by redrawing animated map tiles, not by waiting and not by the fabric. The operator asked for frame rate ahead of entry 50's proposed animation stagger and approved this diagnostic run. The profiler now bins every tick by the render thread's phase, by whether the running thread is working or polling a wait, and by light and heavy frames, and prints them as `TVFR` lines that `tools/profile_frames.py` reduces to milliseconds a frame; VCMI and the video driver name their phases through `tv_prof_phase`, `PROFILE_PHASE` limits the hotspot table to one phase, and sleeps and joins now count as waits. VCMI was built against a separate `build/sdl-prof` SDL with `TV_INPUT_SCRIPT=1`, so both runs reached the same still map unattended on `tinyvcmi-pal8-s8.bin`, which trained at error 0 with lanes locked 1111 each time. With the hotspot table off the map ran at 17.1 frames a second over nine windows (`build/runs/vcmi-prof1.log`), alternating 33.3 ms frames, held by the present's 30 frames-a-second floor, with 83.6 ms frames, of which 42.0 ms draws about 39 changed tiles at 1.08 ms each. Nothing useful ran for 27 per cent of the time, but 16.2 ms of each light frame's idle time is the cap's, leaving 14.8 ms in a heavy frame on the blitter and the page flip. Sampling the tile drawing alone (`build/runs/vcmi-prof3.log`) put 41 per cent of it in pixel loops and their colour tables and the rest in lookups, dimension queries, palette swaps and reference counts. The run also found a fault: `TINYVCMI_ANIM_STEP_MS` adds a fixed 90 ms of animation a present, chosen when the map ran at 10.4 presents a second, so at 17.1 the map animates 1.54 times too fast and redraws its tiles that much too often. Entry 50's stagger is superseded: it would have evened the frames without making them cheaper, and the tile checksum reads only the first animated object on a tile, so two objects in different halves would have shown a seam. No fault or trap appeared in either run. One power cycle left USB disconnected because the relay's last step did not complete, and a second cleared it; the operator's `vcmi-pan8.elf` was then put back and was running when the console reader stopped. The normal `build/sdl-fpu` library was not rebuilt with the changed driver. VIDEO-008 records the measurement. The VCMI patch matches the tree and applies to the pristine release, and `blit_test` builds with the changed runtime. The core-syntax audit found `.ai/core.md` unchanged, this entry's header, six sections in order, single-sentence Purpose, prose and Status values conforming, and every YAML block of `.ai/core-reference.md` parsing with unique record IDs.
+
+#### Next Steps:
+
+With the operator's approval, advance the map's animation by elapsed time instead of 90 ms a present, which by arithmetic on this view gives one heavy frame in about four and near 22 frames a second, and keep finished tiles for each animation frame in the DDR3 so that a repeated frame is a copy instead of a redraw, under a key that covers every animated object on the tile and is dropped when the tile's contents change. Measure both against this entry's `TVFR` figures on the same scripted route, watching for stale or wrong tiles, then have the operator play it and answer entry 50's open questions on 8-pixel steps, misplaced tiles and clicks. The present's 30 frames-a-second floor stays the ceiling. Making the RTL shippable with R32 off by default, and the systematic -0.01 ns audio hold, stay open.
+
+#### Files Modified:
+
+- firmware/apps/vcmi/Makefile
+- firmware/rt/include/tv_profile.h
+- firmware/rt/profile.c
+- firmware/rt/pthread.c
+- firmware/sdl/SDL_tinyvcmivideo.c
+- firmware/vcmi/tinyvcmi_phase.h
+- firmware/vcmi/vcmi-1.7.5-ae350.patch
+- tools/profile_frames.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: N/A
+
+---

@@ -31,6 +31,9 @@ PROFILE_HZ  ?= 0
 # UART transmit every window -- a visible hitch.  With it off a window costs
 # 8.9 ms, so diagnostics can be left on while playing.
 PROFILE_HOTSPOTS ?= 1
+# PROFILE_PHASE=3 samples only one phase of the frame, here the map's tile
+# drawing (TV_PHASE_* in firmware/rt/include/tv_profile.h); -1 samples all.
+PROFILE_PHASE ?= -1
 PROFILE_MS  ?= 60000
 VIDEO_CHECK ?= 0
 SURFACE_BLIT ?= 1
@@ -39,7 +42,8 @@ MAP_SNAP    ?= 8
 CPPFLAGS    += -DTV_VCMI_ARGS='"$(VCMI_ARGS)"' -DTV_PROFILE_HZ=$(PROFILE_HZ) \
                -DTV_PROFILE_MS=$(PROFILE_MS) -DTV_VIDEO_CHECK=$(VIDEO_CHECK) \
                -DTV_SURFACE_BLIT=$(SURFACE_BLIT) -DTV_PAL8_BLIT=$(PAL8_BLIT) \
-               -DPROFILE_HOTSPOTS=$(PROFILE_HOTSPOTS) -DTV_MAP_SNAP=$(MAP_SNAP)
+               -DPROFILE_HOTSPOTS=$(PROFILE_HOTSPOTS) \
+               -DPROFILE_PHASE=$(PROFILE_PHASE) -DTV_MAP_SNAP=$(MAP_SNAP)
 
 app_dir := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 TOP     := $(abspath $(app_dir)/../../..)
@@ -79,7 +83,7 @@ $(BUILD)/$(APP).elf: $(VCMI_LIBS) $(DEP_LIBS)
 # and links it, silently.  profile.c reads PROFILE_HOTSPOTS itself, and without
 # it here a hotspot build kept a profile.c.o compiled with sampling off and
 # reported samples=0 (core-log entry 47).
-OPTS_STAMP := $(BUILD)/obj/options-$(shell echo '$(VCMI_ARGS) $(PROFILE_HZ) $(PROFILE_MS) $(VIDEO_CHECK) $(SURFACE_BLIT) $(PAL8_BLIT) $(PROFILE_HOTSPOTS) $(MAP_SNAP)' | md5sum | cut -c1-12)
+OPTS_STAMP := $(BUILD)/obj/options-$(shell echo '$(VCMI_ARGS) $(PROFILE_HZ) $(PROFILE_MS) $(VIDEO_CHECK) $(SURFACE_BLIT) $(PAL8_BLIT) $(PROFILE_HOTSPOTS) $(PROFILE_PHASE) $(MAP_SNAP)' | md5sum | cut -c1-12)
 $(OPTS_STAMP):
 	@mkdir -p $(dir $@)
 	@rm -f $(BUILD)/obj/options-*

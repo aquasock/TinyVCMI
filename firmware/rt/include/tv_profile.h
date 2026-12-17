@@ -9,6 +9,8 @@
  *   TinyVCMI PROF BEGIN w=<window> ...
  *   TVP <pc>:<ra>:<count> ...      (hex, up to ten pairs a line)
  *   TVPH p=<buckets> mean=.. max=.. in=.. inmax=..   (present cadence)
+ *   TVFR <class> n=<frames> tiles=<checked>/<redrawn> <phase>=a/b/c/d ...
+ *                                  (where a frame's time goes, below)
  *   TVAUF min=<level> now=<level> under=<n> frames=<n> drops=<n>
  *                                  (the audio FIFO, when the image has one:
  *                                  lowest level a tick saw, the level now,
@@ -41,6 +43,31 @@ void tv_profile_stop(void);
 /* Nonzero while the UART must not be written by anything but its owner:
  * the card layer's request and reply. */
 extern volatile int tv_rt_quiet;
+
+/* Where each frame's time goes.  The render thread names its phase in
+   tv_prof_phase; every tick is counted under that phase as one of four kinds:
+   a, the render thread working; b, the render thread waiting; c, another
+   thread working while the render thread waits; d, another thread only polling
+   its own wait.  b + d is the time nothing useful ran.  At each present the
+   frame's ticks go to the light class (L, under 60 ms since the last) or the
+   heavy one (H), and each window prints and clears both as TVFR lines.  Ticks
+   are 1 / hz seconds, so at 1,000 Hz a count over n is milliseconds a frame. */
+#define TV_PHASE_OTHER       0u
+#define TV_PHASE_EVENTS      1u
+#define TV_PHASE_TILE_CHECK  2u
+#define TV_PHASE_TILE_DRAW   3u
+#define TV_PHASE_MAP_COPY    4u
+#define TV_PHASE_REDRAW      5u
+#define TV_PHASE_SCREEN_COPY 6u
+#define TV_PHASE_CACHE       7u	/* the driver's whole D-cache write-back */
+#define TV_PHASE_FLOOR       8u	/* from here up the render thread waits */
+#define TV_PHASE_FLIP        9u
+#define TV_PHASE_ENGINE      10u
+#define TV_PHASES            11u
+extern volatile uint32_t tv_prof_phase;
+extern volatile uint32_t tv_prof_tiles[2];	/* map tiles checked, redrawn */
+/* The driver calls this once a present, with the ms since the last one. */
+void tv_prof_frame(uint32_t ms);
 
 #ifdef __cplusplus
 }

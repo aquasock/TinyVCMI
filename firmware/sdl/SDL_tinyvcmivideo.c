@@ -40,6 +40,7 @@
 
 #include <tinyvcmi.h>
 #include <tv_card.h>
+#include <tv_profile.h>  /* tv_prof_phase: what a frame's time goes on */
 #include <stdio.h>   /* printf for the diagnostics: SDL_Log does not reach the UART here */
 
 #define TINYVCMIVID_DRIVER_NAME "tinyvcmi"
@@ -472,16 +473,19 @@ volatile unsigned long tv_video_vsync_timeouts;
 static void flip_wait(void)
 {
     uint64_t give_up = tv_cycles64() + (uint64_t)VSYNC_LIMIT_US * (TV_CORE_HZ / 1000000u);
+    const uint32_t phase = tv_prof_phase;
 
+    tv_prof_phase = TV_PHASE_FLIP;
     while (TV_VID_STATUS & TV_VID_STATUS_PENDING) {
         if (tv_cycles64() > give_up) {
             tv_video_vsync_timeouts++;
-            return;
+            break;
         }
         if (sched_yield) {
             sched_yield();
         }
     }
+    tv_prof_phase = phase;
 }
 
 /* ------------------------------------------------------------------ blitting
@@ -537,11 +541,15 @@ static volatile uint32_t sync_line[8] __attribute__((aligned(32)));
  * write-back before it; the fence holds the engine's start until it returns. */
 static void engine_sync(void)
 {
+    const uint32_t phase = tv_prof_phase;
+
+    tv_prof_phase = TV_PHASE_CACHE;
     sync_line[0]++;
     tv_dcache_wbinval();
     __asm__ volatile("fence" ::: "memory");
     (void)sync_line[0];
     __asm__ volatile("fence" ::: "memory");
+    tv_prof_phase = phase;
 }
 
 /* The engine answered to a start with something other than a finished copy of
@@ -965,6 +973,28 @@ static uint32_t rect_words(uint32_t d, uint32_t pitch, uint32_t w, uint32_t h)
     return total;
 }
 
+/* Wait for a surface blit just started, letting the other threads run as
+   blit_rect does.  Returns 1 with the final STATUS, 0 when the budget ran out. */
+static int engine_finish(uint32_t *status)
+{
+    const uint32_t give_up = tv_cycles() + BLIT_WAIT_CYCLES;
+    const uint32_t phase = tv_prof_phase;
+    int ok = 1;
+
+    tv_prof_phase = TV_PHASE_ENGINE;
+    while ((*status = TV_BLIT_STATUS) & TV_BLIT_STATUS_BUSY) {
+        if ((int32_t)(tv_cycles() - give_up) > 0) {
+            ok = 0;
+            break;
+        }
+        if (sched_yield) {
+            sched_yield();
+        }
+    }
+    tv_prof_phase = phase;
+    return ok;
+}
+
 /* Blit w x h 32-bit pixels with the engine, COPY or COLORKEY.  Returns 0
    when the blit is in the DDR3, nonzero when the caller must make it. */
 static int engine_rect(uint32_t op, uint32_t key, void *dst, int dst_pitch,
@@ -972,7 +1002,7 @@ static int engine_rect(uint32_t op, uint32_t key, void *dst, int dst_pitch,
 {
     const uint32_t d = (uint32_t)(uintptr_t)dst, s = (uint32_t)(uintptr_t)src;
     const unsigned long px = (unsigned long)w * (unsigned long)h;
-    uint32_t give_up, status = 0, want;
+    uint32_t status = 0, want;
 
     if (blit_dead || tv_video_sblit_off || w <= 0 || h <= 0) {
         return 1;
@@ -1019,19 +1049,12 @@ static int engine_rect(uint32_t op, uint32_t key, void *dst, int dst_pitch,
     TV_BLIT_KEY = key;
     tv_blit_start(op, d, (uint32_t)dst_pitch, s, (uint32_t)src_pitch,
                   (uint32_t)w, (uint32_t)h);
-    give_up = tv_cycles() + BLIT_WAIT_CYCLES;
-    while ((status = TV_BLIT_STATUS) & TV_BLIT_STATUS_BUSY) {
-        if ((int32_t)(tv_cycles() - give_up) > 0) {
-            /* Slow, not dead: the engine gets this one eventually and the A25
-               makes it now.  Same bytes either way. */
-            tv_video_blit_slow++;
-            tv_video_blit_fail++;
-            return 1;
-        }
-        /* As in blit_rect: the engine's work yields to the other threads. */
-        if (sched_yield) {
-            sched_yield();
-        }
+    if (!engine_finish(&status)) {
+        /* Slow, not dead: the engine gets this one eventually and the A25
+           makes it now.  Same bytes either way. */
+        tv_video_blit_slow++;
+        tv_video_blit_fail++;
+        return 1;
     }
     if ((status & (TV_BLIT_STATUS_DONE | TV_BLIT_STATUS_ERR)) != TV_BLIT_STATUS_DONE) {
         tv_video_blit_reason = 1;
@@ -1166,7 +1189,7 @@ int SDL_TinyVCMIEnginePal8(void *dst, int dst_pitch, const void *src, int src_pi
     const uint32_t d = (uint32_t)(uintptr_t)dst, s = (uint32_t)(uintptr_t)src;
     const unsigned long px = (unsigned long)w * (unsigned long)h;
     const uint32_t op = (key == PAL8_NO_KEY) ? TV_BLIT_OP_PAL8 : TV_BLIT_OP_PAL8KEY;
-    uint32_t give_up, status = 0, want = 0;
+    uint32_t status = 0, want = 0;
 
     if (blit_dead || tv_video_sblit_off || tv_video_pal8_off ||
         w <= 0 || h <= 0 || table == 0) {
@@ -1201,16 +1224,10 @@ int SDL_TinyVCMIEnginePal8(void *dst, int dst_pitch, const void *src, int src_pi
     engine_sync();
     tv_blit_start(op, d, (uint32_t)dst_pitch, s, (uint32_t)src_pitch,
                   (uint32_t)w, (uint32_t)h);
-    give_up = tv_cycles() + BLIT_WAIT_CYCLES;
-    while ((status = TV_BLIT_STATUS) & TV_BLIT_STATUS_BUSY) {
-        if ((int32_t)(tv_cycles() - give_up) > 0) {
-            tv_video_blit_slow++;
-            tv_video_blit_fail++;
-            return 1;
-        }
-        if (sched_yield) {
-            sched_yield();
-        }
+    if (!engine_finish(&status)) {
+        tv_video_blit_slow++;
+        tv_video_blit_fail++;
+        return 1;
     }
     if ((status & (TV_BLIT_STATUS_DONE | TV_BLIT_STATUS_ERR)) != TV_BLIT_STATUS_DONE) {
         tv_video_blit_reason = 1;
@@ -1425,6 +1442,7 @@ static void present_sample(uint32_t start)
     if (in > tv_video_present_max)
         tv_video_present_max = in;
     tv_video_period_last = now;
+    tv_prof_frame(ms);
 }
 
 static int present_impl(_THIS, SDL_Window *window,
@@ -1475,6 +1493,9 @@ static int present_impl(_THIS, SDL_Window *window, const SDL_Rect *rects,
     }
     if (shown) {
         uint64_t give_up = tv_cycles64() + (uint64_t)VSYNC_LIMIT_US * (TV_CORE_HZ / 1000000u);
+        const uint32_t phase = tv_prof_phase;
+
+        tv_prof_phase = TV_PHASE_FLOOR;
         while ((uint32_t)(TV_VID_FRAMES - last_vblank) < PRESENT_BLANKS) {
             if (tv_cycles64() > give_up) {
                 tv_video_vsync_timeouts++;
@@ -1484,6 +1505,7 @@ static int present_impl(_THIS, SDL_Window *window, const SDL_Rect *rects,
                 sched_yield();
             }
         }
+        tv_prof_phase = phase;
     }
     last_vblank = TV_VID_FRAMES;
 

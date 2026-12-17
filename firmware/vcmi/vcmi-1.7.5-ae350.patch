@@ -62,6 +62,54 @@ index 3a6928a..d3b9447 100644
  	// mobile apps can't spawn separate processes - only thread mode is available
  	serverRunner.reset(new ServerThreadRunner());
  #else
+diff --git a/client/GameEngine.cpp b/client/GameEngine.cpp
+index ba059b1..3cab6de 100644
+--- a/client/GameEngine.cpp
++++ b/client/GameEngine.cpp
+@@ -41,6 +41,9 @@
+ #include "../lib/texts/CGeneralTextHandler.h"
+ 
+ #include <SDL_render.h>
++#ifdef VCMI_TINYVCMI
++#include <tinyvcmi_phase.h>
++#endif
+ 
+ std::unique_ptr<GameEngine> ENGINE;
+ 
+@@ -115,6 +118,9 @@ void GameEngine::fakeMouseMove()
+ {
+ 	for (;;)
+ 	{
++#ifdef VCMI_TINYVCMI
++		tv_prof_phase = 0; // the render thread names its phases for the profiler, from here down
++#endif
+ 		input().fetchEvents();
+ 		updateFrame();
+ 		screenHandlerInstance->presentScreenTexture();
+@@ -126,10 +132,20 @@ void GameEngine::updateFrame()
+ {
+ 	std::scoped_lock interfaceLock(ENGINE->interfaceMutex);
+ 
+-	engineUser->onUpdate();
++	{
++#ifdef VCMI_TINYVCMI
++		TinyVCMIPhaseGuard phase(TinyVCMIPhase::EVENTS);
++#endif
++		engineUser->onUpdate();
+ 
+-	handleEvents();
+-	windows().simpleRedraw();
++		handleEvents();
++	}
++	{
++#ifdef VCMI_TINYVCMI
++		TinyVCMIPhaseGuard phase(TinyVCMIPhase::REDRAW);
++#endif
++		windows().simpleRedraw();
++	}
+ 
+ 	if (settings["video"]["performanceOverlay"]["show"].Bool())
+ 		drawPerformanceOverlay();
 diff --git a/client/ServerRunner.h b/client/ServerRunner.h
 index d0edf9a..6008ba9 100644
 --- a/client/ServerRunner.h
@@ -290,10 +338,52 @@ index 9ee7095..b723c29 100644
  	tilesCache->render(controller->getContext(), targetClipped, fullUpdate);
  
 diff --git a/client/mapView/MapViewCache.cpp b/client/mapView/MapViewCache.cpp
-index e8bf91e..63f0e5d 100644
+index e8bf91e..6df0b16 100644
 --- a/client/mapView/MapViewCache.cpp
 +++ b/client/mapView/MapViewCache.cpp
-@@ -146,23 +146,49 @@ void MapViewCache::render(const std::shared_ptr<IMapRendererContext> & context,
+@@ -26,6 +26,9 @@
+ #include "../widgets/TextControls.h"
+ 
+ #include "../../lib/int3.h"
++#ifdef VCMI_TINYVCMI
++#include <tinyvcmi_phase.h>
++#endif
+ 
+ MapViewCache::~MapViewCache() = default;
+ 
+@@ -89,6 +92,10 @@ void MapViewCache::updateTile(const std::shared_ptr<IMapRendererContext> & conte
+ 	if(cachedLevel == coordinates.z && oldCacheEntry == newCacheEntry && !context->tileAnimated(coordinates))
+ 		return;
+ 
++#ifdef VCMI_TINYVCMI
++	TinyVCMIPhaseGuard phase(TinyVCMIPhase::TILE_DRAW);
++	tv_prof_tiles[1]++;
++#endif
+ 	Canvas target = getTile(coordinates);
+ 
+ 	if(model->getSingleTileSize() == Point(32, 32))
+@@ -129,6 +136,10 @@ void MapViewCache::update(const std::shared_ptr<IMapRendererContext> & context)
+ 		tilesUpToDate = newCache;
+ 	}
+ 
++#ifdef VCMI_TINYVCMI
++	TinyVCMIPhaseGuard phase(TinyVCMIPhase::TILE_CHECK);
++	tv_prof_tiles[0] += dimensions.w * dimensions.h;
++#endif
+ 	for(int y = dimensions.top(); y < dimensions.bottom(); ++y)
+ 		for(int x = dimensions.left(); x < dimensions.right(); ++x)
+ 			updateTile(context, {x, y, model->getLevel()});
+@@ -139,6 +150,9 @@ void MapViewCache::update(const std::shared_ptr<IMapRendererContext> & context)
+ 
+ void MapViewCache::render(const std::shared_ptr<IMapRendererContext> & context, Canvas & target, bool fullRedraw)
+ {
++#ifdef VCMI_TINYVCMI
++	TinyVCMIPhaseGuard phase(TinyVCMIPhase::MAP_COPY);
++#endif
+ 	bool mapMoved = (cachedPosition != model->getMapViewCenter());
+ 	bool overlayVisible = context->showImageOverlay() || context->showTextOverlay();
+ 	bool overlayVisibilityChanged = overlayVisible != overlayWasVisible;
+@@ -146,23 +160,49 @@ void MapViewCache::render(const std::shared_ptr<IMapRendererContext> & context,
  
  	Rect dimensions = model->getTilesTotalRect();
  
@@ -794,10 +884,20 @@ index 8eb3b03..3724013 100644
  
  	if (parameters.palette)
 diff --git a/client/renderSDL/ScreenHandler.cpp b/client/renderSDL/ScreenHandler.cpp
-index 09819e1..018ec7e 100644
+index 09819e1..b318ae8 100644
 --- a/client/renderSDL/ScreenHandler.cpp
 +++ b/client/renderSDL/ScreenHandler.cpp
-@@ -230,7 +230,13 @@ ScreenHandler::ScreenHandler()
+@@ -40,6 +40,9 @@
+ #endif
+ 
+ #include <SDL.h>
++#ifdef VCMI_TINYVCMI
++#include <tinyvcmi_phase.h>
++#endif
+ 
+ // TODO: should be made into a private members of ScreenHandler
+ SDL_Renderer * mainRenderer = nullptr;
+@@ -230,7 +233,13 @@ ScreenHandler::ScreenHandler()
  		SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "AVAudioSessionCategoryAmbient");
  #endif
  
@@ -811,7 +911,7 @@ index 09819e1..018ec7e 100644
  	{
  		logGlobal->error("Something was wrong: %s", SDL_GetError());
  		exit(-1);
-@@ -440,6 +446,34 @@ void ScreenHandler::initializeScreenBuffers()
+@@ -440,6 +449,34 @@ void ScreenHandler::initializeScreenBuffers()
  		throw std::runtime_error("Unable to create screen texture");
  	}
  
@@ -846,7 +946,7 @@ index 09819e1..018ec7e 100644
  	clearScreen();
  }
  
-@@ -663,7 +697,8 @@ void ScreenHandler::updateScreenTexture()
+@@ -663,7 +700,8 @@ void ScreenHandler::updateScreenTexture()
  {
  	if(colorScheme == ColorScheme::NONE)
  	{
@@ -856,12 +956,15 @@ index 09819e1..018ec7e 100644
  		return;
  	}
  
-@@ -678,10 +713,43 @@ void ScreenHandler::updateScreenTexture()
+@@ -678,10 +716,46 @@ void ScreenHandler::updateScreenTexture()
  
  void ScreenHandler::presentScreenTexture()
  {
 -	SDL_RenderClear(mainRenderer);
 -	SDL_RenderCopy(mainRenderer, screenTexture, nullptr, nullptr);
++#ifdef VCMI_TINYVCMI
++	TinyVCMIPhaseGuard phase(TinyVCMIPhase::SCREEN_COPY);
++#endif
 +	{
 +		// With the screen surface aliasing the texture memory (see setupRenderer), the software renderer reads the
 +		// screen here instead of in updateScreenTexture(). Other threads, for example the network thread handling

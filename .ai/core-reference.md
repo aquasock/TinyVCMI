@@ -230,6 +230,7 @@ Topic IDs are the `record_id` prefix. An entry reserves a namespace; it does not
 | Why does the picture carry thin vertical lines or smear into stripes, and how is it fixed? | VIDEO | VIDEO-005 |
 | What limits the blitter's page copy, and how is it made faster? | VIDEO | VIDEO-006 |
 | Where does the A25 spend its time while the adventure map pans? | VIDEO | VIDEO-007 |
+| Where does a still adventure map's frame time go, and what would raise its frame rate? | VIDEO | VIDEO-008 |
 | Why did the Gowin control miss PCLK timing? | TOOL | TOOL-028 |
 | Which sources and licenses constrain reuse? | PROV | PROV-001 |
 
@@ -366,6 +367,7 @@ VIDEO-004: "An 8-bit indexed page that the fabric scales and colours costs the A
 VIDEO-005: "Vertical lines and smears come from the line buffers' inputs launching on pix_clk's rising edge into RAMs that pix_clk reaches late; instantiated DFFN on the falling edge plus no_rw_check removes the hold race, and the picture is unchanged clock for clock"
 VIDEO-006: "The two pages 4 MiB apart share every bank's rows, so the alternating copy opens a row each request: 23.55 ms a page in simulation, matching the board's 23.5; page 1 one bank further on (+4 KiB) gives 12.73 ms (15.42 on the board with the raster on), and the rest is the bus turning every request; VCMI's present makes no page-to-page copy, so the game does not see it"
 VIDEO-007: "Panning's refused 32-bit copies all came from VCMI's map tile cache, 1,106 pixels wide and drawn at any column; a 1,112-pixel cache and an 8-pixel pan snap put them on the engine in firmware, panning rising from 11.2 to 12.2 to 14.9 to 18.4 presents a second; what is left is the animated tiles redrawn on every second present; a lower palette floor is no saving while each blit flushes the whole D-cache"
+VIDEO-008: "A still adventure map runs at 17.1 fps, alternating 33.3 ms frames at the 30 fps cap with 83.6 ms frames that redraw about 39 animated tiles at 1.08 ms each; the fixed 90 ms animation step makes the map animate 1.54 times too fast at that rate, so the redraws also come too often"
 PROV-001: "Reuse source and interface ideas with their original license boundaries and attribution intact"
 ```
 
@@ -2081,6 +2083,18 @@ PROV-001: "Reuse source and interface ideas with their original license boundari
     - "TinyVCMI firmware/rt/pthread.c (check_guard, ts_cycles, past, nanosleep)"
     - "TinyVCMI tools/profile_report.py and tools/profile_hotspots.py against build/firmware/apps/vcmi/vcmi.map"
   verification: "Measured on the board on 2026-12-13 (core-log entry 47) with the operator panning, three windows a configuration and no blitter fault in any run; the figures are per 10-second window or per frame from frames presented. The pixel counts are the driver's own counters, and the profile's 1,000 Hz sampling costs a hitch every window, so absolute frame rates without the profiler are somewhat higher. Revised 2026-12-14 (core-log entry 49): the 2026-12-13 version named source realignment in the fabric as the next saving without knowing which surface was refused; the per-pitch counters found it, and with both firmware changes three panning windows ran at 14.9 to 18.4 presents a second with no lane or stride refusal, against 11.2 and 12.2 in entry 47's run, on a route driven by hand and not repeated exactly."
+
+- record_id: VIDEO-008
+  topic_id: VIDEO
+  title: "A still adventure map spends half of every second frame redrawing about 39 animated tiles, and redraws them 1.54 times too often"
+  status: VERIFIED
+  verified_date: 2026-12-16
+  statement: "On build/ae350/sta12 seed 8, with the profiler's hotspot table off and the scripted route's still map (pointer 407,415), 1,538 frames over nine 10-second windows ran at 17.1 a second, half of them light at 33.3 ms, which is the present's two-blank floor, and half heavy at 83.6 ms. A heavy frame is 42.0 ms drawing 38.9 changed tiles of the 380 checked (1.08 ms a 32x32 tile), 14.4 ms waiting for the blitter, 8.0 ms waiting for the page flip's vertical blank, 7.0 ms checking tiles, 5.5 ms copying tiles to the screen, 3.2 ms other redraw and 2.6 ms events and input. Nothing useful ran in 27 per cent of the time: 16.2 ms of a light frame, which the cap would hold anyway, and 14.8 ms of a heavy one. Sampling only the tile drawing put 30.6 per cent of it in CSDL_Ext::blit8bppAlphaTo24bpp and 10.5 in SDL's Blit1to4Key and SDL_MapSurface; the rest is spread over image lookups, dimension queries, palette swaps and shared-pointer counts, SDLImageShared::dimensions alone 7.5."
+  consequence: "The map's frame rate is the cost of redrawing animated tiles and how often that happens, not the page copy or the fabric. MapViewController adds TINYVCMI_ANIM_STEP_MS, 90, to animationTime every present against VCMI's 180 ms image time, a step chosen at 10.4 presents a second; at 17.1 the map animates 1.54 times too fast and every second frame is heavy, where real time would make it about one in four. A tile's finished pixels can be kept for each animation frame, but not under the tile's existing checksum, which is eight one-byte fields and takes the animation frame of only the first animated object on the tile. Waiting is the smaller saving: the light frames' is the 30 fps cap, and the heavy frames' flip wait would need a third page."
+  sources:
+    - "TinyVCMI firmware/rt/profile.c (count_phase, tv_prof_frame, the TVFR lines), firmware/rt/include/tv_profile.h (phases and columns), tools/profile_frames.py"
+    - "VCMI 1.7.5 client/mapView/MapViewCache.cpp (updateTile), MapRenderer.cpp (MapRendererObjects::checksum), MapRendererContext.cpp (objectImageIndex, terrainImageIndex) and MapViewController.cpp (TINYVCMI_ANIM_STEP_MS, in firmware/vcmi/vcmi-1.7.5-ae350.patch)"
+  verification: "Measured on the board on 2026-12-16 (core-log entry 51) in build/runs/vcmi-prof1.log, windows 24 to 32, and build/runs/vcmi-prof3.log, windows 24 to 31, for the tile-drawing hotspots, with no blitter fault. One view of one scenario: entry 49's still map, with the hotspot table on, ran at 12.3 to 12.5, so the rate depends on how many animated tiles are in view."
 ```
 
 ---

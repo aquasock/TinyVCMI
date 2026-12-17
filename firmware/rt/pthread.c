@@ -79,7 +79,8 @@ struct tv_thread {
 	   the report print the handle's own word as a condition's queue and a
 	   mutex's owner: always q=1 and always /GONE (core-log entry 14). */
 	const void *wait_on;
-	unsigned wait_kind;	/* 0 none, 1 semaphore, 2 condition, 3 mutex */
+	unsigned wait_kind;	/* 0 none, 1 semaphore, 2 condition, 3 mutex,
+				   4 a sleep or a join */
 	const void *wait_mutex;	/* wait_until: the mutex it released, as struct */
 	const void *wait_caller;	/* who called the wait: __builtin_return_address */
 	uint64_t wait_since;	/* tv_cycles64 when this wait began */
@@ -296,8 +297,11 @@ int pthread_join(pthread_t thread, void **ret)
 		return EDEADLK;
 	if (t->detached)
 		return EINVAL;
-	while (!t->done)
+	while (!t->done) {
+		park_on(NULL, 4, NULL, __builtin_return_address(0));
 		tv_thread_yield();
+	}
+	park_off();
 	if (ret)
 		*ret = t->ret;
 	release(t);
@@ -434,8 +438,11 @@ int nanosleep(const struct timespec *req, struct timespec *rem)
 {
 	uint64_t until = tv_cycles64() + ts_cycles(req);
 
-	while (tv_cycles64() < until)
+	while (tv_cycles64() < until) {
+		park_on(NULL, 4, NULL, __builtin_return_address(0));
 		tv_thread_yield();
+	}
+	park_off();
 	if (rem)
 		rem->tv_sec = rem->tv_nsec = 0;
 	return 0;
@@ -1195,6 +1202,14 @@ static int on_ring(const struct tv_thread *t)
 		p = p->next;
 	}
 	return 0;
+}
+
+/* For the profiler's frame accounting (tv_profile.h): which thread is running,
+   as its serial * 2, plus 1 if it is only polling a wait.  Called from the timer
+   interrupt; it only reads. */
+uint32_t tv_thread_sample(void)
+{
+	return cur->serial * 2u + (cur->wait_kind != 0);
 }
 
 void tv_thread_report(void)

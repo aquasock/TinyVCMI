@@ -35,6 +35,11 @@
 #ifndef PROFILE_HOTSPOTS
 #define PROFILE_HOTSPOTS 1
 #endif
+/* The one phase the hotspot table samples (TV_PHASE_*, tv_profile.h), or -1 for
+   all of them.  Samples in other phases are left out, not counted as dropped. */
+#ifndef PROFILE_PHASE
+#define PROFILE_PHASE -1
+#endif
 #define LINE_GAP_CYCLES (TV_CORE_HZ / 2000u)	/* 0.5 ms */
 
 struct entry {
@@ -105,6 +110,46 @@ static uint64_t start_mtime, next_cmp;
 static int au_present;
 static uint32_t au_level_min, au_under_last, au_frames_last;
 
+/* Where each frame's time goes (tv_profile.h). */
+#define KINDS 4u
+volatile uint32_t tv_prof_phase;
+volatile uint32_t tv_prof_tiles[2];
+static uint32_t frame_ticks[TV_PHASES][KINDS];
+static uint32_t class_ticks[2][TV_PHASES][KINDS];
+static uint32_t class_frames[2], class_tiles[2][2];
+static uint32_t render_thread;
+/* firmware/rt/pthread.c: the running thread's serial * 2, plus 1 if parked */
+extern uint32_t tv_thread_sample(void) __attribute__((weak));
+
+static void count_phase(void)
+{
+	uint32_t phase = tv_prof_phase;
+	uint32_t who = tv_thread_sample ? tv_thread_sample() : 0;
+	uint32_t other = (who >> 1) != render_thread;
+
+	if (phase >= TV_PHASES)
+		phase = TV_PHASE_OTHER;
+	uint32_t waits = (who & 1u) || (!other && phase >= TV_PHASE_FLOOR);
+	frame_ticks[phase][other * 2u + waits]++;
+}
+
+void tv_prof_frame(uint32_t ms)
+{
+	uint32_t c = ms >= 60u;
+
+	render_thread = tv_thread_sample ? tv_thread_sample() >> 1 : 0;
+	for (uint32_t p = 0; p < TV_PHASES; p++)
+		for (uint32_t k = 0; k < KINDS; k++) {
+			class_ticks[c][p][k] += frame_ticks[p][k];
+			frame_ticks[p][k] = 0;
+		}
+	for (uint32_t i = 0; i < 2; i++) {
+		class_tiles[c][i] += tv_prof_tiles[i];
+		tv_prof_tiles[i] = 0;
+	}
+	class_frames[c]++;
+}
+
 static uint64_t mtime(void)
 {
 	uint32_t hi, lo;
@@ -148,6 +193,36 @@ static void end_line(void)
 	uint64_t until = tv_cycles64() + LINE_GAP_CYCLES;
 	while (tv_cycles64() < until)
 		;
+}
+
+static void dump_phases(void)
+{
+	static const char *const names[TV_PHASES] = {
+		"other", "events", "tcheck", "tdraw", "mapcopy", "redraw",
+		"scrcopy", "cache", "floor", "flip", "engine"
+	};
+
+	for (uint32_t c = 0; c < 2; c++) {
+		if (!class_frames[c])
+			continue;
+		tv_put_str(c ? "TVFR H n=" : "TVFR L n=");
+		tv_put_dec(class_frames[c]);
+		tv_put_str(" tiles=");
+		tv_put_dec(class_tiles[c][0]);
+		tv_put_char('/');
+		tv_put_dec(class_tiles[c][1]);
+		for (uint32_t p = 0; p < TV_PHASES; p++) {
+			tv_put_char(' ');
+			tv_put_str(names[p]);
+			for (uint32_t k = 0; k < KINDS; k++) {
+				tv_put_char(k ? '/' : '=');
+				tv_put_dec(class_ticks[c][p][k]);
+				class_ticks[c][p][k] = 0;
+			}
+		}
+		end_line();
+		class_frames[c] = class_tiles[c][0] = class_tiles[c][1] = 0;
+	}
 }
 
 static void dump(void)
@@ -348,6 +423,7 @@ static void dump(void)
 		tv_put_dec((uint32_t)(tv_video_present_max ? tv_video_present_max : 0));
 		end_line();
 	}
+	dump_phases();
 	/* The hotspot table is 34,438 of a window's 35,333 bytes, and at the
 	   UART's 10 microseconds a character that is 344 ms of transmit time every
 	   window -- a stall the game shows as a visible hitch once per window, on
@@ -425,10 +501,12 @@ void tv_profile_isr(void)
 	   presents varying from 50 to 159 ms and the animation hitching, and it
 	   disappeared entirely with the profiler off. */
 #if PROFILE_HOTSPOTS
-	count(pc, tv_prof_ra);
+	if (PROFILE_PHASE < 0 || tv_prof_phase == (uint32_t)PROFILE_PHASE)
+		count(pc, tv_prof_ra);
 #else
 	(void)pc;
 #endif
+	count_phase();
 	if (au_present) {
 		uint32_t level = TV_AUDIO_LEVEL(TV_AUDIO_STATUS);
 		if (level < au_level_min)
