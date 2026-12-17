@@ -235,6 +235,10 @@ static const struct script_step_t input_script[] = {
 	{ 0, 0, 0, 3000 },
 	{ 0, 0, 1, 100 },	/* ... and a second one walks it */
 	{ 0, 0, 0, 10000 },
+	/* The view follows the hero, so the same point is three tiles further on. */
+#define WALK(dx) { dx, 0, 0, 1000 }, { 0, 0, 1, 100 }, { 0, 0, 0, 2000 }, \
+	{ 0, 0, 1, 100 }, { 0, 0, 0, 6000 }
+	WALK(0), WALK(-192), WALK(192), WALK(-192), WALK(192),
 	{ 800, 0, 0, 12000 },	/* the right edge, which pans the map */
 	{ -800, 0, 0, 12000 },	/* back along it from the left edge */
 	{ 400, 0, 0, 30000 },	/* and a still map again */

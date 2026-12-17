@@ -8,6 +8,7 @@
 #include <cstdint>
 
 extern "C" volatile uint32_t tv_prof_phase;
+extern "C" volatile uint32_t tv_prof_event;	// nonzero while a hero walks
 extern "C" volatile uint32_t tv_prof_tiles[4];	// tiles checked, changed, of those kept ones used, and of those wrong
 
 // Keep in step with TV_PHASE_* in tv_profile.h.
@@ -27,4 +28,21 @@ public:
 	~TinyVCMIPhaseGuard() { tv_prof_phase = before; }
 	TinyVCMIPhaseGuard(const TinyVCMIPhaseGuard &) = delete;
 	TinyVCMIPhaseGuard & operator=(const TinyVCMIPhaseGuard &) = delete;
+};
+
+// A named span for the profiler's TVSP lines (tv_profile.h), from here to the end
+// of the scope.  The name must be a literal or otherwise live for the whole run.
+struct TinyVCMISpanData { uint32_t start, own, thread; };	// struct tv_prof_span
+extern "C" void tv_prof_span_begin(TinyVCMISpanData *);
+extern "C" void tv_prof_span_end(const TinyVCMISpanData *, const char *);
+
+class TinyVCMISpan
+{
+	TinyVCMISpanData data{};
+	const char * name;
+public:
+	explicit TinyVCMISpan(const char * name) : name(name) { tv_prof_span_begin(&data); }
+	~TinyVCMISpan() { tv_prof_span_end(&data, name); }
+	TinyVCMISpan(const TinyVCMISpan &) = delete;
+	TinyVCMISpan & operator=(const TinyVCMISpan &) = delete;
 };

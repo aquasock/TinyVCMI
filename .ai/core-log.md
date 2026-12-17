@@ -1646,3 +1646,40 @@ Ask the operator which to take next. For the player, find what stops the audio w
 - User Test: PASS
 
 ---
+
+## 53 COMMIT Unreleased 2026-12-16T23:40:54-07:00
+
+#### Coming From:
+
+Unreleased f8df069
+
+#### Purpose:
+
+Remove the lag and stutter of a hero's steps on the adventure map that come from work other than drawing the map.
+
+#### Outcome:
+
+A hero's step on known ground now takes about 250 ms on average against about 510 on the same scripted route, with frames of about 100 ms against 200, and the operator reported the map much better and passed the build. The profiler gained a timeline for this, `PROFILE_TIMELINE=1`, which prints every frame over 60 ms by phase and named spans of work placed in VCMI and the card layer, and `PROFILE_PHASE=-2`, which tags each sample with its phase, its thread and whether a hero is walking; the route now walks the hero six times. It showed about 180 ms of each step spent twice remaking a hero panel that had not changed while the map could not be drawn, whole sprite frame lists copied for every icon made, and every sound read and converted again at each play although VCMI has a cache for it, with the server's part about 10 ms (VIDEO-009). The three firmware changes, approved beforehand, keep the panel while nothing it shows has changed, share the frame lists until one is changed, and load a cached sound once. The kept panel also compares the address of each army stack, because its slots hold them, and it is remade whenever a slot on it is chosen, as upstream does. With them the work outside drawing fell to 17 ms a step, and the first walk to 274 ms a step from 587. In the checking build, `MAP_CACHE=2`, 47 kept panels were remade and compared and no pixel differed, and no kept map tile was wrong. The audio still ran dry on the first two walks, by 7,333 and 14,040 frames or 0.2 to 0.3 s, when the hoofbeats and ambient sounds load for the first time, and not on the later ones. Two test runs first failed to start because an ESP32 logger of the operator's held `/dev/ttyACM0`, which the Tang had taken; it was stopped with their approval. An earlier run lost its VCMI timers because `tools/build_vcmi.sh` was run before `save-patch` and reset the tree, and was repeated. No completed run had a fault or trap, all on `tinyvcmi-pal8-s8.bin`. The deployed program is `build/rebuild-20261216/vcmi-walk.elf`, 22,994,568 bytes, SHA-256 `3197f879...`, built with the Makefile's defaults and no profiler. The operator was also asked whether the hero panel updates after a battle, recruiting, splitting stacks, a spell or an artifact, whether its slots still work and whether sounds are normal, and did not answer those separately, so they are unconfirmed; the route changed none of them. The VCMI patch matches the tree and applies to the pristine release. The core-syntax audit found `.ai/core.md` unchanged, this entry's header, six sections in order, single-sentence Purpose, prose and Status values conforming, and every YAML block of `.ai/core-reference.md` parsing with unique record IDs.
+
+#### Next Steps:
+
+Propose to the operator the rest of the walking frame: checking all 380 tiles, 15 to 45 ms, and drawing the ones that changed, 15 to 48 ms, starting from the spans and `PROFILE_PHASE=-2` samples of a walk to find which tiles are redrawn and why the check costs more than the 8 ms of a still map. With it, load the hoofbeats and the map's ambient sounds before the map is shown, to end the dropouts of the first two walks. If a hero panel is ever reported out of date, look for what it shows that `CInfoBar::describeHero` leaves out. Battles have still not been profiled. The shippable RTL with R32 off by default and the systematic -0.01 ns audio hold stay open from entry 52.
+
+#### Files Modified:
+
+- firmware/apps/vcmi/Makefile
+- firmware/rt/card.c
+- firmware/rt/include/tv_profile.h
+- firmware/rt/profile.c
+- firmware/sdl/SDL_tinyvcmivideo.c
+- firmware/vcmi/tinyvcmi_phase.h
+- firmware/vcmi/vcmi-1.7.5-ae350.patch
+- tools/profile_steps.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

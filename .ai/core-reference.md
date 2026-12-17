@@ -232,6 +232,7 @@ Topic IDs are the `record_id` prefix. An entry reserves a namespace; it does not
 | What limits the blitter's page copy, and how is it made faster? | VIDEO | VIDEO-006 |
 | Where does the A25 spend its time while the adventure map pans? | VIDEO | VIDEO-007 |
 | Where does a still adventure map's frame time go, and what would raise its frame rate? | VIDEO | VIDEO-008 |
+| What makes a hero's step on the adventure map slow? | VIDEO | VIDEO-009 |
 | Why did the Gowin control miss PCLK timing? | TOOL | TOOL-028 |
 | Which sources and licenses constrain reuse? | PROV | PROV-001 |
 
@@ -370,6 +371,7 @@ VIDEO-005: "Vertical lines and smears come from the line buffers' inputs launchi
 VIDEO-006: "The two pages 4 MiB apart share every bank's rows, so the alternating copy opens a row each request: 23.55 ms a page in simulation, matching the board's 23.5; page 1 one bank further on (+4 KiB) gives 12.73 ms (15.42 on the board with the raster on), and the rest is the bus turning every request; VCMI's present makes no page-to-page copy, so the game does not see it"
 VIDEO-007: "Panning's refused 32-bit copies all came from VCMI's map tile cache, 1,106 pixels wide and drawn at any column; a 1,112-pixel cache and an 8-pixel pan snap put them on the engine in firmware, panning rising from 11.2 to 12.2 to 14.9 to 18.4 presents a second; what is left is the animated tiles redrawn on every second present; a lower palette floor is no saving while each blit flushes the whole D-cache"
 VIDEO-008: "A still adventure map ran at 17.1 fps, half of every second frame redrawing about 39 animated tiles at 1.08 ms each, 1.54 times too often; with the animation on the clock it runs at 21.6 and with finished tiles kept as well at 27.1, against the 30 fps floor"
+VIDEO-009: "A hero's step took about 510 ms on known ground against a 150 ms glide, 180 of them remaking an unchanged hero panel and the rest mostly map tiles and reloaded sounds; with the panel kept, sprite lists shared and sounds cached it takes about 250 at about 100 ms a frame"
 PROV-001: "Reuse source and interface ideas with their original license boundaries and attribution intact"
 ```
 
@@ -2110,6 +2112,19 @@ PROV-001: "Reuse source and interface ideas with their original license boundari
     - "TinyVCMI firmware/vcmi/vcmi-1.7.5-ae350.patch (MapViewCache::drawTile, MapRenderer::getTileKey, tinyvcmi_anim_step)"
     - "VCMI 1.7.5 client/mapView/MapViewCache.cpp (updateTile), MapRenderer.cpp (MapRendererObjects::checksum), MapRendererContext.cpp (objectImageIndex, terrainImageIndex) and MapViewController.cpp (TINYVCMI_ANIM_STEP_MS, in firmware/vcmi/vcmi-1.7.5-ae350.patch)"
   verification: "Measured on the board on 2026-12-16 (core-log entry 51) in build/runs/vcmi-prof1.log, windows 24 to 32, and build/runs/vcmi-prof3.log, windows 24 to 31, for the tile-drawing hotspots, with no blitter fault. One view of one scenario: entry 49's still map, with the hotspot table on, ran at 12.3 to 12.5, so the rate depends on how many animated tiles are in view. Revised the same day (core-log entry 52) with both changes made: build/runs/vcmi-clock.log and vcmi-kept.log, windows 24 to 28, 38 to 39 animated tiles each; the scenario draws its starting town at random, so runs are comparable only by that count, and vcmi-old.log drew 60 and ran at 14.0. MAP_CACHE=2 redrew about 41,000 kept tiles on still, walking and panning maps and found none different."
+
+- record_id: VIDEO-009
+  topic_id: VIDEO
+  title: "A hero's step was held up by remaking the hero panel and reloading sounds, and what is left is map tiles"
+  status: VERIFIED
+  verified_date: 2026-12-16
+  statement: "On tinyvcmi-pal8-s8.bin with PROFILE_TIMELINE, a hero's three-tile walks over known ground took 504 to 518 ms a step against heroMoveTime's 150, with frames of about 200 ms. In each step the network thread, holding the interface so that nothing could be drawn, worked about 180 ms: AdventureMapInterface::onHeroMovementStarted (94 ms) and onHeroChanged (99 ms) each remade CInfoBar's hero panel though nothing on it had changed. CAnimation copied its file's whole frame list twice for every icon made, and that copying was the largest single item sampled on the other threads. CSoundHandler::playSoundImpl loaded and converted every sound before looking in its cache: 57 ms for the hoofbeats at each walk, and 290 ms for the map's ambient sounds at its first step. The server's part was about 10 ms and the pathfinder was not run in a step."
+  consequence: "CInfoBar now keeps the hero panel while everything it was made from is the same, including each stack's address, which CGarrisonSlot holds, and while no slot on it is chosen; CAnimation shares the frame list until it changes it; and a cached sound is loaded once. The thread's work is 17 ms a step, steps on known ground are 218 to 271 ms and frames about 100 ms. What is left of a walking frame is checking the 380 tiles (15 to 45 ms), drawing those that changed (15 to 48 ms) and waiting for the blitter and raster. A sound's first load still costs 250 ms for the hoofbeats and about 480 for the ambient sounds, and the audio runs dry there for 0.2 to 0.3 s; loading them before the map is shown would avoid it. A field added to the hero panel must be added to CInfoBar::describeHero."
+  sources:
+    - "TinyVCMI firmware/vcmi/vcmi-1.7.5-ae350.patch (CInfoBar::describeHero and showHeroSelection, CAnimation::changeSource, CSoundHandler::playSoundImpl, and the TinyVCMISpan timers)"
+    - "TinyVCMI firmware/rt/profile.c (PROFILE_TIMELINE, the TVHF and TVSP lines; PROFILE_PHASE=-2) and tools/profile_steps.py"
+    - "VCMI 1.7.5 client/HeroMovementController.cpp (onTryMoveHero), client/adventureMap/MapAudioPlayer.cpp (updateAmbientSounds)"
+  verification: "Measured on the board on 2026-12-16 (core-log entry 53) in build/runs/vcmi-walk-before.log and vcmi-walk.log with tools/profile_steps.py, and the functions in vcmi-hot.log. In vcmi-wcheck.log, built with MAP_CACHE=2, 47 kept panels were remade and compared and none of their 29,400 pixels differed, and no map tile was wrong. The route never changed the hero's army, mana or artifacts. Audio was judged from vcmi-sound.log, without the timeline, whose own printing starves it."
 ```
 
 ---

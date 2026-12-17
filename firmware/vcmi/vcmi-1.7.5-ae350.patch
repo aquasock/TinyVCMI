@@ -62,6 +62,31 @@ index 3a6928a..d3b9447 100644
  	// mobile apps can't spawn separate processes - only thread mode is available
  	serverRunner.reset(new ServerThreadRunner());
  #else
+diff --git a/client/Client.cpp b/client/Client.cpp
+index adad66c..e244e51 100644
+--- a/client/Client.cpp
++++ b/client/Client.cpp
+@@ -8,6 +8,7 @@
+  *
+  */
+ #include "StdInc.h"
++#include <tinyvcmi_phase.h>
+ #include "Global.h"
+ #include "Client.h"
+ 
+@@ -353,10 +354,12 @@ void CClient::handlePack(CPackForClient & pack)
+ {
+ 	ApplyClientNetPackVisitor afterVisitor(*this, gameState());
+ 	ApplyFirstClientNetPackVisitor beforeVisitor(*this, gameState());
++	TinyVCMISpan span(typeid(pack).name());
+ 
+ 	pack.visit(beforeVisitor);
+ 	logNetwork->trace("\tMade first apply on cl: %s", typeid(pack).name());
+ 	{
++		TinyVCMISpan span("cl.apply");
+ 		std::unique_lock lock(CGameState::mutex);
+ 		gameState().apply(pack);
+ 	}
 diff --git a/client/GameEngine.cpp b/client/GameEngine.cpp
 index ba059b1..3cab6de 100644
 --- a/client/GameEngine.cpp
@@ -110,6 +135,133 @@ index ba059b1..3cab6de 100644
  
  	if (settings["video"]["performanceOverlay"]["show"].Bool())
  		drawPerformanceOverlay();
+diff --git a/client/HeroMovementController.cpp b/client/HeroMovementController.cpp
+index b2029e2..fdb5f79 100644
+--- a/client/HeroMovementController.cpp
++++ b/client/HeroMovementController.cpp
+@@ -30,6 +30,7 @@
+ #include "../lib/networkPacks/PacksForClient.h"
+ #include "../lib/RoadHandler.h"
+ #include "../lib/TerrainHandler.h"
++#include <tinyvcmi_phase.h>
+ 
+ bool HeroMovementController::isHeroMovingThroughGarrison(const CGHeroInstance * hero, const CArmedInstance * garrison) const
+ {
+@@ -171,8 +172,11 @@ void HeroMovementController::onTryMoveHero(const CGHeroInstance * hero, const Tr
+ 		hero->convertToVisitablePos(details.start),
+ 		hero->convertToVisitablePos(details.end)
+ 	};
+-	adventureInt->onMapTilesChanged(changedTiles);
+-	adventureInt->onHeroMovementStarted(hero);
++	{
++		TinyVCMISpan span("move.start");
++		adventureInt->onMapTilesChanged(changedTiles);
++		adventureInt->onHeroMovementStarted(hero);
++	}
+ 
+ 	updatePath(hero, details);
+ 
+@@ -185,7 +189,10 @@ void HeroMovementController::onTryMoveHero(const CGHeroInstance * hero, const Tr
+ 
+ 	// We are in network thread
+ 	// Block netpack processing until movement animation is over
+-	GAME->map().waitForOngoingAnimations();
++	{
++		TinyVCMISpan span("glide");
++		GAME->map().waitForOngoingAnimations();
++	}
+ 
+ 	//move finished
+ 	adventureInt->onHeroChanged(hero);
+@@ -266,6 +273,7 @@ void HeroMovementController::endMove(const CGHeroInstance * hero)
+ 	assert(duringMovement == true);
+ 	assert(currentlyMovingHero != nullptr);
+ 	duringMovement = false;
++	tv_prof_event = 0;
+ 	stoppingMovement = false;
+ 	currentlyMovingHero = nullptr;
+ 	stopMovementSound();
+@@ -312,7 +320,10 @@ void HeroMovementController::updateMovementSound(const CGHeroInstance * h, int3
+ 			ENGINE->sound().stopSound(currentMovementSoundChannel);
+ 
+ 		if(!currentMovementSoundName.empty())
++		{
++			TinyVCMISpan span("sound");
+ 			currentMovementSoundChannel = ENGINE->sound().playSoundLooped(currentMovementSoundName);
++		}
+ 		else
+ 			currentMovementSoundChannel = -1;
+ 	}
+@@ -342,6 +353,7 @@ void HeroMovementController::requestMovementStart(const CGHeroInstance * h, cons
+ 	assert(duringMovement == false);
+ 
+ 	duringMovement = true;
++	tv_prof_event = 1;
+ 	currentlyMovingHero = h;
+ 
+ 	ENGINE->cursor().hide();
+diff --git a/client/NetPacksClient.cpp b/client/NetPacksClient.cpp
+index 295572d..1f24134 100644
+--- a/client/NetPacksClient.cpp
++++ b/client/NetPacksClient.cpp
+@@ -48,6 +48,7 @@
+ #include "../lib/battle/BattleInfo.h"
+ #include "../lib/GameConstants.h"
+ #include "../lib/CPlayerState.h"
++#include <tinyvcmi_phase.h>
+ 
+ // TODO: as Tow suggested these template should all be part of CClient
+ // This will require rework spectator interface properly though
+@@ -511,7 +512,10 @@ void ApplyClientNetPackVisitor::visitTryMoveHero(TryMoveHero & pack)
+ 	switch(pack.result)
+ 	{
+ 		case TryMoveHero::SUCCESS:
++		{
++			TinyVCMISpan span("map.onHeroMoved");
+ 			GAME->map().onHeroMoved(h, pack.start, pack.end);
++		}
+ 			break;
+ 		case TryMoveHero::EMBARK:
+ 			GAME->map().onAfterHeroEmbark(h, pack.start, pack.end);
+@@ -528,7 +532,10 @@ void ApplyClientNetPackVisitor::visitTryMoveHero(TryMoveHero & pack)
+ 
+ 	for(auto &i : cl.playerint)
+ 		if(cl.gameInfo().getPlayerRelations(i.first, player) != PlayerRelations::ENEMIES)
++		{
++			TinyVCMISpan span(i.second->human ? "tileRevealed" : "ai.tileRevealed");
+ 			i.second->tileRevealed(pack.fowRevealed);
++		}
+ 
+ 	for(auto i=cl.playerint.begin(); i!=cl.playerint.end(); i++)
+ 	{
+@@ -540,6 +547,7 @@ void ApplyClientNetPackVisitor::visitTryMoveHero(TryMoveHero & pack)
+ 		{
+ 			// pack.src and pack.dst of enemy hero move may be not visible => 'verbose' should be false
+ 			const bool verbose = cl.gameInfo().getPlayerRelations(i->first, player) != PlayerRelations::ENEMIES;
++			TinyVCMISpan span(i->second->human ? "heroMoved" : "ai.heroMoved");
+ 			i->second->heroMoved(pack, verbose);
+ 		}
+ 	}
+diff --git a/client/PlayerLocalState.cpp b/client/PlayerLocalState.cpp
+index fc85b8d..4b8c203 100644
+--- a/client/PlayerLocalState.cpp
++++ b/client/PlayerLocalState.cpp
+@@ -8,6 +8,7 @@
+  *
+  */
+ #include "StdInc.h"
++#include <tinyvcmi_phase.h>
+ #include "PlayerLocalState.h"
+ 
+ #include "../lib/callback/CCallback.h"
+@@ -317,6 +318,7 @@ void PlayerLocalState::swapOwnedTowns(size_t pos1, size_t pos2)
+ 
+ void PlayerLocalState::synchronizeState()
+ {
++	TinyVCMISpan span("syncState");
+ 	JsonNode data;
+ 	serialize(data);
+ 	owner.cb->saveLocalState(data);
 diff --git a/client/ServerRunner.h b/client/ServerRunner.h
 index d0edf9a..6008ba9 100644
 --- a/client/ServerRunner.h
@@ -123,6 +275,26 @@ index d0edf9a..6008ba9 100644
  // Enable support for running vcmiserver as separate process. Unavailable on mobile systems
  #define ENABLE_SERVER_PROCESS
  #endif
+diff --git a/client/adventureMap/AdventureMapInterface.cpp b/client/adventureMap/AdventureMapInterface.cpp
+index d8037f0..48587eb 100644
+--- a/client/adventureMap/AdventureMapInterface.cpp
++++ b/client/adventureMap/AdventureMapInterface.cpp
+@@ -51,6 +51,7 @@
+ #include "../../lib/spells/adventure/AdventureSpellEffect.h"
+ #include "../../lib/spells/ISpellMechanics.h"
+ #include "../../lib/spells/Problem.h"
++#include <tinyvcmi_phase.h>
+ 
+ std::shared_ptr<AdventureMapInterface> adventureInt;
+ 
+@@ -106,6 +107,7 @@ void AdventureMapInterface::onHeroMovementStarted(const CGHeroInstance * hero)
+ 
+ void AdventureMapInterface::onHeroChanged(const CGHeroInstance *h)
+ {
++	TinyVCMISpan span("onHeroChanged");
+ 	widget->getHeroList()->updateElement(h);
+ 
+ 	if (h && h == GAME->interface()->localState->getCurrentHero() && !widget->getInfoBar()->showingComponents())
 diff --git a/client/adventureMap/AdventureMapShortcuts.cpp b/client/adventureMap/AdventureMapShortcuts.cpp
 index 586efce..9089fd7 100644
 --- a/client/adventureMap/AdventureMapShortcuts.cpp
@@ -139,6 +311,144 @@ index 586efce..9089fd7 100644
  }
  
  bool AdventureMapShortcuts::optionCanToggleLevel()
+diff --git a/client/adventureMap/CInfoBar.cpp b/client/adventureMap/CInfoBar.cpp
+index ec33b69..81e8412 100644
+--- a/client/adventureMap/CInfoBar.cpp
++++ b/client/adventureMap/CInfoBar.cpp
+@@ -9,6 +9,9 @@
+  */
+ 
+ #include "StdInc.h"
++
++#include <cstdio>
++
+ #include "CInfoBar.h"
+ 
+ #include "AdventureMapInterface.h"
+@@ -26,6 +29,7 @@
+ #include "../GameInstance.h"
+ #include "../gui/WindowHandler.h"
+ #include "../media/ISoundPlayer.h"
++#include "../render/Canvas.h"
+ #include "../render/IScreenHandler.h"
+ 
+ #include "../../lib/CConfigHandler.h"
+@@ -36,6 +40,10 @@
+ #include "../../lib/entities/hero/CHero.h"
+ #include "../../lib/mapObjects/CGTownInstance.h"
+ #include "../../lib/filesystem/Filesystem.h"
++#include "../../lib/entities/artifact/CArtifactInstance.h"
++#include "../../lib/gameState/InfoAboutArmy.h"
++
++extern "C" int tinyvcmi_map_cache; // MapViewCache.cpp
+ 
+ CInfoBar::CVisibleInfo::CVisibleInfo()
+ 	: CIntObject(0, Point(offset_x, offset_y))
+@@ -74,6 +82,12 @@ CInfoBar::VisibleHeroInfo::VisibleHeroInfo(const CGHeroInstance * hero)
+ 	}
+ }
+ 
++bool CInfoBar::VisibleHeroInfo::hasSelection() const
++{
++	const auto * tooltip = dynamic_cast<const CInteractableHeroTooltip *>(heroTooltip.get());
++	return tooltip && tooltip->hasSelection();
++}
++
+ CInfoBar::VisibleTownInfo::VisibleTownInfo(const CGTownInstance * town)
+ {
+ 	OBJECT_CONSTRUCTION;
+@@ -519,6 +533,31 @@ void CInfoBar::startEnemyTurn(PlayerColor color)
+ 	redraw();
+ }
+ 
++std::string CInfoBar::describeHero(const CGHeroInstance * hero)
++{
++	// what VisibleHeroInfo reads, with either tooltip
++	const InfoAboutHero info(hero, InfoAboutHero::EInfoLevel::DETAILED);
++	std::string result = std::to_string(hero->id.getNum()) + '/' + std::to_string(info.getIconIndex()) + '/' + hero->getHeroType()->getJsonKey() + '/' + info.name;
++	result += settings["gameTweaks"]["infoBarCreatureManagement"].Bool() ? "/1" : "/0";
++
++	for(int skill : info.details->primskills)
++		result += '/' + std::to_string(skill);
++	result += '/' + std::to_string(info.details->mana) + '/' + std::to_string(info.details->morale) + '/' + std::to_string(info.details->luck);
++
++	for(int slot = 0; slot < GameConstants::ARMY_SIZE; ++slot)
++	{
++		// CGarrisonSlot keeps the stack's address, so the panel must go when the stack does
++		const CStackInstance * stack = hero->getStackPtr(SlotID(slot));
++		result += '/';
++		if(!stack)
++			continue;
++		const auto * artifact = stack->getArt(ArtifactPosition::CREATURE_SLOT);
++		result += std::to_string(reinterpret_cast<uintptr_t>(stack)) + ':' + std::to_string(stack->getId().getNum()) + ':' + std::to_string(stack->getCount()) + ':' + std::to_string(artifact ? artifact->getTypeId().getNum() : -1);
++	}
++
++	return result;
++}
++
+ void CInfoBar::showHeroSelection(const CGHeroInstance * hero)
+ {
+ 	OBJECT_CONSTRUCTION;
+@@ -528,8 +567,35 @@ void CInfoBar::showHeroSelection(const CGHeroInstance * hero)
+ 	}
+ 	else
+ 	{
++		std::string heroNow = describeHero(hero);
++
++		// a slot chosen on the panel is let go of by making it again, as upstream does
++		const auto * shown = dynamic_cast<const VisibleHeroInfo *>(visibleInfo.get());
++		if(state == EState::HERO && shown && !shown->hasSelection() && heroNow == heroShown)
++		{
++			if(tinyvcmi_map_cache != 2 || !isActive())
++				return;
++
++			// the checking build (MAP_CACHE=2) makes it anyway and compares the two
++			Canvas screen = ENGINE->screenHandler().getScreenCanvas();
++			std::vector<ColorRGBA> before;
++			for(int y = pos.top(); y < pos.bottom(); ++y)
++				for(int x = pos.left(); x < pos.right(); ++x)
++					before.push_back(screen.getPixel(Point(x, y)));
++			visibleInfo = std::make_shared<VisibleHeroInfo>(hero);
++			redraw();
++			size_t wrong = 0;
++			size_t at = 0;
++			for(int y = pos.top(); y < pos.bottom(); ++y)
++				for(int x = pos.left(); x < pos.right(); ++x)
++					wrong += !(before[at++] == screen.getPixel(Point(x, y)));
++			std::printf("TVPANEL kept, %u of %u pixels differ\n", static_cast<unsigned>(wrong), static_cast<unsigned>(at));
++			return;
++		}
++
+ 		state = EState::HERO;
+ 		visibleInfo = std::make_shared<VisibleHeroInfo>(hero);
++		heroShown = std::move(heroNow);
+ 	}
+ 	redraw();
+ }
+diff --git a/client/adventureMap/CInfoBar.h b/client/adventureMap/CInfoBar.h
+index 9f71e6f..0d25040 100644
+--- a/client/adventureMap/CInfoBar.h
++++ b/client/adventureMap/CInfoBar.h
+@@ -76,6 +76,7 @@ private:
+ 		std::shared_ptr<LRClickableArea> wikiPortrait;
+ 	public:
+ 		VisibleHeroInfo(const CGHeroInstance * hero);
++		bool hasSelection() const;
+ 	};
+ 
+ 	class VisibleTownInfo : public CVisibleInfo
+@@ -144,6 +145,11 @@ private:
+ 	};
+ 
+ 	std::shared_ptr<CVisibleInfo> visibleInfo;
++
++	// TinyVCMI: everything the last hero panel was made from.  A step calls for the panel twice, and making it
++	// again when nothing on it changed held the map's drawing up for 90 ms each time.
++	std::string heroShown;
++	static std::string describeHero(const CGHeroInstance * hero);
+ 	EState state;
+ 	uint32_t timerCounter;
+ 	bool shouldPopAll = false;
 diff --git a/client/adventureMap/CMinimap.cpp b/client/adventureMap/CMinimap.cpp
 index 15ef56c..760b3e4 100644
 --- a/client/adventureMap/CMinimap.cpp
@@ -959,6 +1269,173 @@ index b8e3a92..f1e9d95 100644
  	void setTileSize(const Point & newValue);
  	void setViewCenter(const Point & newValue);
  	void setViewDimensions(const Point & newValue);
+diff --git a/client/media/CSoundHandler.cpp b/client/media/CSoundHandler.cpp
+index 47de49d..5b4fe2c 100644
+--- a/client/media/CSoundHandler.cpp
++++ b/client/media/CSoundHandler.cpp
+@@ -74,10 +74,19 @@ CSoundHandler::~CSoundHandler()
+ 
+ Mix_Chunk * CSoundHandler::getSoundChunkCached(const AudioPath & sound)
+ {
+-	if (soundChunks.find(sound) == soundChunks.end())
+-		soundChunks[sound].first = getSoundChunk(sound);
++	auto it = soundChunks.find(sound);
+ 
+-	return soundChunks[sound].first.get();
++	if (it == soundChunks.end())
++	{
++		// TinyVCMI: loading can let another thread run, and it may add the same sound and
++		// play it; keep the first one, since replacing it would free a chunk in use
++		MixChunkPtr chunk = getSoundChunk(sound);
++		it = soundChunks.try_emplace(sound).first;
++		if (!it->second.first)
++			it->second.first = std::move(chunk);
++	}
++
++	return it->second.first.get();
+ }
+ 
+ // Allocate an SDL chunk and cache it.
+@@ -192,7 +201,10 @@ int CSoundHandler::playSoundImpl(const AudioPath & sound, int repeats, bool useC
+ 		return -1;
+ 
+ 	int channel;
+-	MixChunkPtr chunkPtr = getSoundChunk(sound);
++	// TinyVCMI: upstream loads the sound here as well, so a cached sound was read and
++	// converted at every play, and an uncached one twice.  On the A25 that is 57 ms for a
++	// hero's hoofbeats and stopped the walk (core-log entry 53).
++	MixChunkPtr chunkPtr;
+ 	Mix_Chunk * chunk = nullptr;
+ 	if (!useCache)
+ 	{
+diff --git a/client/render/CAnimation.cpp b/client/render/CAnimation.cpp
+index 4b5b9d8..123e1f8 100644
+--- a/client/render/CAnimation.cpp
++++ b/client/render/CAnimation.cpp
+@@ -101,21 +101,31 @@ void CAnimation::printError(size_t frame, size_t group, std::string type) const
+ 	logGlobal->error("%s error: Request for frame not present in CAnimation! File name: %s, Group: %d, Frame: %d", type, name.getOriginalName(), group, frame);
+ }
+ 
+-CAnimation::CAnimation(const AnimationPath & Name, std::map<size_t, std::vector <ImageLocator> > layout, EImageBlitMode mode):
++CAnimation::CAnimation(const AnimationPath & Name, std::shared_ptr<const Layout> layout, EImageBlitMode mode):
+ 	name(boost::starts_with(Name.getName(), "SPRITES") ? Name : Name.addPrefix("SPRITES/")),
+-	source(layout),
++	source(std::move(layout)),
+ 	mode(mode)
+ {
+-	if(source.empty())
++	if(source->empty())
+ 		logAnim->error("Animation %s failed to load", Name.getOriginalName());
+ }
+ 
+ CAnimation::~CAnimation() = default;
+ 
++CAnimation::Layout & CAnimation::changeSource()
++{
++	if(!ownSource)
++	{
++		ownSource = std::make_shared<Layout>(*source);
++		source = ownSource;
++	}
++	return *ownSource;
++}
++
+ void CAnimation::duplicateImage(const size_t sourceGroup, const size_t sourceFrame, const size_t targetGroup)
+ {
+ 	ImageLocator clone(getImageLocator(sourceFrame, sourceGroup));
+-	source[targetGroup].push_back(clone);
++	changeSource()[targetGroup].push_back(clone);
+ }
+ 
+ std::shared_ptr<IImage> CAnimation::getImage(size_t frame, size_t group, bool verbose)
+@@ -141,22 +151,22 @@ std::shared_ptr<IImage> CAnimation::getImageImpl(size_t frame, size_t group, boo
+ 
+ size_t CAnimation::size(size_t group) const
+ {
+-	auto iter = source.find(group);
+-	if (iter != source.end())
++	auto iter = source->find(group);
++	if (iter != source->end())
+ 		return iter->second.size();
+ 	return 0;
+ }
+ 
+ void CAnimation::horizontalFlip()
+ {
+-	for(auto & group : source)
++	for(auto & group : changeSource())
+ 		for(size_t i = 0; i < group.second.size(); ++i)
+ 			horizontalFlip(i, group.first);
+ }
+ 
+ void CAnimation::verticalFlip()
+ {
+-	for(auto & group : source)
++	for(auto & group : changeSource())
+ 		for(size_t i = 0; i < group.second.size(); ++i)
+ 			verticalFlip(i, group.first);
+ }
+@@ -174,7 +184,7 @@ void CAnimation::horizontalFlip(size_t frame, size_t group)
+ 
+ 	auto locator = getImageLocator(frame, group);
+ 	locator.horizontalFlip = !locator.horizontalFlip;
+-	source[group][frame] = locator;
++	changeSource()[group][frame] = locator;
+ }
+ 
+ void CAnimation::verticalFlip(size_t frame, size_t group)
+@@ -190,7 +200,7 @@ void CAnimation::verticalFlip(size_t frame, size_t group)
+ 
+ 	auto locator = getImageLocator(frame, group);
+ 	locator.verticalFlip = !locator.verticalFlip;
+-	source[group][frame] = locator;
++	changeSource()[group][frame] = locator;
+ }
+ 
+ void CAnimation::playerColored(PlayerColor targetPlayer)
+@@ -214,7 +224,7 @@ ImageLocator CAnimation::getImageLocator(size_t frame, size_t group) const
+ {
+ 	try
+ 	{
+-		const ImageLocator & locator = source.at(group).at(frame);
++		const ImageLocator & locator = source->at(group).at(frame);
+ 
+ 		if (!locator.empty())
+ 			return locator;
+diff --git a/client/render/CAnimation.h b/client/render/CAnimation.h
+index 6b9e662..aabe0ec 100644
+--- a/client/render/CAnimation.h
++++ b/client/render/CAnimation.h
+@@ -25,9 +25,18 @@ class RenderHandler;
+ /// Class for handling animation
+ class CAnimation
+ {
++public:
++	//layout[group][position] - location of this frame
++	using Layout = std::map<size_t, std::vector <ImageLocator> >;
++
+ private:
+-	//source[group][position] - location of this frame
+-	std::map<size_t, std::vector <ImageLocator> > source;
++	// TinyVCMI: shared with RenderHandler and every other animation of the same file until
++	// this one changes it.  Upstream copied it twice for each animation made, and one icon
++	// of a list of hundreds, such as the hero's portrait, makes an animation.
++	std::shared_ptr<const Layout> source;
++	std::shared_ptr<Layout> ownSource;	// what source points to once this animation changed it
++
++	Layout & changeSource();
+ 
+ 	//bitmap[group][position], store objects with loaded bitmaps
+ 	std::map<size_t, std::map<size_t, std::shared_ptr<IImage> > > images;
+@@ -51,7 +60,7 @@ private:
+ 
+ 	std::shared_ptr<IImage> getImageImpl(size_t frame, size_t group=0, bool verbose=true);
+ public:
+-	CAnimation(const AnimationPath & Name, std::map<size_t, std::vector <ImageLocator> > layout, EImageBlitMode mode);
++	CAnimation(const AnimationPath & Name, std::shared_ptr<const Layout> layout, EImageBlitMode mode);
+ 	~CAnimation();
+ 
+ 	//duplicates frame at [sourceGroup, sourceFrame] as last frame in targetGroup
 diff --git a/client/render/CBitmapHandler.cpp b/client/render/CBitmapHandler.cpp
 index 1318ca1..6dbac7e 100644
 --- a/client/render/CBitmapHandler.cpp
@@ -1141,6 +1618,97 @@ index 5462f97..bf7113e 100644
 +#endif
  };
  
+diff --git a/client/renderSDL/RenderHandler.cpp b/client/renderSDL/RenderHandler.cpp
+index 72c9d58..f478c08 100644
+--- a/client/renderSDL/RenderHandler.cpp
++++ b/client/renderSDL/RenderHandler.cpp
+@@ -8,6 +8,7 @@
+  *
+  */
+ #include "StdInc.h"
++#include <tinyvcmi_phase.h>
+ #include "RenderHandler.h"
+ 
+ #include "SDLImage.h"
+@@ -158,7 +159,7 @@ void RenderHandler::initFromJson(AnimationLayoutMap & source, const JsonNode & c
+ 	}
+ }
+ 
+-RenderHandler::AnimationLayoutMap & RenderHandler::getAnimationLayout(const AnimationPath & path, int scalingFactor, EImageBlitMode mode)
++std::shared_ptr<RenderHandler::AnimationLayoutMap> & RenderHandler::getAnimationLayout(const AnimationPath & path, int scalingFactor, EImageBlitMode mode)
+ {
+ 	static constexpr std::array scaledSpritesPath = {
+ 		"", // 0x
+@@ -205,8 +206,9 @@ RenderHandler::AnimationLayoutMap & RenderHandler::getAnimationLayout(const Anim
+ 		initFromJson(result, config, mode);
+ 	}
+ 
+-	animationLayouts[actualPath] = result;
+-	return animationLayouts[actualPath];
++	auto & stored = animationLayouts[actualPath];
++	stored = std::make_shared<AnimationLayoutMap>(std::move(result));
++	return stored;
+ }
+ 
+ int RenderHandler::getScalingFactor() const
+@@ -216,7 +218,7 @@ int RenderHandler::getScalingFactor() const
+ 
+ ImageLocator RenderHandler::getLocatorForAnimationFrame(const AnimationPath & path, int frame, int group, int scaling, EImageBlitMode mode)
+ {
+-	const auto & layout = getAnimationLayout(path, scaling, mode);
++	const auto & layout = *getAnimationLayout(path, scaling, mode);
+ 	if (!layout.count(group))
+ 		return ImageLocator();
+ 
+@@ -240,6 +242,7 @@ std::shared_ptr<ScalableImageShared> RenderHandler::loadImageImpl(const ImageLoc
+ 			return locked;
+ 	}
+ 
++	TinyVCMISpan span("sprite");
+ 	auto sdlImage = loadImageFromFileUncached(locator);
+ 	auto scaledImage = std::make_shared<ScalableImageShared>(locator, sdlImage);
+ 
+@@ -498,7 +501,10 @@ void RenderHandler::addImageListEntries(const EntityService * service)
+ 			if (imageName.empty())
+ 				return;
+ 
+-			auto & layout = getAnimationLayout(AnimationPath::builtin("SPRITES/" + listName), 1, EImageBlitMode::COLORKEY);
++			auto & shared = getAnimationLayout(AnimationPath::builtin("SPRITES/" + listName), 1, EImageBlitMode::COLORKEY);
++			if (shared.use_count() > 1) // an animation has it; leave that one as it is
++				shared = std::make_shared<AnimationLayoutMap>(*shared);
++			auto & layout = *shared;
+ 
+ 			JsonNode entry;
+ 			entry["file"].String() = imageName;
+@@ -646,5 +652,5 @@ std::shared_ptr<AssetGenerator> RenderHandler::getAssetGenerator()
+ void RenderHandler::updateGeneratedAssets()
+ {
+ 	for(const auto & [key, value] : assetGenerator->generateAllAnimations())
+-		animationLayouts[key] = value;
++		animationLayouts[key] = std::make_shared<AnimationLayoutMap>(value);
+ }
+diff --git a/client/renderSDL/RenderHandler.h b/client/renderSDL/RenderHandler.h
+index 15c4291..823d5e1 100644
+--- a/client/renderSDL/RenderHandler.h
++++ b/client/renderSDL/RenderHandler.h
+@@ -28,7 +28,7 @@ class RenderHandler final : public IRenderHandler
+ 
+ 	std::map<AnimationPath, std::map<int, std::map<int, std::pair<std::string, CDefFile::SSpriteDef>>>> animationSpriteDefs;
+ 	std::map<AnimationPath, std::weak_ptr<CDefFile>> animationFiles;
+-	std::map<AnimationPath, AnimationLayoutMap> animationLayouts;
++	std::map<AnimationPath, std::shared_ptr<AnimationLayoutMap>> animationLayouts; // TinyVCMI: shared with the animations made from them
+ 	std::map<SharedImageLocator, std::weak_ptr<ScalableImageShared>> imageFiles;
+ 	std::map<EFonts, std::shared_ptr<const IFont>> fonts;
+ 	std::shared_ptr<AssetGenerator> assetGenerator;
+@@ -39,7 +39,7 @@ class RenderHandler final : public IRenderHandler
+ 	std::pair<std::string, CDefFile::SSpriteDef> getAnimationSpriteDef(const AnimationPath & path, int frame, int group);
+ 	ImagePath getAnimationFrameName(const AnimationPath & path, int frame, int group);
+ 	std::shared_ptr<CDefFile> getAnimationFile(const AnimationPath & path);
+-	AnimationLayoutMap & getAnimationLayout(const AnimationPath & path, int scalingFactor, EImageBlitMode mode);
++	std::shared_ptr<AnimationLayoutMap> & getAnimationLayout(const AnimationPath & path, int scalingFactor, EImageBlitMode mode);
+ 	void initFromJson(AnimationLayoutMap & layout, const JsonNode & config, EImageBlitMode mode) const;
+ 
+ 	void addImageListEntry(size_t index, size_t group, const std::string & listName, const std::string & imageName);
 diff --git a/client/renderSDL/SDLImage.cpp b/client/renderSDL/SDLImage.cpp
 index c7c04b7..e1d6ca5 100644
 --- a/client/renderSDL/SDLImage.cpp
@@ -1426,6 +1994,34 @@ index 7200eaa..13aa53f 100644
  }
  
  void CButton::setBorderColor(std::optional<ColorRGBA> newBorderColor)
+diff --git a/client/widgets/MiscWidgets.cpp b/client/widgets/MiscWidgets.cpp
+index eff27c8..e613151 100644
+--- a/client/widgets/MiscWidgets.cpp
++++ b/client/widgets/MiscWidgets.cpp
+@@ -391,6 +391,11 @@ CInteractableHeroTooltip::CInteractableHeroTooltip(Point pos, const CGHeroInstan
+ 	garrison = std::make_shared<CGarrisonInt>(pos + Point(0, 73), 4, Point(0, 0), hero, nullptr, true, true, CGarrisonInt::ESlotsLayout::REVERSED_TWO_ROWS);
+ }
+ 
++bool CInteractableHeroTooltip::hasSelection() const
++{
++	return garrison && garrison->getSelection();
++}
++
+ void CInteractableHeroTooltip::init(const InfoAboutHero & hero)
+ {
+ 	OBJECT_CONSTRUCTION;
+diff --git a/client/widgets/MiscWidgets.h b/client/widgets/MiscWidgets.h
+index ff5ffcc..740a809 100644
+--- a/client/widgets/MiscWidgets.h
++++ b/client/widgets/MiscWidgets.h
+@@ -114,6 +114,7 @@ class CInteractableHeroTooltip : public CIntObject
+ 	void init(const InfoAboutHero & hero);
+ public:
+ 	CInteractableHeroTooltip(Point pos, const CGHeroInstance * hero);
++	bool hasSelection() const; // TinyVCMI: an army slot is chosen
+ };
+ 
+ /// Class for town tooltip. Does not have any background!
 diff --git a/clientapp/CMakeLists.txt b/clientapp/CMakeLists.txt
 index 61caed1..b77ee17 100644
 --- a/clientapp/CMakeLists.txt
@@ -1615,6 +2211,26 @@ index cf20d09..ba120bd 100644
  using NetworkContext = boost::asio::io_context;
  #else
  using NetworkContext = boost::asio::io_service;
+diff --git a/lib/pathfinder/PathfinderCache.cpp b/lib/pathfinder/PathfinderCache.cpp
+index 80b9864..f03d908 100644
+--- a/lib/pathfinder/PathfinderCache.cpp
++++ b/lib/pathfinder/PathfinderCache.cpp
+@@ -15,6 +15,7 @@
+ 
+ #include "../callback/IGameInfoCallback.h"
+ #include "../mapObjects/CGHeroInstance.h"
++#include <tinyvcmi_phase.h>
+ 
+ VCMI_LIB_NAMESPACE_BEGIN
+ 
+@@ -28,6 +29,7 @@ std::shared_ptr<PathfinderConfig> PathfinderCache::createConfig(const CGHeroInst
+ 
+ std::shared_ptr<CPathsInfo> PathfinderCache::buildPaths(const CGHeroInstance * h)
+ {
++	TinyVCMISpan span("paths");
+ 	auto result = std::make_shared<CPathsInfo>(cb->getMapSize(), h);
+ 	auto config = createConfig(h, *result);
+ 
 diff --git a/lib/texts/TextOperations.cpp b/lib/texts/TextOperations.cpp
 index 15ba831..55fe71b 100644
 --- a/lib/texts/TextOperations.cpp
@@ -1664,3 +2280,39 @@ index 15ba831..55fe71b 100644
  }
  
  void TextOperations::trimRightUnicode(std::string & text, const size_t amount)
+diff --git a/server/CGameHandler.cpp b/server/CGameHandler.cpp
+index ca0afc7..4f9dd08 100644
+--- a/server/CGameHandler.cpp
++++ b/server/CGameHandler.cpp
+@@ -86,6 +86,7 @@
+ #include <vcmi/events/AdventureEvents.h>
+ 
+ #include <boost/lexical_cast.hpp>
++#include <tinyvcmi_phase.h>
+ 
+ #define COMPLAIN_RET_IF(cond, txt) do {if (cond){complain(txt); return;}} while(0)
+ #define COMPLAIN_RET_FALSE_IF(cond, txt) do {if (cond){complain(txt); return false;}} while(0)
+@@ -494,6 +495,7 @@ void CGameHandler::handleClientDisconnection(GameConnectionID connectionID, cons
+ 
+ void CGameHandler::handleReceivedPack(GameConnectionID connection, CPackForServer & pack)
+ {
++	TinyVCMISpan span(typeid(pack).name());
+ 	//prepare struct informing that action was applied
+ 	auto sendPackageResponse = [&](bool successfullyApplied)
+ 	{
+@@ -979,6 +981,7 @@ bool CGameHandler::moveHero(ObjectInstanceID hid, int3 dst, EMovementMode moveme
+ 	// should be called if hero changes tile but before applying TryMoveHero package
+ 	auto leaveTile = [&]()
+ 	{
++		TinyVCMISpan span("srv.leave");
+ 		for(const auto & objID : gameState().getMap().getTile(h->visitablePos()).visitableObjects)
+ 			gameState().getObjInstance(objID)->onHeroLeave(*this, h);
+ 
+@@ -1555,6 +1558,7 @@ void CGameHandler::heroExchange(ObjectInstanceID hero1, ObjectInstanceID hero2)
+ 
+ void CGameHandler::sendAndApply(CPackForClient & pack)
+ {
++	TinyVCMISpan span("srv.send");
+ 	gameServer().applyPack(pack);
+ }
+ 

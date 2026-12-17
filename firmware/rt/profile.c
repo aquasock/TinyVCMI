@@ -36,14 +36,22 @@
 #define PROFILE_HOTSPOTS 1
 #endif
 /* The one phase the hotspot table samples (TV_PHASE_*, tv_profile.h), or -1 for
-   all of them.  Samples in other phases are left out, not counted as dropped. */
+   all of them.  Samples in other phases are left out, not counted as dropped.
+   -2 takes all of them and puts a tag in each count's top byte: the phase, 16 for
+   a thread other than the render thread, 32 while tv_prof_event is set. */
 #ifndef PROFILE_PHASE
 #define PROFILE_PHASE -1
+#endif
+/* 1 keeps the heavy frames and named spans and prints them with each window
+   (tv_profile.h); printing them stops the program for up to 0.2 s, so the audio
+   underruns of such a run are its own.  The app's makefile sets it. */
+#ifndef PROFILE_TIMELINE
+#define PROFILE_TIMELINE 0
 #endif
 #define LINE_GAP_CYCLES (TV_CORE_HZ / 2000u)	/* 0.5 ms */
 
 struct entry {
-	uint32_t pc, ra, count;
+	uint32_t pc, ra, count;	/* tag in the top byte */
 };
 
 volatile int tv_rt_quiet;
@@ -112,7 +120,7 @@ static uint32_t au_level_min, au_under_last, au_frames_last;
 
 /* Where each frame's time goes (tv_profile.h). */
 #define KINDS 4u
-volatile uint32_t tv_prof_phase;
+volatile uint32_t tv_prof_phase, tv_prof_event;
 #define TILE_COUNTS 4u
 volatile uint32_t tv_prof_tiles[TILE_COUNTS];
 static uint32_t frame_ticks[TV_PHASES][KINDS];
@@ -121,6 +129,16 @@ static uint32_t class_frames[2], class_tiles[2][TILE_COUNTS];
 static uint32_t render_thread;
 /* firmware/rt/pthread.c: the running thread's serial * 2, plus 1 if parked */
 extern uint32_t tv_thread_sample(void) __attribute__((weak));
+
+/* The heavy frames and spans of this window (tv_profile.h). */
+#define HEAVY_KEPT 96u
+#define SPANS_KEPT 1024u
+#define OWN_THREADS 64u
+static uint16_t heavy_ticks[HEAVY_KEPT][TV_PHASES][KINDS];
+static uint32_t heavy_at[HEAVY_KEPT], heavy_ms[HEAVY_KEPT], heavy_n;
+static struct { const char *name; uint32_t start, ms, own, thread; } spans[SPANS_KEPT];
+static volatile uint32_t spans_n, spans_lost;
+static volatile uint32_t own_ticks[OWN_THREADS];
 
 static void count_phase(void)
 {
@@ -132,6 +150,47 @@ static void count_phase(void)
 		phase = TV_PHASE_OTHER;
 	uint32_t waits = (who & 1u) || (!other && phase >= TV_PHASE_FLOOR);
 	frame_ticks[phase][other * 2u + waits]++;
+	if (!(who & 1u))
+		own_ticks[(who >> 1) % OWN_THREADS]++;
+}
+
+static uint64_t mtime(void);
+static uint32_t now_ms(void)
+{
+	return (uint32_t)((mtime() - start_mtime) / (MTIME_HZ / 1000u));
+}
+
+void tv_prof_span_begin(struct tv_prof_span *s)
+{
+	if (!PROFILE_TIMELINE || !table)
+		return;
+	s->thread = tv_thread_sample ? tv_thread_sample() >> 1 : 0;
+	s->own = own_ticks[s->thread % OWN_THREADS];
+	s->start = now_ms();
+}
+
+void tv_prof_span_end(const struct tv_prof_span *s, const char *name)
+{
+	if (!PROFILE_TIMELINE || !table)
+		return;
+	uint32_t ms = now_ms() - s->start;
+	if (ms < 2u)
+		return;
+	/* the dump, which reads and empties the list, runs in the interrupt */
+	uint32_t was;
+	__asm__ volatile("csrrci %0, mstatus, 8" : "=r"(was));
+	if (spans_n < SPANS_KEPT) {
+		spans[spans_n].name = name;
+		spans[spans_n].start = s->start;
+		spans[spans_n].ms = ms;
+		spans[spans_n].own = own_ticks[s->thread % OWN_THREADS] - s->own;
+		spans[spans_n].thread = s->thread;
+		spans_n++;
+	} else {
+		spans_lost++;
+	}
+	if (was & 8u)
+		__asm__ volatile("csrsi mstatus, 8");
 }
 
 void tv_prof_frame(uint32_t ms)
@@ -139,6 +198,13 @@ void tv_prof_frame(uint32_t ms)
 	uint32_t c = ms >= 60u;
 
 	render_thread = tv_thread_sample ? tv_thread_sample() >> 1 : 0;
+	if (PROFILE_TIMELINE && c && table && heavy_n < HEAVY_KEPT) {
+		for (uint32_t p = 0; p < TV_PHASES; p++)
+			for (uint32_t k = 0; k < KINDS; k++)
+				heavy_ticks[heavy_n][p][k] = (uint16_t)frame_ticks[p][k];
+		heavy_at[heavy_n] = now_ms();
+		heavy_ms[heavy_n++] = ms;
+	}
 	for (uint32_t p = 0; p < TV_PHASES; p++)
 		for (uint32_t k = 0; k < KINDS; k++) {
 			class_ticks[c][p][k] += frame_ticks[p][k];
@@ -169,16 +235,16 @@ static void set_cmp(uint64_t at)
 }
 
 #if PROFILE_HOTSPOTS
-static void count(uint32_t pc, uint32_t ra)
+static void count(uint32_t pc, uint32_t ra, uint32_t tag)
 {
-	uint32_t h = ((pc >> 1) * 0x9e3779b1u ^ ra * 0x85ebca6bu) >> (32 - TABLE_BITS);
+	uint32_t h = ((pc >> 1) * 0x9e3779b1u ^ ra * 0x85ebca6bu ^ tag * 0xc2b2ae35u) >> (32 - TABLE_BITS);
 	for (int i = 0; i < PROBES; i++, h = (h + 1) & (TABLE_SIZE - 1)) {
 		struct entry *e = &table[h];
-		if (e->count && (e->pc != pc || e->ra != ra))
+		if (e->count && (e->pc != pc || e->ra != ra || (e->count >> 24) != tag))
 			continue;
 		e->pc = pc;
 		e->ra = ra;
-		e->count++;
+		e->count = (e->count | tag << 24) + 1u;
 		samples++;
 		return;
 	}
@@ -196,12 +262,56 @@ static void end_line(void)
 		;
 }
 
+static const char *const names[TV_PHASES] = {
+	"other", "events", "tcheck", "tdraw", "mapcopy", "redraw",
+	"scrcopy", "cache", "floor", "flip", "engine"
+};
+
+static void dump_timeline(void)
+{
+	for (uint32_t i = 0; i < heavy_n; i++) {
+		tv_put_str("TVHF at=");
+		tv_put_dec(heavy_at[i]);
+		tv_put_str(" n=");
+		tv_put_dec(heavy_ms[i]);
+		for (uint32_t p = 0; p < TV_PHASES; p++) {
+			const uint16_t *t = heavy_ticks[i][p];
+
+			if (!(t[0] | t[1] | t[2] | t[3]))
+				continue;
+			tv_put_char(' ');
+			tv_put_str(names[p]);
+			for (uint32_t k = 0; k < KINDS; k++) {
+				tv_put_char(k ? '/' : '=');
+				tv_put_dec(t[k]);
+			}
+		}
+		end_line();
+	}
+	heavy_n = 0;
+	for (uint32_t i = 0; i < spans_n; i++) {
+		tv_put_str("TVSP ");
+		tv_put_str(spans[i].name);
+		tv_put_str(" at=");
+		tv_put_dec(spans[i].start);
+		tv_put_str(" n=");
+		tv_put_dec(spans[i].ms);
+		tv_put_str(" own=");
+		tv_put_dec(spans[i].own);
+		tv_put_str(" t=");
+		tv_put_dec(spans[i].thread);
+		end_line();
+	}
+	if (spans_lost) {
+		tv_put_str("TVSP lost=");
+		tv_put_dec(spans_lost);
+		end_line();
+	}
+	spans_n = spans_lost = 0;
+}
+
 static void dump_phases(void)
 {
-	static const char *const names[TV_PHASES] = {
-		"other", "events", "tcheck", "tdraw", "mapcopy", "redraw",
-		"scrcopy", "cache", "floor", "flip", "engine"
-	};
 
 	for (uint32_t c = 0; c < 2; c++) {
 		if (!class_frames[c])
@@ -426,6 +536,7 @@ static void dump(void)
 		end_line();
 	}
 	dump_phases();
+	dump_timeline();
 	/* The hotspot table is 34,438 of a window's 35,333 bytes, and at the
 	   UART's 10 microseconds a character that is 344 ms of transmit time every
 	   window -- a stall the game shows as a visible hitch once per window, on
@@ -503,8 +614,17 @@ void tv_profile_isr(void)
 	   presents varying from 50 to 159 ms and the animation hitching, and it
 	   disappeared entirely with the profiler off. */
 #if PROFILE_HOTSPOTS
-	if (PROFILE_PHASE < 0 || tv_prof_phase == (uint32_t)PROFILE_PHASE)
-		count(pc, tv_prof_ra);
+	if (PROFILE_PHASE < 0 || tv_prof_phase == (uint32_t)PROFILE_PHASE) {
+		uint32_t tag = 0;
+
+		if (PROFILE_PHASE == -2) {
+			uint32_t who = tv_thread_sample ? tv_thread_sample() : 0;
+
+			tag = (tv_prof_phase & 15u) | ((who >> 1) != render_thread ? 16u : 0u) |
+			      (tv_prof_event ? 32u : 0u);
+		}
+		count(pc, tv_prof_ra, tag);
+	}
 #else
 	(void)pc;
 #endif
