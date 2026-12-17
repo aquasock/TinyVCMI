@@ -23,7 +23,7 @@ def main() -> int:
     last = int(sys.argv[3]) if len(sys.argv) > 3 else 1 << 30
     w, hz = -1, 1000
     frames = collections.Counter()
-    tiles = collections.defaultdict(lambda: [0, 0])
+    tiles = collections.defaultdict(lambda: [0, 0, 0, 0])
     ticks = collections.defaultdict(lambda: [0, 0, 0, 0])
     order: list[str] = []
     for line in open(sys.argv[1], errors="replace"):
@@ -31,14 +31,16 @@ def main() -> int:
             w = int(m[1])
             if m := re.search(r"hz=(\d+)", line):
                 hz = int(m[1])
-        m = re.search(r"TVFR ([LH]) n=(\d+) tiles=(\d+)/(\d+)", line)
+        m = re.search(r"TVFR ([LH]) n=(\d+) tiles=([\d/]+)", line)
         if not m or not first <= w <= last:
             continue
         c = m[1]
         frames[c] += int(m[2])
-        tiles[c][0] += int(m[3])
-        tiles[c][1] += int(m[4])
+        for i, n in enumerate(m[3].split("/")):
+            tiles[c][i] += int(n)
         for name, *kinds in re.findall(r" (\w+)=(\d+)/(\d+)/(\d+)/(\d+)", line):
+            if name == "tiles":
+                continue
             if name not in order:
                 order.append(name)
             for k in range(4):
@@ -58,7 +60,8 @@ def main() -> int:
         idle += quiet
         print(f"{'light' if c == 'L' else 'heavy'}: {n} frames, {whole * ms:.1f} ms each, "
               f"idle {quiet * ms:.1f}; tiles checked {tiles[c][0] / n:.0f}, "
-              f"redrawn {tiles[c][1] / n:.1f}")
+              f"changed {tiles[c][1] / n:.1f}, kept ones used {tiles[c][2] / n:.1f}, "
+              f"wrong {tiles[c][3]}")
         for p in order:
             t = ticks[c, p]
             if sum(t):

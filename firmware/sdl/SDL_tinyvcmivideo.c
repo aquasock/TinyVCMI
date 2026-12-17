@@ -229,6 +229,15 @@ static const struct script_step_t input_script[] = {
 				   SDL_GetTicks64 counts microseconds, so it still
 				   arrives as clicks==1 (TOOL-081, entry 12) */
 	{ 0, 0, 0, 80 },		/* release: meant to send the hero to 647,475 */
+	{ 0, 0, 0, 30000 },	/* a still map, long enough to measure */
+	{ -7, -145, 0, 1000 },	/* onto the road beside the hero at 400,270 */
+	{ 0, 0, 1, 100 },	/* a click sets the path ... */
+	{ 0, 0, 0, 3000 },
+	{ 0, 0, 1, 100 },	/* ... and a second one walks it */
+	{ 0, 0, 0, 10000 },
+	{ 800, 0, 0, 12000 },	/* the right edge, which pans the map */
+	{ -800, 0, 0, 12000 },	/* back along it from the left edge */
+	{ 400, 0, 0, 30000 },	/* and a still map again */
 	{ 0, 0, 0, 0 },		/* script over */
 };
 static int script_at;

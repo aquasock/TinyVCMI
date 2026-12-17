@@ -225,6 +225,7 @@ Topic IDs are the `record_id` prefix. An entry reserves a namespace; it does not
 | What is entry 31's read fault, and is there a fix? | DDR3 | DDR3-006 |
 | In what unit do the port's SDL ticks count? | TOOL | TOOL-081 |
 | Can a sweep start from an earlier build's placement? | TOOL | TOOL-082 |
+| How large may an SDL surface be before its blits go wrong? | TOOL | TOOL-084 |
 | Are a clock's hold failures and the picture acceptable, and how is an image accepted? | TOOL | TOOL-083 |
 | Can the fabric scale and colour an 8-bit page instead of the A25 drawing 32 bits? | VIDEO | VIDEO-004 |
 | Why does the picture carry thin vertical lines or smear into stripes, and how is it fixed? | VIDEO | VIDEO-005 |
@@ -363,11 +364,12 @@ DDR3-006: "Entry 31's read fault is ctrl_glue's 0x3C 0x50 hand-over switching se
 TOOL-081: "SDL_GetTicks64 returns microseconds where SDL counts milliseconds, so a program measuring time in ticks sees a thousandth of the interval; Exult ran ten times too fast on TinyExult's port until it was corrected"
 TOOL-082: "nextpnr restores each cell's bel from NEXTPNR_BEL and never moves it, so a netlist can start from an earlier build's placement: 13 s against 1,381 s, byte-identical when nothing changed, with a patched placer for partially bound clusters; placement is preserved but the seed's routing still varies; onto a changed netlist it now runs but loses 4 to 37 MHz of pclk, so timing is closed with fresh seeds"
 TOOL-083: "A clock on general routing fails on some placements and a hold count predicts nothing, so an image is accepted by closing every clock and passing a board gate that checks picture and audio, then the operator's eye and ear"
+TOOL-084: "SDL 2.32.10's software blits cut a rectangle's x and y to 16 bits, so a surface over 65,536 pixels tall or wide blits from and to the wrong place without an error"
 VIDEO-004: "An 8-bit indexed page that the fabric scales and colours costs the A25 a byte a pixel, 230 KB a frame at 640x360 against 3.6 MB for 32 bits, and a palette rotation 256 writes; it is the architecture behind TinyExult's speed-up, with the block RAMs launched from falling-edge registers and no_rw_check"
 VIDEO-005: "Vertical lines and smears come from the line buffers' inputs launching on pix_clk's rising edge into RAMs that pix_clk reaches late; instantiated DFFN on the falling edge plus no_rw_check removes the hold race, and the picture is unchanged clock for clock"
 VIDEO-006: "The two pages 4 MiB apart share every bank's rows, so the alternating copy opens a row each request: 23.55 ms a page in simulation, matching the board's 23.5; page 1 one bank further on (+4 KiB) gives 12.73 ms (15.42 on the board with the raster on), and the rest is the bus turning every request; VCMI's present makes no page-to-page copy, so the game does not see it"
 VIDEO-007: "Panning's refused 32-bit copies all came from VCMI's map tile cache, 1,106 pixels wide and drawn at any column; a 1,112-pixel cache and an 8-pixel pan snap put them on the engine in firmware, panning rising from 11.2 to 12.2 to 14.9 to 18.4 presents a second; what is left is the animated tiles redrawn on every second present; a lower palette floor is no saving while each blit flushes the whole D-cache"
-VIDEO-008: "A still adventure map runs at 17.1 fps, alternating 33.3 ms frames at the 30 fps cap with 83.6 ms frames that redraw about 39 animated tiles at 1.08 ms each; the fixed 90 ms animation step makes the map animate 1.54 times too fast at that rate, so the redraws also come too often"
+VIDEO-008: "A still adventure map ran at 17.1 fps, half of every second frame redrawing about 39 animated tiles at 1.08 ms each, 1.54 times too often; with the animation on the clock it runs at 21.6 and with finished tiles kept as well at 27.1, against the 30 fps floor"
 PROV-001: "Reuse source and interface ideas with their original license boundaries and attribution intact"
 ```
 
@@ -2030,6 +2032,18 @@ PROV-001: "Reuse source and interface ideas with their original license boundari
     - "TinyExult build/ae350/x8 to x10 nextpnr hold reports, not committed"
   verification: "Measured in TinyExult across 36 seeds of one RTL and on its board, with the checks proved both ways against recordings the operator also judged. This repository's own pixel clock is on the same general routing, so the exposure is the same; whether any of its seeds has shipped a picture or audio fault of this kind has not been established, and the tools were not run here. Revised 2026-12-01: the fault did appear here — h1 seed 9 smeared into stripes after about two minutes and h1 seed 13 drew correct art with thin vertical lines, against v0.2.0's clean picture, both following pix_clk hold violations into the video line buffer — and after VIDEO-005's launch fix, seed 6 of build/ae350/n1 is the first placement seen in either project to both close every clock and report zero hold violations of any kind, which no seed of TinyExult's 36 managed. Revised 2026-12-13 (core-log entry 44): the statement's reason for general routing now follows TOOL-075, which found the other sites' plane pips present but unlinked in the database, not absent."
 
+- record_id: TOOL-084
+  topic_id: TOOL
+  title: "SDL's software blits cut rectangle positions to 16 bits"
+  status: VERIFIED
+  verified_date: 2026-12-16
+  statement: "SDL 2.32.10's SDL_SoftBlit computes the source and destination addresses from (Uint16)srcrect->y, (Uint16)srcrect->x and the same of dstrect, so a blit at row 65,536 or beyond reads or writes the row modulo 65,536. SDL creates such a surface and reports no error."
+  consequence: "No surface that is blitted may be taller or wider than 65,536 pixels. The adventure map's kept tiles, first laid out 32 pixels wide and 262,144 tall, shared their memory four ways; they are now 128 by 65,536, with a static_assert on the height."
+  sources:
+    - "SDL 2.32.10 src/video/SDL_blit.c, SDL_SoftBlit, lines 69 to 78"
+    - "TinyVCMI firmware/vcmi/vcmi-1.7.5-ae350.patch (client/mapView/MapViewCache.h, keptSets)"
+  verification: "Read in the source on 2026-12-16 after the map's checked build reported 20,830 kept tiles different from a fresh redraw (core-log entry 52); with the surface inside the limit the same check found none."
+
 - record_id: VIDEO-004
   topic_id: VIDEO
   title: "An 8-bit indexed frame that the fabric scales and colours costs the A25 a twentieth of a 32-bit one"
@@ -2086,15 +2100,16 @@ PROV-001: "Reuse source and interface ideas with their original license boundari
 
 - record_id: VIDEO-008
   topic_id: VIDEO
-  title: "A still adventure map spends half of every second frame redrawing about 39 animated tiles, and redraws them 1.54 times too often"
+  title: "A still adventure map ran at 17.1 fps redrawing about 39 animated tiles too often, and runs at 27.1 with the animation on the clock and finished tiles kept"
   status: VERIFIED
   verified_date: 2026-12-16
   statement: "On build/ae350/sta12 seed 8, with the profiler's hotspot table off and the scripted route's still map (pointer 407,415), 1,538 frames over nine 10-second windows ran at 17.1 a second, half of them light at 33.3 ms, which is the present's two-blank floor, and half heavy at 83.6 ms. A heavy frame is 42.0 ms drawing 38.9 changed tiles of the 380 checked (1.08 ms a 32x32 tile), 14.4 ms waiting for the blitter, 8.0 ms waiting for the page flip's vertical blank, 7.0 ms checking tiles, 5.5 ms copying tiles to the screen, 3.2 ms other redraw and 2.6 ms events and input. Nothing useful ran in 27 per cent of the time: 16.2 ms of a light frame, which the cap would hold anyway, and 14.8 ms of a heavy one. Sampling only the tile drawing put 30.6 per cent of it in CSDL_Ext::blit8bppAlphaTo24bpp and 10.5 in SDL's Blit1to4Key and SDL_MapSurface; the rest is spread over image lookups, dimension queries, palette swaps and shared-pointer counts, SDLImageShared::dimensions alone 7.5."
-  consequence: "The map's frame rate is the cost of redrawing animated tiles and how often that happens, not the page copy or the fabric. MapViewController adds TINYVCMI_ANIM_STEP_MS, 90, to animationTime every present against VCMI's 180 ms image time, a step chosen at 10.4 presents a second; at 17.1 the map animates 1.54 times too fast and every second frame is heavy, where real time would make it about one in four. A tile's finished pixels can be kept for each animation frame, but not under the tile's existing checksum, which is eight one-byte fields and takes the animation frame of only the first animated object on the tile. Waiting is the smaller saving: the light frames' is the 30 fps cap, and the heavy frames' flip wait would need a third page."
+  consequence: "The map's frame rate was the cost of redrawing animated tiles and how often that happened, not the page copy or the fabric. MapViewController added a fixed 90 ms to animationTime every present against VCMI's 180 ms image time, so at 17.1 presents a second the map animated 1.54 times too fast; it now adds the elapsed time, which alone gives 21.6 fps on a view of the same load. MapViewCache now also keeps the finished pixels of animated tiles, 8,192 of them in 32 MiB, and copies a frame it has drawn before, which gives 27.1 fps with nearly every frame under 60 ms, against the present's 30 fps floor. The kept tile is found by MapRenderer::getTileKey, which must name everything each layer's renderTile reads: the existing checksum cannot serve, being eight one-byte fields that take the animation frame of only the first animated object. Boats, monsters under attack, moving or fading objects and the debug views are always redrawn. What is left in a 36.7 ms frame is mostly waiting for the raster and the blitter (20 ms) and checking all 380 tiles (8 ms)."
   sources:
     - "TinyVCMI firmware/rt/profile.c (count_phase, tv_prof_frame, the TVFR lines), firmware/rt/include/tv_profile.h (phases and columns), tools/profile_frames.py"
+    - "TinyVCMI firmware/vcmi/vcmi-1.7.5-ae350.patch (MapViewCache::drawTile, MapRenderer::getTileKey, tinyvcmi_anim_step)"
     - "VCMI 1.7.5 client/mapView/MapViewCache.cpp (updateTile), MapRenderer.cpp (MapRendererObjects::checksum), MapRendererContext.cpp (objectImageIndex, terrainImageIndex) and MapViewController.cpp (TINYVCMI_ANIM_STEP_MS, in firmware/vcmi/vcmi-1.7.5-ae350.patch)"
-  verification: "Measured on the board on 2026-12-16 (core-log entry 51) in build/runs/vcmi-prof1.log, windows 24 to 32, and build/runs/vcmi-prof3.log, windows 24 to 31, for the tile-drawing hotspots, with no blitter fault. One view of one scenario: entry 49's still map, with the hotspot table on, ran at 12.3 to 12.5, so the rate depends on how many animated tiles are in view."
+  verification: "Measured on the board on 2026-12-16 (core-log entry 51) in build/runs/vcmi-prof1.log, windows 24 to 32, and build/runs/vcmi-prof3.log, windows 24 to 31, for the tile-drawing hotspots, with no blitter fault. One view of one scenario: entry 49's still map, with the hotspot table on, ran at 12.3 to 12.5, so the rate depends on how many animated tiles are in view. Revised the same day (core-log entry 52) with both changes made: build/runs/vcmi-clock.log and vcmi-kept.log, windows 24 to 28, 38 to 39 animated tiles each; the scenario draws its starting town at random, so runs are comparable only by that count, and vcmi-old.log drew 60 and ran at 14.0. MAP_CACHE=2 redrew about 41,000 kept tiles on still, walking and panning maps and found none different."
 ```
 
 ---

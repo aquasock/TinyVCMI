@@ -301,6 +301,272 @@ index add5dd2..3861cdd 100644
  	// TODO: avoid excessive redraws
  	CIntObject::showAll(to);
  }
+diff --git a/client/mapView/MapRenderer.cpp b/client/mapView/MapRenderer.cpp
+index bcbd7cf..3e4de89 100644
+--- a/client/mapView/MapRenderer.cpp
++++ b/client/mapView/MapRenderer.cpp
+@@ -833,3 +833,160 @@ void MapRenderer::renderTile(IMapRendererContext & context, Canvas & target, con
+ 			rendererFow.renderTile(context, target, coordinates);
+ 	}
+ }
++
++// TinyVCMI: the key of a tile's finished pixels. Each addToKey names what its renderTile
++// above reads and nothing is inferred, so a change to a renderTile must be made there too;
++// MAP_CACHE=2 (firmware/apps/vcmi/Makefile) redraws every kept tile and compares it.
++
++void MapRendererTerrain::addToKey(IMapRendererContext & context, const int3 & coordinates, MapTileKey & key)
++{
++	const TerrainTile & mapTile = context.getMapTile(coordinates);
++	int32_t terrainIndex = mapTile.getTerrainID().getNum();
++
++	key.add(terrainIndex);
++	key.add(mapTile.terView | mapTile.extTileFlags << 8);
++
++	if(!mapTile.getTerrain()->paletteAnimation.empty())
++	{
++		int groupCount = storage.groupCount(terrainIndex, mapTile.extTileFlags % 4, mapTile.terView);
++		key.add(groupCount > 1 ? context.terrainImageIndex(groupCount) : 0);
++		key.animated |= groupCount > 1;
++	}
++}
++
++void MapRendererRiver::addToKey(IMapRendererContext & context, const int3 & coordinates, MapTileKey & key)
++{
++	const TerrainTile & mapTile = context.getMapTile(coordinates);
++
++	if(!mapTile.hasRiver())
++		return;
++
++	int32_t terrainIndex = mapTile.getRiverID().getNum();
++
++	key.add(0x10000 | terrainIndex);
++	key.add(mapTile.riverDir);
++
++	if(!mapTile.getRiver()->paletteAnimation.empty())
++	{
++		int groupCount = storage.groupCount(terrainIndex, (mapTile.extTileFlags >> 2) % 4, mapTile.riverDir);
++		key.add(groupCount > 1 ? context.terrainImageIndex(groupCount) : 0);
++		key.animated |= groupCount > 1;
++	}
++}
++
++void MapRendererRoad::addToKey(IMapRendererContext & context, const int3 & coordinates, MapTileKey & key)
++{
++	const int3 coordinatesAbove = coordinates - int3(0, 1, 0);
++
++	if(context.isInMap(coordinatesAbove))
++	{
++		const TerrainTile & mapTileAbove = context.getMapTile(coordinatesAbove);
++		if(mapTileAbove.hasRoad())
++		{
++			key.add(0x20000 | mapTileAbove.getRoadID().getNum());
++			key.add(mapTileAbove.roadDir | mapTileAbove.extTileFlags << 8);
++		}
++	}
++
++	const TerrainTile & mapTile = context.getMapTile(coordinates);
++	if(mapTile.hasRoad())
++	{
++		key.add(0x30000 | mapTile.getRoadID().getNum());
++		key.add(mapTile.roadDir | mapTile.extTileFlags << 8);
++	}
++}
++
++void MapRendererFow::addToKey(IMapRendererContext & context, const int3 & coordinates, MapTileKey & key)
++{
++	key.add(0x40000 | (NeighborTilesInfo(context, coordinates).getBitmapID() & 0xff));
++}
++
++void MapRendererObjects::addToKey(IMapRendererContext & context, const int3 & coordinates, MapTileKey & key)
++{
++	for(const auto & objectID : context.getObjects(coordinates))
++	{
++		const auto * object = context.getObject(objectID);
++
++		// Boats take their images from their state and their hero's; a monster under attack
++		// turns to face its attacker
++		if(!object || object->ID == Obj::BOAT || context.attackedMonsterDirection(object) != -1)
++		{
++			key.excluded = true;
++			return;
++		}
++
++		size_t groupIndex = context.objectGroupIndex(object->id);
++		Point offsetPixels = context.objectImageOffset(object->id, coordinates);
++
++		key.add(0x50000);
++		key.add(object->id.getNum());
++		key.add(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(object)));
++		key.add(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(object->appearance.get())));
++		key.add(object->ID.getNum());
++		key.add(object->getOwner().getNum());
++		key.add(groupIndex);
++		key.add(offsetPixels.x);
++		key.add(offsetPixels.y);
++		key.add(static_cast<uint8_t>(std::round(255 * context.objectTransparency(object->id, coordinates))));
++
++		for(const auto & animation : {getBaseAnimation(object), getFlagAnimation(object)})
++		{
++			size_t size = animation ? animation->size(groupIndex) : 0;
++			key.add(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(animation.get())));
++			key.add(size ? context.objectImageIndex(object->id, size) : 0);
++			key.animated |= size > 1;
++		}
++	}
++}
++
++void MapRendererPath::addToKey(IMapRendererContext & context, const int3 & coordinates, MapTileKey & key)
++{
++	size_t imageID = selectImage(context, coordinates);
++
++	if(imageID < pathNodes->size() && settings["adventure"]["showMovePath"].Bool())
++		key.add(0x60000 | imageID);
++}
++
++void MapRendererOverlay::addToKey(IMapRendererContext & context, const int3 & coordinates, MapTileKey & key)
++{
++	// the debug views look at more than is worth naming here
++	if(context.showVisitable() || context.showBlocked() || context.showInvisible())
++		key.excluded = true;
++
++	key.add(0x70000 | (context.showGrid() ? 1 : 0) | (context.showSpellRange(coordinates) ? 2 : 0));
++}
++
++uint64_t MapRenderer::getTileKey(IMapRendererContext & context, const int3 & coordinates)
++{
++	// tileAnimated: an object on this tile is moving or fading
++	if(!context.isInMap(coordinates) || context.tileAnimated(coordinates))
++		return 0;
++
++	const NeighborTilesInfo neighborInfo(context, coordinates);
++	const bool visible = context.isVisible(coordinates);
++
++	if(!visible && neighborInfo.areAllHidden())
++		return 0; // one plain image
++
++	MapTileKey key;
++
++	key.add(coordinates.x);
++	key.add(coordinates.y);
++	key.add(coordinates.z);
++	key.add((visible ? 1 : 0) | (context.showRivers() ? 2 : 0) | (context.showRoads() ? 4 : 0));
++
++	rendererTerrain.addToKey(context, coordinates, key);
++	if (context.showRivers())
++		rendererRiver.addToKey(context, coordinates, key);
++	if (context.showRoads())
++		rendererRoad.addToKey(context, coordinates, key);
++	rendererObjects.addToKey(context, coordinates, key);
++	if(key.excluded || !key.animated)
++		return 0;
++	rendererPath.addToKey(context, coordinates, key);
++	rendererOverlay.addToKey(context, coordinates, key);
++	if(!visible)
++		rendererFow.addToKey(context, coordinates, key);
++
++	return key.get();
++}
+diff --git a/client/mapView/MapRenderer.h b/client/mapView/MapRenderer.h
+index 880524c..180b38d 100644
+--- a/client/mapView/MapRenderer.h
++++ b/client/mapView/MapRenderer.h
+@@ -25,6 +25,30 @@ class Canvas;
+ class IMapRendererContext;
+ enum class EImageBlitMode : uint8_t;
+ 
++// TinyVCMI: builds the key under which a tile's finished pixels are kept, from everything
++// its renderers read. Zero is never a key: it means the tile must be drawn.
++class MapTileKey
++{
++	uint64_t value = 0xcbf29ce484222325ull;
++
++public:
++	/// some layer of this tile has more than one animation frame
++	bool animated = false;
++	/// something here is not covered by the key
++	bool excluded = false;
++
++	void add(uint32_t part)
++	{
++		value = (value ^ part) * 0x9e3779b97f4a7c15ull;
++		value ^= value >> 32;
++	}
++
++	uint64_t get() const
++	{
++		return excluded || !animated ? 0 : value ? value : 1;
++	}
++};
++
+ class MapTileStorage
+ {
+ 	using TerrainAnimation = std::array<std::shared_ptr<CAnimation>, 4>;
+@@ -45,6 +69,7 @@ public:
+ 	MapRendererTerrain();
+ 
+ 	uint8_t checksum(IMapRendererContext & context, const int3 & coordinates);
++	void addToKey(IMapRendererContext & context, const int3 & coordinates, MapTileKey & key);
+ 	void renderTile(IMapRendererContext & context, Canvas & target, const int3 & coordinates);
+ };
+ 
+@@ -56,6 +81,7 @@ public:
+ 	MapRendererRiver();
+ 
+ 	uint8_t checksum(IMapRendererContext & context, const int3 & coordinates);
++	void addToKey(IMapRendererContext & context, const int3 & coordinates, MapTileKey & key);
+ 	void renderTile(IMapRendererContext & context, Canvas & target, const int3 & coordinates);
+ };
+ 
+@@ -67,6 +93,7 @@ public:
+ 	MapRendererRoad();
+ 
+ 	uint8_t checksum(IMapRendererContext & context, const int3 & coordinates);
++	void addToKey(IMapRendererContext & context, const int3 & coordinates, MapTileKey & key);
+ 	void renderTile(IMapRendererContext & context, Canvas & target, const int3 & coordinates);
+ };
+ 
+@@ -89,6 +116,7 @@ class MapRendererObjects
+ 
+ public:
+ 	uint8_t checksum(IMapRendererContext & context, const int3 & coordinates);
++	void addToKey(IMapRendererContext & context, const int3 & coordinates, MapTileKey & key);
+ 	void renderTile(IMapRendererContext & context, Canvas & target, const int3 & coordinates);
+ };
+ 
+@@ -114,6 +142,7 @@ public:
+ 	MapRendererFow();
+ 
+ 	uint8_t checksum(IMapRendererContext & context, const int3 & coordinates);
++	void addToKey(IMapRendererContext & context, const int3 & coordinates, MapTileKey & key);
+ 	void renderTile(IMapRendererContext & context, Canvas & target, const int3 & coordinates);
+ };
+ 
+@@ -130,6 +159,7 @@ public:
+ 	MapRendererPath();
+ 
+ 	uint8_t checksum(IMapRendererContext & context, const int3 & coordinates);
++	void addToKey(IMapRendererContext & context, const int3 & coordinates, MapTileKey & key);
+ 	void renderTile(IMapRendererContext & context, Canvas & target, const int3 & coordinates);
+ };
+ 
+@@ -147,6 +177,7 @@ public:
+ 	MapRendererOverlay();
+ 
+ 	uint8_t checksum(IMapRendererContext & context, const int3 & coordinates);
++	void addToKey(IMapRendererContext & context, const int3 & coordinates, MapTileKey & key);
+ 	void renderTile(IMapRendererContext & context, Canvas & target, const int3 & coordinates);
+ };
+ 
+@@ -164,6 +195,9 @@ class MapRenderer
+ public:
+ 	using TileChecksum = std::array<uint8_t, 8>;
+ 
++	/// TinyVCMI: identifies the tile's finished pixels, or 0 if they should not be kept
++	uint64_t getTileKey(IMapRendererContext & context, const int3 & coordinates);
++
+ 	TileChecksum getTileChecksum(IMapRendererContext & context, const int3 & coordinates);
+ 
+ 	void renderTile(IMapRendererContext & context, Canvas & target, const int3 & coordinates);
 diff --git a/client/mapView/MapRendererContext.cpp b/client/mapView/MapRendererContext.cpp
 index 921d171..a297073 100644
 --- a/client/mapView/MapRendererContext.cpp
@@ -338,20 +604,113 @@ index 9ee7095..b723c29 100644
  	tilesCache->render(controller->getContext(), targetClipped, fullUpdate);
  
 diff --git a/client/mapView/MapViewCache.cpp b/client/mapView/MapViewCache.cpp
-index e8bf91e..6df0b16 100644
+index e8bf91e..94bc3cf 100644
 --- a/client/mapView/MapViewCache.cpp
 +++ b/client/mapView/MapViewCache.cpp
-@@ -26,6 +26,9 @@
+@@ -26,6 +26,14 @@
  #include "../widgets/TextControls.h"
  
  #include "../../lib/int3.h"
 +#ifdef VCMI_TINYVCMI
 +#include <tinyvcmi_phase.h>
 +#endif
++
++// TinyVCMI: 1 keeps finished animated tiles, 0 always redraws, 2 keeps them and checks each
++// one used against a fresh redraw. firmware/apps/vcmi/main.cpp sets it (MAP_CACHE).
++extern "C" int tinyvcmi_map_cache;
++int tinyvcmi_map_cache = 1;
  
  MapViewCache::~MapViewCache() = default;
  
-@@ -89,6 +92,10 @@ void MapViewCache::updateTile(const std::shared_ptr<IMapRendererContext> & conte
+@@ -60,6 +68,8 @@ std::shared_ptr<IImage> MapViewCache::getOverlayImageForTile(const std::shared_p
+ 
+ void MapViewCache::invalidate(const std::shared_ptr<IMapRendererContext> & context, const ObjectInstanceID & object)
+ {
++	objectRevisions[object]++;
++
+ 	for(size_t cacheY = 0; cacheY < terrainChecksum.shape()[1]; ++cacheY)
+ 	{
+ 		for(size_t cacheX = 0; cacheX < terrainChecksum.shape()[0]; ++cacheX)
+@@ -74,6 +84,78 @@ void MapViewCache::invalidate(const std::shared_ptr<IMapRendererContext> & conte
+ 	}
+ }
+ 
++Canvas MapViewCache::getKeptTile(int set, int way)
++{
++	return Canvas(*keptTiles, Rect(way * 32, set * 32, 32, 32));
++}
++
++void MapViewCache::drawTile(const std::shared_ptr<IMapRendererContext> & context, Canvas & target, const int3 & coordinates)
++{
++	// a grey view filters the tile after it is drawn and only shows it once
++	uint64_t key = tinyvcmi_map_cache && !context->filterGrayscale() ? mapRenderer->getTileKey(*context, coordinates) : 0;
++
++	if(key == 0)
++	{
++		mapRenderer->renderTile(*context, target, coordinates);
++		return;
++	}
++
++	if(!objectRevisions.empty())
++	{
++		MapTileKey revised;
++		revised.animated = true;
++		revised.add(static_cast<uint32_t>(key));
++		revised.add(static_cast<uint32_t>(key >> 32));
++		for(const auto & objectID : context->getObjects(coordinates))
++		{
++			auto it = objectRevisions.find(objectID);
++			revised.add(it == objectRevisions.end() ? 0 : it->second);
++		}
++		key = revised.get();
++	}
++
++	if(!keptTiles)
++	{
++		keptTiles = std::make_unique<Canvas>(Point(32 * keptWays, 32 * keptSets), CanvasScalingPolicy::IGNORE);
++		keptKeys.resize(keptSets);
++		keptNext.resize(keptSets);
++	}
++
++	const int set = (key >> 20) % keptSets;
++	auto & keys = keptKeys[set];
++
++	for(int way = 0; way < keptWays; ++way)
++	{
++		if(keys[way] != key)
++			continue;
++
++		Canvas kept = getKeptTile(set, way);
++		target.draw(kept, Point(0, 0));
++		tv_prof_tiles[2]++;
++
++		if(tinyvcmi_map_cache == 2)
++		{
++			mapRenderer->renderTile(*context, *intermediate, coordinates);
++			for(int y = 0; y < 32; ++y)
++				for(int x = 0; x < 32; ++x)
++				{
++					if(kept.getPixel(kept.getRenderArea().topLeft() + Point(x, y)) == intermediate->getPixel(Point(x, y)))
++						continue;
++					tv_prof_tiles[3]++;
++					std::printf("TVTILE stale %d,%d,%d at %d,%d\n", coordinates.x, coordinates.y, coordinates.z, x, y);
++					return;
++				}
++		}
++		return;
++	}
++
++	mapRenderer->renderTile(*context, target, coordinates);
++
++	const int way = keptNext[set]++ % keptWays;
++	getKeptTile(set, way).draw(target, Point(0, 0));
++	keys[way] = key;
++}
++
+ void MapViewCache::updateTile(const std::shared_ptr<IMapRendererContext> & context, const int3 & coordinates)
+ {
+ 	int cacheX = (terrainChecksum.shape()[0] + coordinates.x) % terrainChecksum.shape()[0];
+@@ -89,11 +171,15 @@ void MapViewCache::updateTile(const std::shared_ptr<IMapRendererContext> & conte
  	if(cachedLevel == coordinates.z && oldCacheEntry == newCacheEntry && !context->tileAnimated(coordinates))
  		return;
  
@@ -362,7 +721,13 @@ index e8bf91e..6df0b16 100644
  	Canvas target = getTile(coordinates);
  
  	if(model->getSingleTileSize() == Point(32, 32))
-@@ -129,6 +136,10 @@ void MapViewCache::update(const std::shared_ptr<IMapRendererContext> & context)
+ 	{
+-		mapRenderer->renderTile(*context, target, coordinates);
++		drawTile(context, target, coordinates);
+ 	}
+ 	else
+ 	{
+@@ -129,6 +215,10 @@ void MapViewCache::update(const std::shared_ptr<IMapRendererContext> & context)
  		tilesUpToDate = newCache;
  	}
  
@@ -373,7 +738,7 @@ index e8bf91e..6df0b16 100644
  	for(int y = dimensions.top(); y < dimensions.bottom(); ++y)
  		for(int x = dimensions.left(); x < dimensions.right(); ++x)
  			updateTile(context, {x, y, model->getLevel()});
-@@ -139,6 +150,9 @@ void MapViewCache::update(const std::shared_ptr<IMapRendererContext> & context)
+@@ -139,6 +229,9 @@ void MapViewCache::update(const std::shared_ptr<IMapRendererContext> & context)
  
  void MapViewCache::render(const std::shared_ptr<IMapRendererContext> & context, Canvas & target, bool fullRedraw)
  {
@@ -383,7 +748,7 @@ index e8bf91e..6df0b16 100644
  	bool mapMoved = (cachedPosition != model->getMapViewCenter());
  	bool overlayVisible = context->showImageOverlay() || context->showTextOverlay();
  	bool overlayVisibilityChanged = overlayVisible != overlayWasVisible;
-@@ -146,23 +160,49 @@ void MapViewCache::render(const std::shared_ptr<IMapRendererContext> & context,
+@@ -146,23 +239,49 @@ void MapViewCache::render(const std::shared_ptr<IMapRendererContext> & context,
  
  	Rect dimensions = model->getTilesTotalRect();
  
@@ -412,15 +777,15 @@ index e8bf91e..6df0b16 100644
 +				++x;
  				continue;
 +			}
- 
--			Canvas source = getTile(tile);
++
 +			int runLength = 1;
 +			while(x + runLength < dimensions.right() && cacheX + runLength < wrapX &&
 +				(!lazyUpdate || !tilesUpToDate[cacheX + runLength][cacheY]))
 +			{
 +				++runLength;
 +			}
-+
+ 
+-			Canvas source = getTile(tile);
 +			int3 tile(x, y, model->getLevel());
 +			Rect firstTileArea = model->getCacheTileArea(tile);
 +			Rect runArea(firstTileArea.topLeft(), Point(firstTileArea.w * runLength, firstTileArea.h));
@@ -439,49 +804,62 @@ index e8bf91e..6df0b16 100644
  		}
  	}
  
+diff --git a/client/mapView/MapViewCache.h b/client/mapView/MapViewCache.h
+index ad2ba2a..9f46533 100644
+--- a/client/mapView/MapViewCache.h
++++ b/client/mapView/MapViewCache.h
+@@ -55,6 +55,23 @@ class MapViewCache
+ 
+ 	std::shared_ptr<CAnimation> iconsStorage;
+ 
++	// TinyVCMI: finished pixels of animated tiles, one for each animation frame, so a frame
++	// seen before is a copy and not a redraw. A tile is found by MapRenderer::getTileKey, in
++	// sets of keptWays, a row of the canvas each. SDL's blits cut a row number to 16 bits, so
++	// the canvas must not be taller than 65,536: 2,048 sets is the most it can hold. An
++	// object's entry in objectRevisions changes when VCMI invalidates it.
++	static constexpr int keptSets = 2048;
++	static constexpr int keptWays = 4;
++	static_assert(keptSets * 32 <= 65536);
++	std::vector<std::array<uint64_t, keptWays>> keptKeys;
++	std::vector<uint8_t> keptNext;
++	std::unique_ptr<Canvas> keptTiles;
++	std::map<ObjectInstanceID, uint32_t> objectRevisions;
++
++	/// draws a 32x32 tile onto target, from the kept tiles when it is there
++	void drawTile(const std::shared_ptr<IMapRendererContext> & context, Canvas & target, const int3 & coordinates);
++	Canvas getKeptTile(int set, int way);
++
+ 	Canvas getTile(const int3 & coordinates);
+ 	void updateTile(const std::shared_ptr<IMapRendererContext> & context, const int3 & coordinates);
+ 
 diff --git a/client/mapView/MapViewController.cpp b/client/mapView/MapViewController.cpp
-index 4689920..139a177 100644
+index 4689920..e5176a8 100644
 --- a/client/mapView/MapViewController.cpp
 +++ b/client/mapView/MapViewController.cpp
-@@ -161,6 +161,10 @@ std::shared_ptr<IMapRendererContext> MapViewController::getContext() const
+@@ -161,6 +161,11 @@ std::shared_ptr<IMapRendererContext> MapViewController::getContext() const
  	return context;
  }
  
-+// TinyVCMI: the map animation's fixed step; see the comment at its use below.
-+// 90 ms makes the 180 ms frame period exactly two presents.
-+#define TINYVCMI_ANIM_STEP_MS 90
++// TinyVCMI: the map animation's step in ms a present, or 0 to follow the clock; see its
++// use below. firmware/apps/vcmi/main.cpp sets it (MAP_ANIM_STEP).
++extern "C" int tinyvcmi_anim_step;
++int tinyvcmi_anim_step = 0;
 +
  void MapViewController::tick(uint32_t timeDelta)
  {
  	// confirmed to match H3 for
-@@ -218,7 +222,30 @@ void MapViewController::tick(uint32_t timeDelta)
+@@ -218,7 +223,14 @@ void MapViewController::tick(uint32_t timeDelta)
  	}
  
  	if (adventureContext)
 -		adventureContext->animationTime += timeDelta;
 +	{
-+		// TinyVCMI: advance the map's animation on a fixed step, not on the
-+		// measured frame time.
-+		//
-+		// MapRendererContext divides animationTime by 180 to pick an animated
-+		// object's frame, so a frame should be held for 180 ms.  This port
-+		// presents the adventure map at about 10.4 frames a second, measured as
-+		// two bands of ~50 ms and ~140 ms, which is 1.87 presents per 180 ms
-+		// frame -- not an integer, so each animation frame gets one present or
-+		// two depending on phase, and every animated object on the map steps
-+		// unevenly.  That is the chop the operator sees on the windmill and on
-+		// every other animation, and it is not the clock's fault: the clock
-+		// tracks real time, the display samples it at a rate that does not
-+		// divide the frame period.
-+		//
-+		// A fixed 90 ms step makes 180 ms exactly two presents, so every frame
-+		// is held for exactly two presents whatever the preset interval is, and
-+		// the sequence of all six frames runs at a steady cadence.  The cost is
-+		// that the animation's rate follows the present rate rather than the
-+		// wall clock: at 10.4 presents a second it runs at 94 per cent of real
-+		// time, and slower if presents slow down -- even, rather than correct
-+		// and uneven.
-+		adventureContext->animationTime += TINYVCMI_ANIM_STEP_MS;
++		// TinyVCMI: a fixed step a present, 90 ms, was used here while the map ran at
++		// about 10.4 presents a second, to hold every 180 ms image for exactly two. At
++		// 17 presents a second it ran the animations 1.54 times too fast, and so
++		// redrew the animated tiles that much too often (core-log entry 51), so the
++		// animation follows the clock again unless the program asks for a step.
++		adventureContext->animationTime += tinyvcmi_anim_step > 0 ? tinyvcmi_anim_step : timeDelta;
 +	}
  
  	updateState();

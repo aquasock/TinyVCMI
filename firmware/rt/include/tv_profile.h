@@ -9,7 +9,7 @@
  *   TinyVCMI PROF BEGIN w=<window> ...
  *   TVP <pc>:<ra>:<count> ...      (hex, up to ten pairs a line)
  *   TVPH p=<buckets> mean=.. max=.. in=.. inmax=..   (present cadence)
- *   TVFR <class> n=<frames> tiles=<checked>/<redrawn> <phase>=a/b/c/d ...
+ *   TVFR <class> n=<frames> tiles=<checked>/<changed>/<kept>/<wrong> <phase>=a/b/c/d ...
  *                                  (where a frame's time goes, below)
  *   TVAUF min=<level> now=<level> under=<n> frames=<n> drops=<n>
  *                                  (the audio FIFO, when the image has one:
@@ -65,7 +65,8 @@ extern volatile int tv_rt_quiet;
 #define TV_PHASE_ENGINE      10u
 #define TV_PHASES            11u
 extern volatile uint32_t tv_prof_phase;
-extern volatile uint32_t tv_prof_tiles[2];	/* map tiles checked, redrawn */
+extern volatile uint32_t tv_prof_tiles[4];	/* map tiles checked, changed, of
+						   those kept ones used, and wrong */
 /* The driver calls this once a present, with the ms since the last one. */
 void tv_prof_frame(uint32_t ms);
 

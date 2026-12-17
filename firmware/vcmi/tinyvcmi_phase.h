@@ -8,7 +8,7 @@
 #include <cstdint>
 
 extern "C" volatile uint32_t tv_prof_phase;
-extern "C" volatile uint32_t tv_prof_tiles[2];	// tiles checked, tiles redrawn
+extern "C" volatile uint32_t tv_prof_tiles[4];	// tiles checked, changed, of those kept ones used, and of those wrong
 
 // Keep in step with TV_PHASE_* in tv_profile.h.
 enum class TinyVCMIPhase : uint32_t

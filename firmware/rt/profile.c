@@ -113,10 +113,11 @@ static uint32_t au_level_min, au_under_last, au_frames_last;
 /* Where each frame's time goes (tv_profile.h). */
 #define KINDS 4u
 volatile uint32_t tv_prof_phase;
-volatile uint32_t tv_prof_tiles[2];
+#define TILE_COUNTS 4u
+volatile uint32_t tv_prof_tiles[TILE_COUNTS];
 static uint32_t frame_ticks[TV_PHASES][KINDS];
 static uint32_t class_ticks[2][TV_PHASES][KINDS];
-static uint32_t class_frames[2], class_tiles[2][2];
+static uint32_t class_frames[2], class_tiles[2][TILE_COUNTS];
 static uint32_t render_thread;
 /* firmware/rt/pthread.c: the running thread's serial * 2, plus 1 if parked */
 extern uint32_t tv_thread_sample(void) __attribute__((weak));
@@ -143,7 +144,7 @@ void tv_prof_frame(uint32_t ms)
 			class_ticks[c][p][k] += frame_ticks[p][k];
 			frame_ticks[p][k] = 0;
 		}
-	for (uint32_t i = 0; i < 2; i++) {
+	for (uint32_t i = 0; i < TILE_COUNTS; i++) {
 		class_tiles[c][i] += tv_prof_tiles[i];
 		tv_prof_tiles[i] = 0;
 	}
@@ -207,10 +208,11 @@ static void dump_phases(void)
 			continue;
 		tv_put_str(c ? "TVFR H n=" : "TVFR L n=");
 		tv_put_dec(class_frames[c]);
-		tv_put_str(" tiles=");
-		tv_put_dec(class_tiles[c][0]);
-		tv_put_char('/');
-		tv_put_dec(class_tiles[c][1]);
+		for (uint32_t i = 0; i < TILE_COUNTS; i++) {
+			tv_put_str(i ? "/" : " tiles=");
+			tv_put_dec(class_tiles[c][i]);
+			class_tiles[c][i] = 0;
+		}
 		for (uint32_t p = 0; p < TV_PHASES; p++) {
 			tv_put_char(' ');
 			tv_put_str(names[p]);
@@ -221,7 +223,7 @@ static void dump_phases(void)
 			}
 		}
 		end_line();
-		class_frames[c] = class_tiles[c][0] = class_tiles[c][1] = 0;
+		class_frames[c] = 0;
 	}
 }
 

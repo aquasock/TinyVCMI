@@ -26,6 +26,10 @@ extern "C" int tv_video_sblit_off;
 extern "C" int tv_video_pal8_off;
 // The adventure map's pan snap (client/mapView/MapViewModel.cpp in the patch).
 extern "C" int tinyvcmi_map_snap;
+// Its kept animated tiles and its animation step (MapViewCache.cpp and
+// MapViewController.cpp there).
+extern "C" int tinyvcmi_map_cache;
+extern "C" int tinyvcmi_anim_step;
 
 static constexpr size_t client_stack = 16u << 20;
 static int exit_code = -1;
@@ -134,6 +138,10 @@ int main()
 	std::printf("TinyVCMI palette blits on the %s\n", TV_PAL8_BLIT ? "blitter" : "A25");
 	tinyvcmi_map_snap = TV_MAP_SNAP;
 	std::printf("TinyVCMI map pans in steps of %d pixels\n", TV_MAP_SNAP > 1 ? TV_MAP_SNAP : 1);
+	tinyvcmi_map_cache = TV_MAP_CACHE;
+	tinyvcmi_anim_step = TV_MAP_ANIM_STEP;
+	std::printf("TinyVCMI map animation step %d ms, kept tiles %s\n", TV_MAP_ANIM_STEP,
+		    TV_MAP_CACHE == 2 ? "checked" : TV_MAP_CACHE ? "on" : "off");
 	std::fflush(stdout);
 	pthread_attr_t attr;
 	pthread_t thread;

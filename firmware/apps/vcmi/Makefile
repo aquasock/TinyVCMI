@@ -23,6 +23,10 @@ RT_THREADS := 1
 # MAP_SNAP is the column step, in pixels, the adventure map is drawn at while it
 # pans: 8 keeps its tile copies on the blitter, which needs source and
 # destination at the same pixel of a 32-byte word; 1 pans by single pixels.
+# MAP_CACHE=1 keeps the finished pixels of the map's animated tiles and copies a
+# frame it has drawn before; 0 redraws every time; 2 also redraws each kept tile it
+# uses and logs TVTILE where they differ.  MAP_ANIM_STEP is the map animation's step
+# in ms a present, 0 for the clock; 90 was the fixed step until core-log entry 52.
 # Changing any of them rebuilds main.cpp.
 VCMI_ARGS   ?= --nointro
 PROFILE_HZ  ?= 0
@@ -39,11 +43,14 @@ VIDEO_CHECK ?= 0
 SURFACE_BLIT ?= 1
 PAL8_BLIT   ?= 1
 MAP_SNAP    ?= 8
+MAP_CACHE   ?= 1
+MAP_ANIM_STEP ?= 0
 CPPFLAGS    += -DTV_VCMI_ARGS='"$(VCMI_ARGS)"' -DTV_PROFILE_HZ=$(PROFILE_HZ) \
                -DTV_PROFILE_MS=$(PROFILE_MS) -DTV_VIDEO_CHECK=$(VIDEO_CHECK) \
                -DTV_SURFACE_BLIT=$(SURFACE_BLIT) -DTV_PAL8_BLIT=$(PAL8_BLIT) \
                -DPROFILE_HOTSPOTS=$(PROFILE_HOTSPOTS) \
-               -DPROFILE_PHASE=$(PROFILE_PHASE) -DTV_MAP_SNAP=$(MAP_SNAP)
+               -DPROFILE_PHASE=$(PROFILE_PHASE) -DTV_MAP_SNAP=$(MAP_SNAP) \
+               -DTV_MAP_CACHE=$(MAP_CACHE) -DTV_MAP_ANIM_STEP=$(MAP_ANIM_STEP)
 
 app_dir := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 TOP     := $(abspath $(app_dir)/../../..)
@@ -83,7 +90,7 @@ $(BUILD)/$(APP).elf: $(VCMI_LIBS) $(DEP_LIBS)
 # and links it, silently.  profile.c reads PROFILE_HOTSPOTS itself, and without
 # it here a hotspot build kept a profile.c.o compiled with sampling off and
 # reported samples=0 (core-log entry 47).
-OPTS_STAMP := $(BUILD)/obj/options-$(shell echo '$(VCMI_ARGS) $(PROFILE_HZ) $(PROFILE_MS) $(VIDEO_CHECK) $(SURFACE_BLIT) $(PAL8_BLIT) $(PROFILE_HOTSPOTS) $(PROFILE_PHASE) $(MAP_SNAP)' | md5sum | cut -c1-12)
+OPTS_STAMP := $(BUILD)/obj/options-$(shell echo '$(VCMI_ARGS) $(PROFILE_HZ) $(PROFILE_MS) $(VIDEO_CHECK) $(SURFACE_BLIT) $(PAL8_BLIT) $(PROFILE_HOTSPOTS) $(PROFILE_PHASE) $(MAP_SNAP) $(MAP_CACHE) $(MAP_ANIM_STEP)' | md5sum | cut -c1-12)
 $(OPTS_STAMP):
 	@mkdir -p $(dir $@)
 	@rm -f $(BUILD)/obj/options-*

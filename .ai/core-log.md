@@ -1609,3 +1609,40 @@ With the operator's approval, advance the map's animation by elapsed time instea
 - User Test: N/A
 
 ---
+
+## 52 COMMIT Unreleased 2026-12-16T21:28:53-07:00
+
+#### Coming From:
+
+Unreleased 0aeb12f
+
+#### Purpose:
+
+Raise the adventure map's frame rate by running its animation on the clock and keeping the finished pixels of its animated tiles.
+
+#### Outcome:
+
+A still adventure map now runs at 27.1 frames a second against 17.1 in entry 51, with about 39 animated tiles in view both times, and the operator played the build and passed it. Two firmware changes did it, both approved beforehand. `MapViewController` adds the elapsed time to the animation instead of 90 ms a present, which alone gave 21.6 frames a second, and `MapViewCache` keeps up to 8,192 finished animated tiles in the DDR3 and copies a frame it has drawn before. A kept tile is found by a key built in `MapRenderer` from everything each layer's drawing reads, and by a revision that VCMI's own invalidation of an object raises; boats, monsters under attack, moving or fading objects, grey or scaled views and the debug overlays are always redrawn. `MAP_CACHE` in the VCMI Makefile is 1 by default, 0 to redraw always and 2 to redraw and compare every kept tile used, and `MAP_ANIM_STEP` is 0 for the clock or a fixed step. The first checked run reported 20,830 wrong tiles, because SDL cuts a blit's row to 16 bits and the store was 262,144 rows tall, so tiles shared memory (TOOL-084); laid out within 65,536 rows, two checked runs compared about 41,000 kept tiles, with the hero walking, new ground uncovered and the map panned to both edges, and found none different, and HDMI captures from the operator's `/dev/video0` showed a clean picture. The scripted route was extended for this with the walk, the pans and longer still maps. In the window that holds the walk, the kept-tile run gave 20.8 frames a second against 16.2 with the clock alone; the scenario draws its starting town at random, so runs are comparable only by their animated tile count, and the run with both changes off drew 60 and gave 14.0 on a still map. The audio FIFO ran dry once in the walk's part of the kept-tile run, 10,150 underruns in one window, and 10,906 in one window with both changes off, so it is not new. No run had a fault or trap, all on `tinyvcmi-pal8-s8.bin` trained at error 0 with lanes locked 1111. The deployed program is `build/rebuild-20261216/vcmi-tiles.elf`, 22,984,864 bytes, SHA-256 `3bbce6fe...`, built with the Makefile's defaults and no profiler. The operator reported panning smooth and passed the build; they were also asked about the animation's speed, wrong tiles after pickups, battles, captures or a turn's end, and clicks on the wrong tile, and did not answer those separately, so they are unconfirmed. VIDEO-008 is revised and TOOL-084 added. The VCMI patch matches the tree and applies to the pristine release. The core-syntax audit found `.ai/core.md` unchanged, this entry's header, six sections in order, single-sentence Purpose, prose and Status values conforming, and every YAML block of `.ai/core-reference.md` parsing with unique record IDs.
+
+#### Next Steps:
+
+Ask the operator which to take next. For the player, find what stops the audio when a hero starts to walk, starting from the window of `build/runs/vcmi-kept.log` that holds the 10,150 underruns, and measure battles with the `TVFR` lines, which have only been read on the adventure map. For the FPGA, make the RTL in the tree shippable by putting R32 behind a build parameter that is off by default while keeping entry 48's other timing fixes, run the whole simulation and sweep twelve seeds; the working image remains seed 8 on the card and not one built from the tree. The systematic -0.01 ns audio hold stays open. If a wrong tile is ever reported on the map, build with `MAP_CACHE=2` and repeat what led to it.
+
+#### Files Modified:
+
+- firmware/apps/vcmi/Makefile
+- firmware/apps/vcmi/main.cpp
+- firmware/rt/include/tv_profile.h
+- firmware/rt/profile.c
+- firmware/sdl/SDL_tinyvcmivideo.c
+- firmware/vcmi/tinyvcmi_phase.h
+- firmware/vcmi/vcmi-1.7.5-ae350.patch
+- tools/profile_frames.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
